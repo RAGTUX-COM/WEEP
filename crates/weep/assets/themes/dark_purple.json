@@ -701,6 +701,18 @@
     "value.yaml": {
       "foregroundColor": "#E0E1E4"
     },
+    "identifier.anchor.yaml": {
+      "foregroundColor": "#93A6F5"
+    },
+    "identifier.alias.yaml": {
+      "foregroundColor": "#C7A65D"
+    },
+    "punctuation.operator.merge.yaml": {
+      "foregroundColor": "#4DACF0"
+    },
+    "schema.yaml": {
+      "foregroundColor": "#E0E1E4"
+    },
     "tagName.html": {
       "foregroundColor": "#E09B70"
     },

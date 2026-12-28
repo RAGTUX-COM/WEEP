@@ -54,6 +54,7 @@ fn packs_switched_installed_and_widened_while_weep_runs() {
     assert_eq!(weep_lang::of_path(wjson).unwrap().id, "wasm-json");
     let grammar = weep_syntax::Language::from_path(wjson).expect("its grammar");
     assert!(grammar.is_pack());
+    assert!(grammar.reports_syntax_errors());
     assert_eq!(loaded.to_grant.len(), 1);
     assert!(weep_pack::Granted::read(&file).of("wasm-json").is_some());
 
@@ -92,6 +93,16 @@ fn packs_switched_installed_and_widened_while_weep_runs() {
     let newer = weep_syntax::Language::from_path(wjson).unwrap();
     assert_ne!(newer, grammar);
     assert_eq!(newer.grammar(), "jsonw");
+
+    // Its row says that what the grammar cannot read is no problem.
+    let rows = packs.join("wasm-json/languages.toml");
+    let text = fs::read_to_string(&rows).unwrap();
+    fs::write(&rows, format!("{text}syntax_errors = false\n")).unwrap();
+    let loaded = weep_pack::reload(&settings(&["wasm-json"], &[]), &[]);
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    assert!(!weep_syntax::Language::from_path(wjson)
+        .unwrap()
+        .reports_syntax_errors());
 
     // A new version that asks for more: refused, said as widened, its
     // new asks recorded as seen (the app turns it off).

@@ -1,0 +1,17 @@
+[package]
+name = "weep-jig"
+description = "jig's command files for WEEP's common tools, free of gpui: recipes, groups and modules read from the text alone, a recipe as a run.json row"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+weep-cargo.workspace = true
+serde_json.workspace = true
+tree-sitter.workspace = true
+tree-sitter-jig.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

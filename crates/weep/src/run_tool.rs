@@ -26,6 +26,11 @@
 //! the workspace to apply it ([`RunViewEvent::ApplyFix`]); the row then
 //! says how that went. The header keeps the command line as configured.
 //!
+//! A coverage run's tab ([`RunView::run_job`]): the processes are started
+//! by the build tool's own code on a thread of its own, through the
+//! `weep_run::Worker` handed out; the tab shows each one's command line as
+//! a block with its output as it comes, and its Stop ends the job.
+//!
 //! `dependsOn` (the run-port probe, Fleet 1.48): a tab runs its steps (a
 //! configuration's dependencies, then itself) one after another, its title
 //! the step running, each step's command line opening a block. A step that
@@ -59,7 +64,10 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use weep_cargo::messages::{self as cargo_messages, Fix, Message as CargoMessage};
-use weep_run::{halt_note, next_step, Command, Event, Run, RunConfig, StepEnd};
+use weep_run::{
+    halt_note, next_step, watched, Command, Event, Run, RunConfig, StepEnd, Watched, WatchedEvent,
+    Worker,
+};
 use weep_terminal::links::{self, Kind, Link, Resolver, Target};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,13 +79,16 @@ pub enum RunViewEvent {
     /// M9: apply a compiler's suggested fix (the workspace edits the files
     /// and answers with [`RunView::fix_done`]).
     ApplyFix(FixRequest),
-    /// Rerun on a tab a `dependsOn` start made: the workspace orders the
-    /// configuration again from run.json (Fleet's Rerun ran an edited row's
+    /// Rerun on a tab a `dependsOn` start or a request made: the workspace
+    /// prepares the configuration again from run.json (Fleet's Rerun ran an edited row's
     /// new command) and hands the steps back through [`RunView::set_steps`].
     Rerun {
         config: RunConfig,
         then: Option<Then>,
     },
+    /// Rerun on a coverage run's tab: the workspace starts it again
+    /// through [`RunView::run_job`].
+    RerunJob,
     /// The dependencies of a configuration to debug or to test have run,
     /// all of them well: the workspace starts its session or its tests.
     DependenciesDone(RunConfig, Then),
@@ -87,6 +98,10 @@ pub enum RunViewEvent {
     /// knows (`pack::run_notice`: a .NET build for want of a restore); the
     /// workspace says it as a notification, once a run.
     Said(String),
+    /// The click on what a step that ended offers (`pack::run_offer`: a
+    /// request's response as a document): the workspace does it, reading
+    /// [`RunView::step_output`].
+    Offered,
 }
 
 /// What starts after a tab's steps, which are then only the
@@ -148,7 +163,18 @@ enum OutLine {
     /// not failed, what a step says before it runs
     /// (`pack::start_notice`).
     Note(SharedString, bool),
+    /// What a step that ended offers, in WEEP's words: a row in the link
+    /// colour a click takes ([`RunViewEvent::Offered`]).
+    Offer(SharedString),
 }
+
+/// The longest line, in bytes, whose links are read: one of megabytes (a
+/// response's body) would hold the window up.
+const MAX_LINKED: usize = 64 * 1024;
+
+/// A [`Row::fix`] that is no fix of the compiler's but the step's offer
+/// ([`OutLine::Offer`]): drawn and clicked as a fix's row is.
+const OFFER: usize = usize::MAX;
 
 /// The text of a fix's row.
 pub fn fix_row_text(message: &str, state: &FixState) -> String {
@@ -173,7 +199,29 @@ struct Row {
     note: Option<bool>,
 }
 
+/// The number of the next start: what ran last is the one with the
+/// highest ([`RunView::started`], the Tests tool's).
+pub fn next_start() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The type a coverage run's tab names in its tooltip.
+const JOB_KIND: &str = "coverage";
+
+/// A coverage run's processes as this tab watches them.
+struct JobTab {
+    watched: Watched,
+    /// A command of it has started.
+    begun: bool,
+    /// It is over ([`RunView::job_done`]).
+    done: bool,
+}
+
 pub struct RunView {
+    /// When it was last started, among all runs ([`next_start`]).
+    started: u64,
     /// What the tab runs, one after another: a configuration's
     /// dependencies, then itself (`dependsOn`); one step for most.
     steps: Vec<RunStep>,
@@ -220,6 +268,8 @@ pub struct RunView {
     _pump: Option<Task<()>>,
     /// M8: the debug session this tab shows, in place of a process.
     debug: Option<Entity<DebugSession>>,
+    /// The coverage run this tab shows, in place of a process.
+    job: Option<JobTab>,
     _debug_observer: Option<Subscription>,
     /// The tui skin's body in whole cells, as last laid out.
     tui_grid: std::rc::Rc<std::cell::Cell<(usize, usize)>>,
@@ -230,9 +280,12 @@ pub struct RunView {
     /// The tool's width as last laid out (less the padding, the Fleet
     /// skin's wrap width); 0 before the first frame.
     width: std::rc::Rc<std::cell::Cell<f32>>,
-    /// The links of each row shown, read when the row first showed (or
-    /// changed): its text, its step and its links.
-    links: Vec<(SharedString, usize, Rc<Vec<Link>>)>,
+    /// The links of each row shown, read when the row first came into view
+    /// (or changed): its text, its step and its links.
+    links: HashMap<usize, (SharedString, usize, Rc<Vec<Link>>)>,
+    /// How each output row wraps, kept while its text and the columns are
+    /// the same.
+    wraps: Wraps,
     /// The workspace's root: where relative paths are looked for after the
     /// step's working directory and cargo's workspace roots.
     link_root: Option<PathBuf>,
@@ -272,6 +325,7 @@ impl RunView {
 
     fn empty(steps: Vec<RunStep>, cx: &mut Context<Self>) -> Self {
         RunView {
+            started: next_start(),
             steps,
             at: 0,
             stopped: Default::default(),
@@ -294,12 +348,14 @@ impl RunView {
             scroll: ScrollHandle::new(),
             _pump: None,
             debug: None,
+            job: None,
             _debug_observer: None,
             tui_grid: Default::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             width: Default::default(),
-            links: Vec::new(),
+            links: HashMap::new(),
+            wraps: Wraps::default(),
             link_root: None,
             link_forms: Rc::from([]),
             hover_link: None,
@@ -324,6 +380,132 @@ impl RunView {
         view
     }
 
+    /// A coverage run's tab named `name`, for [`RunView::run_job`].
+    pub fn for_job(name: String, cx: &mut Context<Self>) -> Self {
+        let step = RunStep {
+            name,
+            kind: JOB_KIND.into(),
+            command: Command::shell("", std::path::Path::new(".")),
+        };
+        Self::empty(vec![step], cx)
+    }
+
+    /// Starts a coverage run in this tab over whatever it ran, `what`
+    /// standing in the first command line's place until there is one. The
+    /// job's code runs its processes with the end returned and the owner
+    /// then says how it went ([`RunView::job_done`]).
+    pub fn run_job(&mut self, name: String, what: String, cx: &mut Context<Self>) -> Worker {
+        self.stop_process();
+        self.run = None;
+        self.clear_output();
+        self.exit = None;
+        self.error = None;
+        self.stopped.set(false);
+        self.started = next_start();
+        let mut command = Command::shell("", std::path::Path::new("."));
+        command.display = what;
+        self.at = 0;
+        self.steps = vec![RunStep {
+            name,
+            kind: JOB_KIND.into(),
+            command,
+        }];
+        let (tx, mut rx) = unbounded::<()>();
+        let (watched, worker) = watched(move || {
+            let _ = tx.unbounded_send(());
+        });
+        self.job = Some(JobTab {
+            watched,
+            begun: false,
+            done: false,
+        });
+        self._pump = Some(cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                if this.update(cx, |view, cx| view.drain_job(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+        worker
+    }
+
+    /// What the coverage run did since the last time: a block a command,
+    /// its lines under it.
+    fn drain_job(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        for event in job.watched.poll() {
+            match event {
+                WatchedEvent::Started(command) => {
+                    // Said before the output, as `start` does.
+                    let said = crate::pack::start_notice(None, &command);
+                    if job.begun {
+                        self.lines
+                            .push(OutLine::Command(command.display.clone().into()));
+                        let step = RunStep {
+                            command,
+                            ..self.steps[self.at].clone()
+                        };
+                        self.steps.push(step);
+                        self.at += 1;
+                    } else {
+                        self.steps[self.at].command = command;
+                    }
+                    job.begun = true;
+                    if let Some(said) = said {
+                        self.lines.push(OutLine::Note(said.into(), false));
+                    }
+                }
+                WatchedEvent::Line(line) => self.lines.push(OutLine::Text(line.into(), false)),
+                WatchedEvent::Stderr(line) => self.lines.push(OutLine::Text(line.into(), true)),
+            }
+        }
+        cx.notify();
+    }
+
+    /// The coverage run is over: `failed` says why it measured nothing, a
+    /// line each under its output; `tests_failed` that its tests did, which
+    /// the output says itself.
+    pub fn job_done(&mut self, failed: Option<&str>, tests_failed: bool, cx: &mut Context<Self>) {
+        self.drain_job(cx);
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        job.done = true;
+        if job.watched.stopped() {
+            self.exit = Some(None);
+        } else if let Some(why) = failed {
+            self.error = Some(why.to_string());
+            for line in why.lines() {
+                self.lines
+                    .push(OutLine::Note(line.to_string().into(), true));
+            }
+        } else {
+            self.exit = Some(Some(i32::from(tests_failed)));
+        }
+        cx.notify();
+    }
+
+    /// Whether the coverage run was stopped (its tab closed, too).
+    pub fn job_stopped(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.watched.stopped())
+    }
+
+    /// When the tab was last started ([`next_start`]).
+    pub fn started(&self) -> u64 {
+        self.started
+    }
+
+    /// Whether the tab shows the debug session `session`, started again
+    /// now by another hand than its Rerun.
+    pub fn restarted(&mut self, session: &Entity<DebugSession>) {
+        if self.debug.as_ref() == Some(session) {
+            self.started = next_start();
+        }
+    }
+
     /// Shows `session` in this tab (a debug run reusing a finished tab of
     /// the same name).
     pub fn set_debug(&mut self, session: Entity<DebugSession>, cx: &mut Context<Self>) {
@@ -336,6 +518,8 @@ impl RunView {
         self.replan = None;
         self.then = None;
         self.pending = false;
+        self.job = None;
+        self.started = next_start();
         self._debug_observer = Some(cx.observe(&session, |_, _, cx| cx.notify()));
         self.debug = Some(session);
         cx.notify();
@@ -380,47 +564,40 @@ impl RunView {
         bases
     }
 
-    /// Reads the links of the rows not read yet or changed since (a fix's
-    /// row, a rerun, the next step). Command lines and fixes' rows have none.
-    fn refresh_links(&mut self, rows: &[Row]) {
-        self.links.truncate(rows.len());
-        let same = |links: &[(SharedString, usize, Rc<Vec<Link>>)], i: usize| {
-            links
-                .get(i)
-                .is_some_and(|(t, step, _)| *t == rows[i].text && *step == rows[i].step)
-        };
-        let Some(from) = (0..rows.len()).find(|&i| !same(&self.links, i)) else {
+    /// Reads the links of row `ix`, about to be drawn, unless they were
+    /// read and the row is the same (a fix's row, a rerun, the next step
+    /// change it). Command lines and fixes' rows have none. Only a row in
+    /// view is read: each path in it is looked for on the disk.
+    fn read_links(&mut self, ix: usize, row: &Row) {
+        let same = self
+            .links
+            .get(&ix)
+            .is_some_and(|(text, step, _)| *text == row.text && *step == row.step);
+        if same {
             return;
-        };
-        self.hover_link = None;
-        let home = links::home_dir();
-        let mut bases: Option<(usize, Vec<PathBuf>)> = None;
-        for (i, row) in rows.iter().enumerate().skip(from) {
-            if same(&self.links, i) {
-                continue;
-            }
-            let found =
-                if row.kind == RunLineKind::Command || row.fix.is_some() || row.note.is_some() {
-                    Vec::new()
-                } else {
-                    if bases.as_ref().is_none_or(|(step, _)| *step != row.step) {
-                        bases = Some((row.step, self.link_bases(row.step)));
-                    }
-                    let resolver = Resolver {
-                        bases: bases.as_ref().map_or(&[][..], |(_, b)| b.as_slice()),
-                        home: home.as_deref(),
-                        is_file: &Resolver::disk,
-                        forms: &self.link_forms,
-                    };
-                    links::find_links(&row.text, &resolver)
-                };
-            let entry = (row.text.clone(), row.step, Rc::new(found));
-            if i < self.links.len() {
-                self.links[i] = entry;
-            } else {
-                self.links.push(entry);
-            }
         }
+        if self.hover_link.is_some_and(|(at, _)| at == ix) {
+            self.hover_link = None;
+        }
+        let plain = row.kind != RunLineKind::Command
+            && row.fix.is_none()
+            && row.note.is_none()
+            && row.text.len() <= MAX_LINKED;
+        let found = if plain {
+            let bases = self.link_bases(row.step);
+            let home = links::home_dir();
+            let resolver = Resolver {
+                bases: &bases,
+                home: home.as_deref(),
+                is_file: &Resolver::disk,
+                forms: &self.link_forms,
+            };
+            links::find_links(&row.text, &resolver)
+        } else {
+            Vec::new()
+        };
+        self.links
+            .insert(ix, (row.text.clone(), row.step, Rc::new(found)));
     }
 
     fn set_link_mods(&mut self, held: bool, cx: &mut Context<Self>) {
@@ -439,7 +616,7 @@ impl RunView {
     fn line_element(&self, piece: &Piece, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let links = self
             .links
-            .get(piece.source)
+            .get(&piece.source)
             .map(|(_, _, l)| l.clone())
             .unwrap_or_default();
         let parts = link_parts(&links, piece.pad, &piece.span);
@@ -527,6 +704,9 @@ impl RunView {
     /// The tab's icon: the current step's type's, or what its command
     /// says (`run_popup::step_icon`).
     pub fn icon(&self) -> &'static str {
+        if self.job.is_some() {
+            return "weep/coverage";
+        }
         let step = &self.steps[self.at];
         crate::run_popup::step_icon(&step.kind, &step.command)
     }
@@ -542,8 +722,11 @@ impl RunView {
 
     /// The tab runs, or will start its next step.
     pub fn running(&self, cx: &App) -> bool {
+        if let Some(job) = &self.job {
+            return !job.done;
+        }
         match &self.debug {
-            Some(session) => !session.read(cx).state.is_over(),
+            Some(session) => session.read(cx).running(),
             None => {
                 self.run.as_ref().is_some_and(|r| !r.exited())
                     || (self.pending && !self.stopped.get())
@@ -552,8 +735,12 @@ impl RunView {
     }
 
     /// More may start after the step running now: a step, or the session
-    /// of the configuration whose dependencies these are.
+    /// of the configuration whose dependencies these are; or the tab is a
+    /// coverage run's, whose result has only this window to go to.
     pub fn chain_pending(&self) -> bool {
+        if let Some(job) = &self.job {
+            return !job.done;
+        }
         self.debug.is_none() && !self.stopped.get() && self.at + 1 < self.chain_len()
     }
 
@@ -581,6 +768,10 @@ impl RunView {
             cx.emit(RunViewEvent::DebugRestart(session));
             return;
         }
+        if self.job.is_some() {
+            cx.emit(RunViewEvent::RerunJob);
+            return;
+        }
         if let Some((config, then)) = self.replan.clone() {
             cx.emit(RunViewEvent::Rerun { config, then });
             return;
@@ -599,6 +790,8 @@ impl RunView {
     ) {
         self.stop(cx);
         self.debug = None;
+        self.job = None;
+        self.started = next_start();
         self._debug_observer = None;
         self.steps = steps;
         self.at = 0;
@@ -626,6 +819,15 @@ impl RunView {
         if let Some(run) = &self.run {
             run.kill();
         }
+        if let Some(job) = &self.job {
+            job.watched.stop();
+        }
+    }
+
+    /// What a window's close would end and lose here, to be asked about:
+    /// a coverage run that goes on.
+    pub fn lost_with_window(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| !job.done)
     }
 
     /// Hands the tab's process over as its window closes; nothing starts
@@ -695,6 +897,13 @@ impl RunView {
                     note: None,
                 }
             }
+            OutLine::Offer(text) => Row {
+                kind: RunLineKind::Stdout,
+                text: text.clone(),
+                fix: Some(OFFER),
+                step,
+                note: None,
+            },
             OutLine::Note(text, failed) => Row {
                 kind: RunLineKind::Stdout,
                 text: text.clone(),
@@ -706,8 +915,27 @@ impl RunView {
         rows
     }
 
+    /// The standard output of the step last started, a line a row.
+    pub fn step_output(&self) -> String {
+        let from = self
+            .lines
+            .iter()
+            .rposition(|line| matches!(line, OutLine::Command(_)))
+            .map_or(0, |ix| ix + 1);
+        let mut out = String::new();
+        for line in &self.lines[from..] {
+            if let OutLine::Text(text, false) = line {
+                out.push_str(text);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
     fn clear_output(&mut self) {
         self.lines.clear();
+        self.links.clear();
+        self.wraps = Wraps::default();
         self.fixes.clear();
         self.seen_diagnostics.clear();
         self.compiler = None;
@@ -739,6 +967,11 @@ impl RunView {
     /// The `"type"` of the step that runs, or ran last.
     pub fn step_kind(&self) -> Option<&str> {
         self.steps.get(self.at).map(|s| s.kind.as_str())
+    }
+
+    /// The command of the step that runs, or ran last.
+    pub fn step_command(&self) -> Option<&weep_run::Command> {
+        self.steps.get(self.at).map(|s| &s.command)
     }
 
     /// M9: a line of stdout under cargo's JSON messages: a diagnostic's
@@ -782,6 +1015,10 @@ impl RunView {
 
     /// M9: asks the workspace to apply fix `ix` (a click on its row).
     fn request_fix(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix == OFFER {
+            cx.emit(RunViewEvent::Offered);
+            return;
+        }
         let Some(f) = self.fixes.get_mut(ix) else {
             return;
         };
@@ -822,6 +1059,9 @@ impl RunView {
 
     /// M9: a fix row's colour: the link while offered.
     fn fix_color(&self, ix: usize, theme: &Theme) -> Hsla {
+        if ix == OFFER {
+            return theme.link;
+        }
         match self.fixes.get(ix).map(|f| &f.state) {
             Some(FixState::Offered) => theme.link,
             Some(FixState::Applied) => theme.text_positive,
@@ -877,9 +1117,24 @@ impl RunView {
         if let Some(said) = crate::pack::start_notice(Some(&step.kind), &command) {
             self.lines.push(OutLine::Note(said.into(), false));
         }
+        // Docker: a container outlives its client, so Stop asks Docker
+        // (`weep_docker::stop`); the tab shows the line without the file
+        // its id is written to.
+        let stopper = weep_run::docker::is_row(&step.kind)
+            .then(crate::workspace::docker_run_folder)
+            .flatten()
+            .and_then(|folder| {
+                let Command {
+                    program, args, cwd, ..
+                } = &mut command;
+                weep_docker::stop::guard(program, args, cwd, &folder)
+            });
         // M10: through the chosen toolchain, a dependency's step too.
         match Run::spawn(&command, wake) {
             Ok(run) => {
+                if let Some(stopper) = stopper {
+                    run.set_stopper(stopper);
+                }
                 self.run = Some(run);
                 self._pump = Some(Self::pump(rx, cx));
             }
@@ -903,6 +1158,15 @@ impl RunView {
         cx.emit(RunViewEvent::Exited(code));
         if self.debug.is_some() {
             return;
+        }
+        // What the step offers now that it has ended (a request's
+        // response as a document), under its output.
+        let offer = self
+            .steps
+            .get(self.at)
+            .and_then(|step| crate::pack::run_offer(&step.kind, &|| self.step_output()));
+        if let Some(offer) = offer {
+            self.lines.push(OutLine::Offer(offer.into()));
         }
         let end = StepEnd::of(self.stopped.get(), self.error.is_none(), code);
         if next_step(self.at, self.chain_len(), end).is_none() {
@@ -1011,10 +1275,20 @@ impl RunView {
                     }
                 }
             }
+            let plain = |line: String| match &self.text_messages {
+                Some((reader, _)) if reader.colours() => cargo_messages::strip_ansi(&line),
+                _ => line,
+            };
             match event {
                 Event::Line(line) if self.json => self.json_line(line),
-                Event::Line(line) => self.lines.push(OutLine::Text(line.into(), false)),
-                Event::Stderr(line) => self.lines.push(OutLine::Text(line.into(), true)),
+                Event::Line(line) => {
+                    let line = plain(line);
+                    self.lines.push(OutLine::Text(line.into(), false))
+                }
+                Event::Stderr(line) => {
+                    let line = plain(line);
+                    self.lines.push(OutLine::Text(line.into(), true))
+                }
                 Event::Exited(code) => {
                     self.ended(code, cx);
                     go_on = false;
@@ -1098,7 +1372,6 @@ struct Piece {
     source: usize,
     pad: usize,
     span: Range<usize>,
-    fix: Option<usize>,
     note: Option<bool>,
 }
 
@@ -1109,35 +1382,145 @@ fn block_starts(row: &Row) -> bool {
     row.kind == RunLineKind::Command || row.note.is_some()
 }
 
-/// A row's shown pieces: wrapped at `cols` when given, else whole.
-fn pieces(source: usize, row: &Row, cols: Option<usize>) -> Vec<Piece> {
-    let Some(cols) = cols else {
-        return vec![Piece {
+/// One row of a wrapped line: the blanks it starts with, the chars of the
+/// line it shows after them, and those chars as bytes.
+type WrapSpan = (usize, Range<usize>, Range<usize>);
+
+/// How rows wrap at a number of columns: `None` for one that fits. A run's
+/// output may be hundreds of thousands of lines, or one of many megabytes,
+/// and every frame needs each one's height.
+#[derive(Default)]
+struct Wraps {
+    cols: usize,
+    rows: Vec<(SharedString, Option<Rc<Vec<WrapSpan>>>)>,
+}
+
+impl Wraps {
+    /// Reads `rows` at `cols` columns (`None`: before the first layout
+    /// nothing wraps), those that are the same as before not again.
+    fn read(&mut self, rows: &[Row], cols: Option<usize>) {
+        let cols = cols.unwrap_or(usize::MAX);
+        if self.cols != cols {
+            self.cols = cols;
+            self.rows.clear();
+        }
+        self.rows.truncate(rows.len());
+        for (ix, row) in rows.iter().enumerate() {
+            // The same text kept (a clone shares it), without comparing it.
+            let same = self.rows.get(ix).is_some_and(|(text, _)| {
+                std::ptr::eq(text.as_ptr(), row.text.as_ptr()) && text.len() == row.text.len()
+            });
+            if same {
+                continue;
+            }
+            let entry = (row.text.clone(), Self::spans(row, cols));
+            match self.rows.get_mut(ix) {
+                Some(at) => *at = entry,
+                None => self.rows.push(entry),
+            }
+        }
+    }
+
+    fn spans(row: &Row, cols: usize) -> Option<Rc<Vec<WrapSpan>>> {
+        let whole = row.kind == RunLineKind::Command || row.fix.is_some();
+        // A text has no more chars than bytes.
+        if whole || row.text.len() <= cols || row.text.chars().count() <= cols {
+            return None;
+        }
+        let mut at = 0;
+        let mut rest = row.text.char_indices().map(|(byte, _)| byte);
+        let mut next = rest.next();
+        // The spans follow one another: the text is walked once.
+        let mut byte = |to: usize| {
+            while at < to {
+                next = rest.next();
+                at += 1;
+            }
+            next.unwrap_or(row.text.len())
+        };
+        let spans = wrap_spans(&row.text, cols)
+            .into_iter()
+            .map(|(pad, span)| {
+                let bytes = byte(span.start)..byte(span.end);
+                (pad, span, bytes)
+            })
+            .collect();
+        Some(Rc::new(spans))
+    }
+
+    /// The lines row `ix` takes.
+    fn lines(&self, ix: usize) -> usize {
+        self.rows
+            .get(ix)
+            .and_then(|(_, spans)| spans.as_ref())
+            .map_or(1, |spans| spans.len())
+    }
+
+    /// The `lines` of row `ix`, wrapped where it does not fit.
+    fn pieces(&self, ix: usize, row: &Row, lines: Range<usize>) -> Vec<Piece> {
+        let piece = |text: SharedString, pad: usize, span: Range<usize>| Piece {
             kind: row.kind,
-            text: row.text.clone(),
-            source,
-            pad: 0,
-            span: 0..row.text.chars().count(),
-            fix: row.fix,
-            note: row.note,
-        }];
-    };
-    let chars: Vec<char> = row.text.chars().collect();
-    wrap_spans(&row.text, cols)
-        .into_iter()
-        .map(|(pad, span)| Piece {
-            kind: row.kind,
-            text: std::iter::repeat_n(' ', pad)
-                .chain(chars[span.clone()].iter().copied())
-                .collect::<String>()
-                .into(),
-            source,
+            text,
+            source: ix,
             pad,
             span,
-            fix: None,
             note: row.note,
-        })
-        .collect()
+        };
+        let spans = self.rows.get(ix).and_then(|(_, spans)| spans.as_ref());
+        let Some(spans) = spans else {
+            let chars = row.text.chars().count();
+            return vec![piece(row.text.clone(), 0, 0..chars)];
+        };
+        spans[lines.start.min(spans.len())..lines.end.min(spans.len())]
+            .iter()
+            .map(|(pad, span, bytes)| {
+                let text = format!("{}{}", " ".repeat(*pad), &row.text[bytes.clone()]);
+                piece(text.into(), *pad, span.clone())
+            })
+            .collect()
+    }
+}
+
+/// A row with something in view: whether the gap over it is, and which of
+/// its lines are.
+#[derive(Debug, PartialEq)]
+struct InView {
+    row: usize,
+    gap: bool,
+    lines: Range<usize>,
+}
+
+/// What of `rows` (each the gap over it and its lines, a line `line` high)
+/// lies between `from` and `to`, with the heights before and after it: the
+/// rest needs room, and no elements.
+fn in_view(
+    rows: impl Iterator<Item = (f64, usize)>,
+    line: f64,
+    from: f64,
+    to: f64,
+) -> (f64, Vec<InView>, f64) {
+    let (mut y, mut before, mut end) = (0., 0., 0.);
+    let mut shown: Vec<InView> = Vec::new();
+    for (row, (gap, lines)) in rows.enumerate() {
+        let top = y + gap;
+        let bottom = top + lines as f64 * line;
+        if bottom > from && y < to {
+            let first = (((from - top) / line).floor().max(0.) as usize).min(lines);
+            let last = (((to - top) / line).ceil().max(0.) as usize).clamp(first, lines);
+            let gap = gap > 0. && top > from;
+            if shown.is_empty() {
+                before = if gap { y } else { top + first as f64 * line };
+            }
+            end = top + last as f64 * line;
+            shown.push(InView {
+                row,
+                gap,
+                lines: first..last,
+            });
+        }
+        y = bottom;
+    }
+    (before, shown, y - end)
 }
 
 /// The parts of `links` (chars of a whole row) on a piece showing the
@@ -1159,6 +1542,23 @@ pub(crate) fn link_parts(
         .collect()
 }
 
+/// Whether a command line of `text` is cut by a row of `cols` columns
+/// (unknown before the first layout: not cut). Fleet's run tab cuts a
+/// command line at its width with no ellipsis (`docs/fleet-probe.md`, the
+/// run tab: "command lines cut, not wrapped"), and so does WEEP's; the cut
+/// row says the whole line in a tooltip.
+fn command_cut(text: &str, cols: Option<usize>) -> bool {
+    cols.is_some_and(|cols| text.chars().count() > cols)
+}
+
+/// The tui skin's buttons at the head row's end, and a button's cells
+/// (`skin::button`: `[ label ]`).
+const HEAD_BUTTONS: [&str; 2] = ["▶ Rerun", "■ Stop"];
+
+fn button_cols(label: &str) -> usize {
+    label.chars().count() + 4
+}
+
 /// The columns of `width` px at `advance` px a column, half a pixel of
 /// slack for layout's snapping to device pixels; `None` before the first
 /// layout.
@@ -1167,7 +1567,7 @@ fn wrap_cols(width: f32, advance: f32) -> Option<usize> {
 }
 
 impl Render for RunView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(cx);
         }
@@ -1176,7 +1576,6 @@ impl Render for RunView {
         let (font_size, line_height) = m.terminal_text(&cx.global::<AppSettings>().settings);
         let running = self.running(cx);
         let rows = self.rows(cx);
-        self.refresh_links(&rows);
         let cell = |id: &'static str| {
             div()
                 .id(id)
@@ -1244,54 +1643,85 @@ impl Render for RunView {
             .left_0()
             .size_full()
         };
-        let mut body: Vec<gpui::AnyElement> = Vec::new();
-        let mut after_command = false;
-        for (ix, row) in rows.into_iter().enumerate() {
-            let command = row.kind == RunLineKind::Command;
+        // Only the lines in view are elements, with room for the rest over
+        // and under them: a run may print hundreds of thousands.
+        self.wraps.read(&rows, cols);
+        let gap = |ix: usize| {
+            let row = &rows[ix];
             // The chain's end row stands where the next block would have:
             // the same gap above it (an estimate).
-            if block_starts(&row) && ix > 0 {
+            if ix == 0 {
+                0.
+            } else if block_starts(row) {
                 // A new block (batch 13: the adapter's command line 54 under
                 // the build's last row; a `dependsOn` chain's next
                 // configuration closer, as Fleet's chain tab).
-                let gap = if self.debug.is_some() {
+                if self.debug.is_some() {
                     m.run_tool_block_gap
                 } else {
                     m.run_tool_step_gap
-                };
-                body.push(div().h(px(gap)).flex_shrink_0().into_any_element());
-            } else if !command && after_command {
-                body.push(
-                    div()
-                        .h(px(m.run_tool_output_gap))
-                        .flex_shrink_0()
-                        .into_any_element(),
-                );
+                }
+            } else if rows[ix - 1].kind == RunLineKind::Command {
+                m.run_tool_output_gap
+            } else {
+                0.
             }
-            after_command = command;
+        };
+        let heights = || (0..rows.len()).map(|ix| (f64::from(gap(ix)), self.wraps.lines(ix)));
+        let line = f64::from(line_height);
+        let total: f64 = heights().map(|(gap, n)| gap + n as f64 * line).sum();
+        // The window's height holds the body's whatever it is laid out to
+        // next, a further one on each side what a scroll brings in.
+        let view = f64::from(f32::from(window.viewport_size().height));
+        let from = (-f64::from(f32::from(self.scroll.offset().y))).min(total - view / 2.);
+        let (before, shown, after) = in_view(heights(), line, from - view, from + 2. * view);
+        let gaps: Vec<f32> = shown.iter().map(|part| gap(part.row)).collect();
+        let room = |height: f64| {
+            div()
+                .h(px(height as f32))
+                .flex_shrink_0()
+                .into_any_element()
+        };
+        let mut body: Vec<gpui::AnyElement> = vec![room(before)];
+        for (part, gap) in shown.into_iter().zip(gaps) {
+            let (ix, row) = (part.row, &rows[part.row]);
+            if part.gap {
+                body.push(room(f64::from(gap)));
+            }
             // M9: a fix's row, cut at the padding, a click applying it.
             if let Some(fix) = row.fix {
                 body.push(
-                    self.fix_row(fix, row.text, &theme, cx)
+                    self.fix_row(fix, row.text.clone(), &theme, cx)
                         .w_full()
                         .into_any_element(),
                 );
                 continue;
             }
+            self.read_links(ix, row);
+            let command = row.kind == RunLineKind::Command;
             let color = Self::row_color(row.kind, row.note, &theme);
+            // A command line longer than the body shows whole in a tooltip.
+            let whole = (command && command_cut(&row.text, cols)).then(|| row.text.clone());
             // Each row cut at the body's right padding.
-            for piece in pieces(ix, &row, cols.filter(|_| !command)) {
+            for piece in self.wraps.pieces(ix, row, part.lines) {
                 let line = self
                     .line_element(&piece, &theme, cx)
                     .flex_shrink_0()
                     .w_full()
+                    .h(px(line_height))
                     .overflow_hidden()
                     .text_color(color)
-                    .whitespace_nowrap()
-                    .into_any_element();
-                body.push(line);
+                    .whitespace_nowrap();
+                body.push(match whole.clone() {
+                    Some(whole) => line
+                        .id(ElementId::NamedInteger("run-command".into(), ix as u64))
+                        .tooltip(Tooltip::text(whole))
+                        .into_any_element(),
+                    None => line.into_any_element(),
+                });
             }
         }
+        body.push(room(after));
         // The output scrolls by Fleet's list keys while the tool has the
         // focus (the sweep: nothing moved it).
         let scroll = crate::list::scroll_handle(self.scroll.clone(), line_height);
@@ -1340,10 +1770,16 @@ impl RunView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let offered = self
-            .fixes
-            .get(fix)
-            .is_some_and(|f| f.state == FixState::Offered);
+        let offered = fix == OFFER
+            || self
+                .fixes
+                .get(fix)
+                .is_some_and(|f| f.state == FixState::Offered);
+        let tooltip = if fix == OFFER {
+            "Open in an editor tab"
+        } else {
+            "Apply the compiler's suggestion"
+        };
         div()
             .id(ElementId::NamedInteger("run-fix".into(), fix as u64))
             .flex_shrink_0()
@@ -1354,7 +1790,7 @@ impl RunView {
             .when(offered, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(theme.ghost_hovered))
-                    .tooltip(Tooltip::text("Apply the compiler's suggestion"))
+                    .tooltip(Tooltip::text(tooltip))
                     .on_click(cx.listener(move |this, _, _, cx| this.request_fix(fix, cx)))
             })
     }
@@ -1390,6 +1826,7 @@ impl RunView {
                 }
                 _ => ("stopped".to_string(), theme.text_dangerous),
             },
+            (_, _, Some(_)) if self.job.is_some() => ("failed".to_string(), theme.text_dangerous),
             (_, _, Some(_)) => ("could not start".to_string(), theme.text_dangerous),
             (_, Some(Some(0)), _) => ("exit 0".to_string(), theme.text_positive),
             (_, Some(Some(code)), _) => (format!("exit {code}"), theme.text_dangerous),
@@ -1397,10 +1834,10 @@ impl RunView {
             (false, None, None) => (String::new(), theme.text_secondary),
         };
         let gap = || div().w(px(cell.w)).flex_shrink_0();
-        let rerun = skin::button("run-rerun", "▶ Rerun", false, &theme, cell)
+        let rerun = skin::button("run-rerun", HEAD_BUTTONS[0], false, &theme, cell)
             .when(running, |d| d.text_color(theme.text_disabled))
             .on_click(cx.listener(|this, _, _, cx| this.restart(cx)));
-        let stop = skin::button("run-stop", "■ Stop", false, &theme, cell)
+        let stop = skin::button("run-stop", HEAD_BUTTONS[1], false, &theme, cell)
             .when(!running, |d| d.text_color(theme.text_disabled))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.stop(cx);
@@ -1408,22 +1845,19 @@ impl RunView {
             }));
         // The first command line heads the tool; the rest of the rows (a
         // debug session's further command lines among them) run under the rule.
-        let mut rows_all = self.rows(cx);
-        self.refresh_links(&rows_all);
-        // The rows' indices below count the first command line taken off.
-        let skipped = usize::from(
-            rows_all
-                .first()
-                .is_some_and(|r| r.kind == RunLineKind::Command),
-        );
-        let command_text = if rows_all
+        let rows_all = self.rows(cx);
+        // The first command line is in the head row, not below.
+        let headed = rows_all
             .first()
-            .is_some_and(|r| r.kind == RunLineKind::Command)
-        {
-            rows_all.remove(0).text
-        } else {
-            SharedString::default()
+            .is_some_and(|r| r.kind == RunLineKind::Command);
+        let command_text = match headed {
+            true => rows_all[0].text.clone(),
+            false => SharedString::default(),
         };
+        // The head row's room: the grid less a cell and a button, twice.
+        let head_cols = cols.saturating_sub(HEAD_BUTTONS.iter().map(|b| button_cols(b) + 1).sum());
+        let head_whole = command_cut(&command_text, (cols > 0).then_some(head_cols))
+            .then(|| command_text.clone());
         let command = div()
             .h(px(cell.h))
             .flex_shrink_0()
@@ -1431,10 +1865,12 @@ impl RunView {
             .whitespace_nowrap()
             .child(
                 div()
+                    .id("run-command-head")
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .text_color(theme.text_secondary)
+                    .when_some(head_whole, |d, whole| d.tooltip(Tooltip::text(whole)))
                     .child(command_text),
             )
             .child(gap())
@@ -1448,48 +1884,65 @@ impl RunView {
         // A blank row opens each further block (a chain's next step, a
         // debug session's adapter) and the chain's end row: the tui form of
         // the Fleet skin's gap.
-        let rows_all: Vec<Piece> = rows_all
-            .iter()
-            .enumerate()
-            .flat_map(|(ix, row)| {
-                let wrap = (row.kind != RunLineKind::Command && cols > 0 && row.fix.is_none())
-                    .then_some(cols);
-                let gap = (block_starts(row) && ix + skipped > 0).then(|| Piece {
-                    kind: RunLineKind::Stdout,
-                    text: SharedString::default(),
-                    source: ix + skipped,
-                    pad: 0,
-                    span: 0..0,
-                    fix: None,
-                    note: None,
-                });
-                gap.into_iter().chain(pieces(ix + skipped, row, wrap))
+        // Only the rows in view are made: a run may print hundreds of
+        // thousands.
+        self.wraps.read(&rows_all, (cols > 0).then_some(cols));
+        let heights = || {
+            rows_all.iter().enumerate().map(|(ix, row)| {
+                if ix == 0 && headed {
+                    return (0., 0);
+                }
+                let gap = if block_starts(row) && ix > 0 { 1. } else { 0. };
+                (gap, self.wraps.lines(ix))
             })
-            .collect();
+        };
         let visible = self.tui_grid.get().1.saturating_sub(2);
-        let total = rows_all.len();
+        let total: usize = heights().map(|(gap, n)| gap as usize + n).sum();
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
-        let rows: Vec<gpui::AnyElement> = rows_all
-            .iter()
-            .skip(top)
-            .take(visible)
-            .map(|piece| {
-                if let Some(fix) = piece.fix {
-                    return self
-                        .fix_row(fix, piece.text.clone(), &theme, cx)
+        let (_, shown, _) = in_view(heights(), 1., top as f64, (top + visible) as f64);
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        for part in shown {
+            let row = &rows_all[part.row];
+            if part.gap {
+                rows.push(div().h(px(cell.h)).flex_shrink_0().into_any_element());
+            }
+            if part.lines.is_empty() {
+                continue;
+            }
+            if let Some(fix) = row.fix {
+                rows.push(
+                    self.fix_row(fix, row.text.clone(), &theme, cx)
                         .h(px(cell.h))
-                        .into_any_element();
-                }
-                self.line_element(piece, &theme, cx)
+                        .into_any_element(),
+                );
+                continue;
+            }
+            self.read_links(part.row, row);
+            for piece in self.wraps.pieces(part.row, row, part.lines) {
+                let line = self
+                    .line_element(&piece, &theme, cx)
                     .h(px(cell.h))
                     .flex_shrink_0()
                     .overflow_hidden()
                     .text_color(Self::row_color(piece.kind, piece.note, &theme))
-                    .whitespace_nowrap()
+                    .whitespace_nowrap();
+                // A further command line (a chain's step, a debug session's
+                // adapter) cut at the frame: whole in a tooltip.
+                let cut = piece.kind == RunLineKind::Command
+                    && command_cut(&piece.text, (cols > 0).then_some(cols));
+                rows.push(if cut {
+                    line.id(ElementId::NamedInteger(
+                        "run-command".into(),
+                        piece.source as u64,
+                    ))
+                    .tooltip(Tooltip::text(piece.text.clone()))
                     .into_any_element()
-            })
-            .collect();
+                } else {
+                    line.into_any_element()
+                });
+            }
+        }
         let output = tui_list(
             "run-output",
             &cx.entity(),
@@ -1552,6 +2005,17 @@ impl RunView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_line_past_the_rows_columns_is_cut() {
+        assert!(!command_cut("cargo test", Some(10)));
+        assert!(command_cut("cargo tests", Some(10)));
+        // Counted in chars; unknown before the first layout.
+        assert!(!command_cut("gr\u{fc}\u{df}e", Some(5)));
+        assert!(!command_cut("cargo test", None));
+        // `[ ▶ Rerun ]` and `[ ■ Stop ]`.
+        assert_eq!(HEAD_BUTTONS.map(button_cols), [11, 10]);
+    }
 
     #[test]
     fn command_lines_and_the_end_row_open_blocks() {
@@ -1651,11 +2115,106 @@ mod tests {
             step: 0,
             note: None,
         };
-        let shown: Vec<String> = pieces(4, &row, Some(12))
+        let mut wraps = Wraps::default();
+        wraps.read(std::slice::from_ref(&row), Some(12));
+        let shown: Vec<String> = wraps
+            .pieces(0, &row, 0..wraps.lines(0))
             .iter()
             .map(|p| p.text.to_string())
             .collect();
         assert_eq!(shown, wrap_hanging(line, 12));
+    }
+
+    #[test]
+    fn the_wraps_follow_the_rows_and_the_columns() {
+        let row = |text: &str, kind| Row {
+            kind,
+            text: text.to_string().into(),
+            fix: None,
+            step: 0,
+            note: None,
+        };
+        let mut rows = vec![
+            row("a command line longer than the row", RunLineKind::Command),
+            row(
+                "gr\u{fc}\u{df}e \u{1f600} and more words",
+                RunLineKind::Stdout,
+            ),
+            row("short", RunLineKind::Stderr),
+        ];
+        let mut wraps = Wraps::default();
+        let shown = |wraps: &Wraps, rows: &[Row], ix: usize, lines: Range<usize>| {
+            let pieces = wraps.pieces(ix, &rows[ix], lines);
+            pieces
+                .iter()
+                .map(|p| p.text.to_string())
+                .collect::<Vec<_>>()
+        };
+        // Before the first layout nothing wraps.
+        wraps.read(&rows, None);
+        assert_eq!([0, 1, 2].map(|ix| wraps.lines(ix)), [1, 1, 1]);
+        wraps.read(&rows, Some(8));
+        let whole = wrap_hanging(&rows[1].text, 8);
+        assert!(whole.len() > 2);
+        assert_eq!([0, 2].map(|ix| wraps.lines(ix)), [1, 1]);
+        assert_eq!(shown(&wraps, &rows, 1, 0..wraps.lines(1)), whole);
+        // A part of a row's lines alone.
+        assert_eq!(shown(&wraps, &rows, 1, 1..2), whole[1..2]);
+        // A changed row, more rows, fewer.
+        rows[2] = row("now two rows", RunLineKind::Stdout);
+        rows.push(row("x", RunLineKind::Stdout));
+        wraps.read(&rows, Some(8));
+        assert_eq!([2, 3].map(|ix| wraps.lines(ix)), [2, 1]);
+        rows.truncate(1);
+        wraps.read(&rows, Some(8));
+        assert_eq!(wraps.rows.len(), 1);
+    }
+
+    #[test]
+    fn only_the_lines_in_view_are_made() {
+        // A command line, 3 rows under a gap of 5, a block of 100 lines
+        // under one of 20; a line is 10 high.
+        let rows = [(0., 1), (5., 1), (0., 1), (0., 1), (20., 100)];
+        let view = |from, to| in_view(rows.into_iter(), 10., from, to);
+        let part = |row, gap, lines| InView { row, gap, lines };
+        // 10 + 35 + 20 + 1000 high.
+        let (before, shown, after) = view(-50., 2000.);
+        assert_eq!((before, after), (0., 0.));
+        assert_eq!(shown.len(), 5);
+        assert_eq!(shown[1], part(1, true, 0..1));
+        assert_eq!(shown[4], part(4, true, 0..100));
+        // Lines cut by an edge are in; the heights add up.
+        let (before, shown, after) = view(27., 95.);
+        assert_eq!(before, 25.);
+        assert_eq!(
+            shown,
+            [
+                part(2, false, 0..1),
+                part(3, false, 0..1),
+                part(4, true, 0..3)
+            ]
+        );
+        assert_eq!(before + 10. + 10. + 20. + 30. + after, 1065.);
+        // Inside one long row.
+        let (before, shown, after) = view(500., 520.);
+        assert_eq!(shown, [part(4, false, 43..46)]);
+        assert_eq!((before, after), (495., 540.));
+        // Past the end, and no rows at all.
+        assert_eq!(view(5000., 5100.).1, []);
+        assert_eq!(in_view(std::iter::empty(), 10., 0., 100.), (0., vec![], 0.));
+
+        // The tui skin's cells: exactly the rows asked for.
+        let cells = [(0., 0), (0., 2), (1., 1), (0., 4)];
+        let count = |from: usize, to: usize| -> usize {
+            let (_, shown, _) = in_view(cells.into_iter(), 1., from as f64, to as f64);
+            let lines = |p: &InView| usize::from(p.gap) + p.lines.len();
+            shown.iter().map(lines).sum()
+        };
+        for from in 0..8 {
+            for to in from..9 {
+                assert_eq!(count(from, to), to.min(8) - from, "{from}..{to}");
+            }
+        }
     }
 
     #[test]

@@ -251,19 +251,17 @@ fn survey(
         };
         // A marker that leaves the workspace's interpreter out: nothing
         // installed or locked for it is checked, and the hint says why.
-        let excluded = dep.group != Group::BuildSystem
-            && req
-                .marker
-                .as_deref()
-                .is_some_and(|m| spec::marker_holds(m, &beside.marker_env) == Some(false));
-        if excluded {
-            let python = beside
-                .marker_env
-                .python_version
-                .as_deref()
-                .map(|v| format!("Python {v}"))
-                .unwrap_or_else(|| "this machine".into());
-            label.insert(0, format!("not for {python}: its marker"));
+        let marker = match dep.group {
+            Group::BuildSystem => None,
+            _ => req.marker.as_deref(),
+        };
+        let left_out = marker.and_then(|m| spec::marker_left_out(m, &beside.marker_env));
+        let excluded = left_out.is_some();
+        if let Some(parts) = left_out {
+            label.insert(
+                0,
+                not_for(&parts, beside.marker_env.python_version.as_deref()),
+            );
         }
         // Build requirements go into an environment of their own.
         let resolved = (dep.group != Group::BuildSystem && !excluded)
@@ -341,6 +339,35 @@ fn survey(
     }
     out.findings.sort_by_key(|f| (f.range.start, f.range.end));
     out
+}
+
+/// The hint of a requirement its marker leaves out, naming what part of
+/// the marker did: the interpreter ("not for Python 3.13: its marker"), the
+/// system ("not for Linux: its marker"), or both ("not for Python 3.13 on
+/// Linux: its marker"). Estimates, WEEP's own words.
+fn not_for(parts: &[spec::MarkerPart], python_version: Option<&str>) -> String {
+    let python = parts
+        .contains(&spec::MarkerPart::Python)
+        .then(|| match python_version {
+            Some(v) => format!("Python {v}"),
+            None => "this interpreter".to_string(),
+        });
+    let system =
+        parts
+            .contains(&spec::MarkerPart::Platform)
+            .then_some(match std::env::consts::OS {
+                "linux" => "Linux",
+                "macos" => "macOS",
+                "windows" => "Windows",
+                other => other,
+            });
+    let what = match (python, system) {
+        (Some(python), Some(system)) => format!("{python} on {system}"),
+        (Some(python), None) => python,
+        (None, Some(system)) => system.to_string(),
+        (None, None) => "this machine".to_string(),
+    };
+    format!("not for {what}: its marker")
 }
 
 /// Version candidates for what is typed after an operator: the releases
@@ -649,6 +676,35 @@ dependencies = [
         assert!(
             messages.iter().any(|m| m.contains("`capped`, 2.5")),
             "{messages:?}"
+        );
+    }
+
+    /// 2026-12-24: the hint names what part of the marker left the
+    /// requirement out, the system as well as the interpreter.
+    #[test]
+    fn a_marker_hint_names_what_left_the_requirement_out() {
+        let system = match std::env::consts::OS {
+            "linux" => "Linux",
+            "macos" => "macOS",
+            "windows" => "Windows",
+            other => other,
+        };
+        let text = "[project]\ndependencies = [\n    \"old; sys_platform == 'cygwin'\",\n    \"capped; python_version < '3.8' and sys_platform == 'cygwin'\",\n    \"fresh; python_version >= '3.8' and platform_system == 'Plan9'\",\n]\n";
+        let m = Manifest::parse(Kind::Pyproject, text);
+        let mut beside = beside_with(&[]);
+        beside.marker_env = spec::MarkerEnv {
+            python_version: Some("3.13".into()),
+            python_full_version: Some("3.13.1".into()),
+        };
+        let s = survey(&m, &beside, Network::Off, lookups);
+        let labels: Vec<String> = hints(text, &s).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(
+            labels,
+            [
+                format!("3.0.1, not for {system}: its marker"),
+                format!("3.0.1, not for Python 3.13 on {system}: its marker"),
+                format!("2.3.0, not for {system}: its marker"),
+            ]
         );
     }
 

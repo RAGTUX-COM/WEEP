@@ -1047,8 +1047,10 @@ impl SyntaxTree {
         // A fragment (Svelte's or Astro's `{…}`) declares nothing of the file's:
         // an arrow function in `on:click={() => …}` is no symbol.
         // A Markdown file's symbols are its headings (Fleet's rows): a
-        // fence's functions are an excerpt's, not the file's.
-        let markdown = self.language() == Language::Markdown;
+        // fence's functions are an excerpt's, not the file's. A request
+        // file's are its requests: a handler script's functions and a
+        // body's keys are not the file's either.
+        let markdown = matches!(self.language(), Language::Markdown | Language::Http);
         for layer in self.layers().iter().filter(|l| !l.fragment && !markdown) {
             let at = layer.ranges()[0].start;
             let around = out
@@ -1117,6 +1119,12 @@ impl SyntaxTree {
             // The module files list nothing (an estimate: Fleet's tool was
             // not seen on them).
             Language::GoMod | Language::GoSum | Language::GoWork => {}
+            Language::Http => crate::http::walk(root, text, &mut out),
+            Language::Yaml => crate::yaml::walk(root, text, &mut out),
+            Language::Dockerfile => crate::docker::walk(root, text, &mut out),
+            Language::Bash | Language::Fish | Language::PowerShell => {
+                crate::shell::walk(root, text, &mut out)
+            }
             // Symbols are read by code written for each grammar; a pack's
             // has none yet (`docs/plugins.md`, step 2).
             Language::Pack(_) => {}

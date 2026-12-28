@@ -149,7 +149,15 @@ fn inside_string_or_comment(
                 kind,
                 "interpreted_string_literal" | "raw_string_literal" | "rune_literal"
             ),
-            Language::GoMod | Language::GoSum | Language::GoWork => false,
+            Language::GoMod
+            | Language::GoSum
+            | Language::GoWork
+            | Language::Http
+            | Language::Dockerfile
+            | Language::Bash
+            | Language::Fish
+            | Language::PowerShell
+            | Language::Yaml => false,
             Language::Java => matches!(kind, "string_literal" | "character_literal"),
             Language::Kotlin => matches!(
                 kind,
@@ -440,7 +448,15 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         Language::Go => [GO_LISTS, GO_BLOCKS, GO_ROOTS],
         Language::Java => [JAVA_LISTS, JAVA_BLOCKS, JAVA_ROOTS],
         Language::Kotlin => [KOTLIN_LISTS, KOTLIN_BLOCKS, KOTLIN_ROOTS],
-        Language::GoMod | Language::GoSum | Language::GoWork => return None,
+        Language::GoMod
+        | Language::GoSum
+        | Language::GoWork
+        | Language::Http
+        | Language::Dockerfile
+        | Language::Bash
+        | Language::Fish
+        | Language::PowerShell
+        | Language::Yaml => return None,
         Language::Groovy | Language::Properties => return None,
         Language::C
         | Language::Cpp
@@ -526,7 +542,15 @@ fn statement_start(
                 KOTLIN_ROOTS.contains(&kind),
                 KOTLIN_BLOCKS.contains(&kind) || KOTLIN_LISTS.contains(&kind),
             ),
-            Language::GoMod | Language::GoSum | Language::GoWork => return None,
+            Language::GoMod
+            | Language::GoSum
+            | Language::GoWork
+            | Language::Http
+            | Language::Dockerfile
+            | Language::Bash
+            | Language::Fish
+            | Language::PowerShell
+            | Language::Yaml => return None,
             Language::Groovy | Language::Properties => return None,
             Language::C
             | Language::Cpp
@@ -813,6 +837,12 @@ fn several_lines(
         | Language::Jig
         | Language::GoMod
         | Language::GoSum
+        | Language::Http
+        | Language::Yaml
+        | Language::Dockerfile
+        | Language::Bash
+        | Language::Fish
+        | Language::PowerShell
         | Language::GoWork
         | Language::Groovy
         | Language::Properties
@@ -1046,6 +1076,12 @@ fn complete_line(
         | Language::Jig
         | Language::GoMod
         | Language::GoSum
+        | Language::Http
+        | Language::Yaml
+        | Language::Dockerfile
+        | Language::Bash
+        | Language::Fish
+        | Language::PowerShell
         | Language::GoWork
         | Language::Groovy
         | Language::Properties
@@ -1110,7 +1146,13 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
                     ))
         }
         Language::GoMod | Language::GoWork => open == '(',
-        Language::GoSum => false,
+        Language::GoSum
+        | Language::Http
+        | Language::Dockerfile
+        | Language::Bash
+        | Language::Fish
+        | Language::PowerShell
+        | Language::Yaml => false,
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
         Language::Sql => open == '(',
@@ -1212,7 +1254,15 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
             let interface = tree.and_then(|t| kotlin_in_interface(t, first));
             is_kotlin_head(code, interface == Some(true))
         }
-        Language::GoMod | Language::GoSum | Language::GoWork => false,
+        Language::GoMod
+        | Language::GoSum
+        | Language::GoWork
+        | Language::Http
+        | Language::Dockerfile
+        | Language::Bash
+        | Language::Fish
+        | Language::PowerShell
+        | Language::Yaml => false,
         Language::Groovy | Language::Properties => false,
         Language::C
         | Language::Cpp
@@ -1595,8 +1645,15 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::FSharp
             | Language::FSharpSignature => rest.starts_with("//"),
             Language::GoSum => false,
-            // A properties file's `#` is a comment only at a line's start.
-            Language::Properties => b == b'#' && line[..i].trim().is_empty(),
+            // A properties file's `#` is a comment only at a line's start,
+            // as a request file's.
+            Language::Properties | Language::Http | Language::Dockerfile | Language::Yaml => {
+                b == b'#' && line[..i].trim().is_empty()
+            }
+            // A shell's starts a word (`a#b` and `$#` are text).
+            Language::Bash | Language::Fish | Language::PowerShell => {
+                b == b'#' && !line[..i].ends_with(|c: char| !c.is_whitespace())
+            }
             Language::Toml | Language::Jig | Language::Python => b == b'#',
             Language::Sql => rest.starts_with("--"),
             // A pack's grammar: its row's line comment.

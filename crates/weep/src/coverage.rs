@@ -45,6 +45,8 @@ pub enum CoverageStatus {
         what: String,
         tests_failed: Option<String>,
     },
+    /// The user stopped the run of this; what the one before measured stays.
+    Stopped(String),
     /// The run could not go (leaked once per error, for the empty tool).
     Failed(&'static str),
 }
@@ -63,7 +65,7 @@ pub struct TableRow {
 }
 
 pub fn percent(ran: usize, total: usize) -> Option<f64> {
-    (total > 0).then(|| ran as f64 * 100. / total as f64)
+    (total > 0).then_some(ran as f64 * 100. / total as f64)
 }
 
 /// `70%`, `100%`, `66.7%`, `-` with nothing to count.
@@ -130,7 +132,7 @@ fn empty_words(status: &CoverageStatus) -> (&'static str, &'static str) {
     match status {
         CoverageStatus::Failed(e) => ("Coverage cannot run", e),
         CoverageStatus::Done { .. } => ("Coverage", NO_FILE),
-        CoverageStatus::Idle | CoverageStatus::Running(_) => (
+        CoverageStatus::Idle | CoverageStatus::Running(_) | CoverageStatus::Stopped(_) => (
             "Coverage",
             "Run with Coverage to see how much of each file the tests reach",
         ),
@@ -245,6 +247,9 @@ impl CoverageTool {
                     format!("Tests failed; the table covers what ran. {first}"),
                     theme.text_dangerous,
                 ))
+            }
+            CoverageStatus::Stopped(what) => {
+                Some((format!("{what} was stopped"), theme.text_secondary))
             }
             CoverageStatus::Failed(e) => Some((e.to_string(), theme.text_dangerous)),
         }

@@ -93,6 +93,9 @@ pub enum ScrollTo {
     Top,
     Center,
     Bottom,
+    /// The caret's column in the middle of the view's width (Helix mode's
+    /// `zm`; vim mode asks for none).
+    Middle,
 }
 
 /// What the engine asks the app to do: what it cannot do on a buffer.
@@ -126,8 +129,21 @@ pub enum Effect {
         vertical: bool,
         path: Option<String>,
     },
+    /// Helix mode's Ctrl+W `n` and `f`, `:vs {file}`: a split that holds
+    /// what `open` opens alone ([`Effect::NewTab`], [`Effect::OpenFile`] or
+    /// [`Effect::Edit`]; vim mode asks for none).
+    SplitAlone {
+        vertical: bool,
+        open: Box<Effect>,
+    },
+    /// Helix mode's `=`: the selection formatted by the language server
+    /// (vim mode asks for none).
+    FormatSelection,
     /// Ctrl+W h/j/k/l/w/W.
     Focus(Focus),
+    /// Helix mode's Ctrl+W H/J/K/L: this split and the one on that side
+    /// change places (vim mode asks for none).
+    SwapSplit(Focus),
     /// `:only`, Ctrl+W o.
     CloseOthers,
     /// `gt` (+1), `gT` (-1), `{count}gt` as `Tab(Goto)`: the editor tabs.
@@ -792,8 +808,9 @@ impl Vim {
     }
 
     /// Takes back what [`Vim::persist`] wrote; what it cannot read it skips.
-    pub fn restore(&mut self, text: &str) {
-        crate::persist::read(self, text);
+    /// False for a text of another format, which changes nothing.
+    pub fn restore(&mut self, text: &str) -> bool {
+        crate::persist::read(self, text)
     }
 
     /// The register a macro is being recorded into, upper-case as Fleet's

@@ -17,7 +17,7 @@
 //!   [`Outline::step`] the arrow keys over it, as the IDEs' trees move.
 
 use crate::Symbol;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A node's identity across reparses: each level's name and its count
 /// among the same-named siblings before it, outer first.
@@ -85,20 +85,19 @@ impl Outline {
         let mut labels = Vec::with_capacity(symbols.len());
         // The open ancestors: indices whose depth is below the next one's.
         let mut stack: Vec<usize> = Vec::new();
+        // How many siblings of each name there are so far.
+        let mut names: HashMap<(Option<usize>, &str), usize> = HashMap::new();
         for (ix, s) in symbols.iter().enumerate() {
             while stack.last().is_some_and(|&p| symbols[p].depth >= s.depth) {
                 stack.pop();
             }
             let parent = stack.last().copied();
             let depth = parent.map_or(0, |p| nodes[p].depth + 1);
-            let siblings: &[usize] = match parent {
-                Some(p) => &nodes[p].children,
-                None => &roots,
-            };
-            let count = siblings
-                .iter()
-                .filter(|&&c| symbols[c].name == s.name)
-                .count();
+            // Counted as they come: a list of thousands of mappings has all
+            // their keys as siblings.
+            let named = names.entry((parent, s.name.as_str())).or_insert(0);
+            let count = *named;
+            *named += 1;
             let mut key = parent.map(|p| keys[p].clone()).unwrap_or_default();
             key.push((s.name.clone(), count));
             keys.push(key);
@@ -411,6 +410,22 @@ mod tests {
         // Toggling a leaf does nothing.
         again.toggle(0, &mut collapsed);
         assert!(collapsed.is_empty());
+    }
+
+    /// A YAML list's mappings have their keys as siblings: each namesake
+    /// has a key of its own, counted within its parent.
+    #[test]
+    fn namesakes_are_counted_within_their_parent() {
+        let text = "a:\n  - k: 1\n  - k: 2\nb:\n  - k: 3\n";
+        let (symbols, _) = parsed(Language::Yaml, text);
+        let outline = Outline::new(&symbols);
+        let last = |ix: usize| outline.keys[ix].last().unwrap().clone();
+        let of = |name: &str, count| (name.to_string(), count);
+        let all: Vec<_> = (0..outline.keys.len()).map(last).collect();
+        assert_eq!(
+            all,
+            [of("a", 0), of("k", 0), of("k", 1), of("b", 0), of("k", 0)]
+        );
     }
 
     #[test]

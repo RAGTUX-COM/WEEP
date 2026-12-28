@@ -306,7 +306,7 @@ pub fn expand_variables(text: &str, root: &Path, home: Option<&Path>) -> String 
 }
 
 /// The user's home, for `$USER_HOME$`.
-fn user_home() -> Option<PathBuf> {
+pub(crate) fn user_home() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
@@ -404,6 +404,27 @@ impl RunConfig {
                 let (program, args, shown) = crate::cmake::row_command(self, root, &x)?;
                 display = Some(shown);
                 (program, args)
+            }
+            // Fleet's `docker-build`, `docker-run` and `docker-compose-up`
+            // rows (`docker.rs`).
+            kind if crate::docker::is_row(kind) => crate::docker::row_line(self, root, &x)?,
+            // The HTTP client: a request file's request, through the launcher.
+            kind if crate::http::is_row(kind) => {
+                let (program, args, shown) = crate::http::row_command(self, root, &x)?;
+                display = Some(shown);
+                (program, args)
+            }
+            // The web pack: a project's own checker (`web_check.rs`).
+            kind if crate::web_check::is_row(kind) => {
+                let (program, args, shown) = crate::web_check::row_command(self, root, &x)?;
+                display = Some(shown);
+                (program, args)
+            }
+            // jig: a jigfile's recipe (`jig.rs`), in the jigfile's folder.
+            kind if crate::jig::is_row(kind) => {
+                let line = crate::jig::fields(self, &x).line(root)?;
+                default_cwd = line.dir;
+                (line.program, line.args)
             }
             "" => {
                 return Err(format!("'{}' has no type", self.name));

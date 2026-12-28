@@ -27,6 +27,34 @@ pub(crate) fn real(dir: &Path) -> std::path::PathBuf {
     }
 }
 
+/// The inotify watches of the process `pid`.
+#[cfg(target_os = "linux")]
+pub(crate) fn inotify_watches(pid: u32) -> usize {
+    std::fs::read_dir(format!("/proc/{pid}/fdinfo"))
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .flat_map(|t| {
+            t.lines()
+                .map(|l| l.starts_with("inotify"))
+                .collect::<Vec<_>>()
+        })
+        .filter(|is| *is)
+        .count()
+}
+
+/// Tells `h`'s server what another program did to files (created 1,
+/// changed 2, deleted 3), as the app does (`smart/watched.rs`).
+pub(crate) fn tell(h: &mut Harness, changes: &[(&Path, u32)]) {
+    use lsp_types::notification::{DidChangeWatchedFiles, Notification};
+    let changes: Vec<Value> = changes
+        .iter()
+        .map(|(path, kind)| json!({"uri": crate::uri(path).unwrap(), "type": kind}))
+        .collect();
+    h.client
+        .notify_raw(DidChangeWatchedFiles::METHOD, json!({ "changes": changes }));
+}
+
 pub(crate) struct Harness {
     pub(crate) client: Client,
     pub(crate) events: Vec<Event>,
@@ -69,6 +97,7 @@ pub(crate) fn targets_of(
                 selection: range(&d.name_range),
                 name: d.name,
                 concrete: d.concrete,
+                parts: d.parts,
             };
             (target, d.container.as_ref().map(range))
         })
@@ -1039,5 +1068,353 @@ pub(crate) fn same_document(a: &Uri, b: &Uri) -> bool {
     match (crate::path(a), crate::path(b)) {
         (Some(a), Some(b)) => a == b,
         _ => a == b,
+    }
+}
+
+const SHAPES_HPP: &str = "#pragma once
+#include <string>
+
+struct Shape {
+  virtual ~Shape() = default;
+  virtual double area() const = 0;
+};
+
+struct Base : Shape {
+  virtual std::string describe() const { return \"shape\"; }
+};
+";
+
+const SQUARE_CPP: &str = "#include \"shapes.hpp\"
+
+struct Square : Base {
+  double area() const override { return 4; }
+  std::string describe() const override { return \"square\"; }
+};
+
+struct Circle : Shape {
+  double area() const override { return 3; }
+};
+
+int main() {
+  Square s;
+  return s.area() > 0 ? 0 : 1;
+}
+";
+
+/// The type hierarchy and the gutter's marks against the real clangd
+/// (21.1.8, 2026-12-24): `typeHierarchyProvider: true` in its
+/// `initialize` answer. Its items carry `data` (the symbol's id and its
+/// parents', nested), which a supertypes request reads the answer from;
+/// every type's kind is the one it was declared with (a `struct`: 23);
+/// on a member's name it prepares the type holding it, and `[]` where no
+/// type is. `textDocument/implementation` answers the derived types of a
+/// type and the overriding functions of a virtual one.
+#[test]
+fn clangd_draws_a_type_hierarchy_and_answers_the_marks() {
+    use crate::hierarchy as hy;
+    use lsp_types::SymbolKind;
+    use types::File;
+    let dir = tempfile::tempdir().unwrap();
+    let root = if cfg!(windows) {
+        dir.path().to_path_buf()
+    } else {
+        std::fs::canonicalize(dir.path()).unwrap()
+    };
+    let root = root.as_path();
+    let row = weep_lang::server("clangd").unwrap();
+    let settings = serde_json::Map::from_iter([("lsp.clangd.arguments".into(), json!(["-j=1"]))]);
+    let command = match crate::servers::find_for_user(row, root, None, &settings) {
+        Ok(command) => command,
+        Err(missing) => {
+            eprintln!("skipped: {}", missing.summary());
+            return;
+        }
+    };
+    std::fs::write(root.join("compile_flags.txt"), "-std=c++17\n").unwrap();
+    let mut files = Vec::new();
+    for (name, text) in [("shapes.hpp", SHAPES_HPP), ("square.cpp", SQUARE_CPP)] {
+        std::fs::write(root.join(name), text).unwrap();
+        files.push(File {
+            uri: crate::uri(&root.join(name)).unwrap(),
+            text,
+            language: weep_syntax::Language::Cpp,
+        });
+    }
+    let mut h = Harness::start_command(
+        &command,
+        root,
+        crate::servers::config(row, &settings),
+        crate::servers::sections(row, &settings),
+    );
+    assert!(h.client.provides(hy::TypeHierarchyPrepare::METHOD));
+    assert!(h.client.provides(crate::impls::GotoImplementation::METHOD));
+    for file in &files {
+        h.open(&file.uri, file.text);
+    }
+    let [shapes, square] = &files[..] else {
+        unreachable!()
+    };
+    // The struct in the middle, once the source that derives from it is
+    // read.
+    let at = types::spot(SHAPES_HPP, "Base", 0);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let (item, below) = loop {
+        let prepared = types::prepare(&mut h, &shapes.uri, at, 120);
+        assert_eq!(prepared.len(), 1, "{prepared:?}");
+        let below = types::subtypes(&mut h, &prepared[0]);
+        if !below.is_empty() || Instant::now() > deadline {
+            break (prepared[0].clone(), below);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    assert_eq!(
+        (item.name.as_str(), item.kind, item.selection.start),
+        ("Base", SymbolKind::STRUCT, at)
+    );
+    assert!(same_document(&item.uri, &shapes.uri), "{:?}", item.uri);
+    assert!(item
+        .data
+        .as_ref()
+        .is_some_and(|d| d["symbolID"].is_string()));
+    assert_eq!(types::names(&below), ["Square"]);
+    assert!(same_document(&below[0].uri, &square.uri));
+    assert_eq!(
+        below[0].selection.start,
+        types::spot(SQUARE_CPP, "Square", 0)
+    );
+    // Upwards the answer is read from the item's own `data`: without it
+    // clangd answers nothing.
+    let above = types::supertypes(&mut h, &item);
+    assert_eq!(types::names(&above), ["Shape"]);
+    let mut bare = item.clone();
+    bare.data = None;
+    let id = h
+        .client
+        .request::<hy::TypeHierarchySupertypes>(hy::supertypes_params(&bare));
+    assert!(hy::types(&h.response(id, 60).unwrap_or_default()).is_empty());
+    assert_eq!(
+        types::names(&types::subtypes(&mut h, &above[0])),
+        ["Base", "Circle"]
+    );
+    let leaf = types::prepare(
+        &mut h,
+        &square.uri,
+        types::spot(SQUARE_CPP, "Square", 0),
+        30,
+    );
+    let ancestors = types::ancestors(&mut h, &leaf[0]);
+    let names: Vec<&str> = ancestors.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["Base", "Shape"]);
+    // On a member's name: its type. Where no type is: none.
+    let member = types::prepare(&mut h, &shapes.uri, types::spot(SHAPES_HPP, "area", 0), 30);
+    assert_eq!(member[0].name, "Shape");
+    let id = h
+        .client
+        .request::<hy::TypeHierarchyPrepare>(hy::type_prepare_params(
+            square.uri.clone(),
+            types::spot(SQUARE_CPP, "return 4", 0),
+        ));
+    assert!(hy::types(&h.response(id, 60).unwrap_or_default()).is_empty());
+
+    // The marks, at the candidates C++'s syntax tree names.
+    assert_eq!(
+        types::below(&mut h, shapes),
+        [
+            "Shape:3 Implemented shapes.hpp:8 square.cpp:7",
+            "area:5 Implemented square.cpp:3 square.cpp:8",
+            "Base:8 Overridden square.cpp:2",
+            "describe:9 Overridden square.cpp:4",
+        ]
+    );
+    assert_eq!(
+        types::below(&mut h, square),
+        [
+            "Square:2 -",
+            "area:3 -",
+            "describe:4 -",
+            "Circle:7 -",
+            "area:8 -"
+        ]
+    );
+    assert_eq!(
+        types::above(&mut h, square, &files),
+        [
+            "area:3 Implements shapes.hpp:5",
+            "describe:4 Overrides shapes.hpp:9",
+            "area:8 Implements shapes.hpp:5",
+        ]
+    );
+    assert_eq!(types::above(&mut h, shapes, &files), ["describe:9 -"]);
+}
+
+/// The type hierarchy and the gutter's marks against a real server, asked
+/// as the app asks them (2026-12-24): what each server's test shares. The
+/// fixtures are ASCII, so every encoding counts alike.
+pub(crate) mod types {
+    use super::{same_document, Harness};
+    use crate::hierarchy::{self as h, Item};
+    use crate::impls::{self, Mark, Subject};
+    use lsp_types::{Position, Uri};
+    use weep_syntax::relations::{Above, SuperVia};
+
+    /// A file of a fixture, open in the server.
+    pub(crate) struct File<'a> {
+        pub uri: Uri,
+        pub text: &'a str,
+        pub language: weep_syntax::Language,
+    }
+
+    /// The position of the `nth` `needle` in `text`.
+    pub(crate) fn spot(text: &str, needle: &str, nth: usize) -> Position {
+        let at = text
+            .match_indices(needle)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("no {needle:?} number {nth}"))
+            .0;
+        let line = text[..at].matches('\n').count();
+        let column = at - text[..at].rfind('\n').map_or(0, |n| n + 1);
+        Position::new(line as u32, column as u32)
+    }
+
+    /// The types prepared at a position, asked until there is one (a
+    /// server answers nothing while it loads its project).
+    pub(crate) fn prepare(harness: &mut Harness, uri: &Uri, at: Position, secs: u64) -> Vec<Item> {
+        h::types(&harness.ask::<h::TypeHierarchyPrepare>(
+            secs,
+            || h::type_prepare_params(uri.clone(), at),
+            |v| v.as_array().is_some_and(|a| !a.is_empty()),
+        ))
+    }
+
+    /// One level up, with the item as the server gave it.
+    pub(crate) fn supertypes(harness: &mut Harness, item: &Item) -> Vec<Item> {
+        let id = harness
+            .client
+            .request::<h::TypeHierarchySupertypes>(h::supertypes_params(item));
+        h::types(&harness.response(id, 60).unwrap())
+    }
+
+    /// One level down.
+    pub(crate) fn subtypes(harness: &mut Harness, item: &Item) -> Vec<Item> {
+        let id = harness
+            .client
+            .request::<h::TypeHierarchySubtypes>(h::subtypes_params(item));
+        h::types(&harness.response(id, 60).unwrap())
+    }
+
+    /// Every supertype, nearest first, asked level by level.
+    pub(crate) fn ancestors(harness: &mut Harness, item: &Item) -> Vec<Item> {
+        let mut walk = impls::Ancestors::new(item.clone());
+        while let Some(next) = walk.next_type() {
+            let above = supertypes(harness, &next);
+            walk.answered(above);
+        }
+        walk.found()
+    }
+
+    /// The items' names, sorted.
+    pub(crate) fn names(items: &[Item]) -> Vec<&str> {
+        let mut names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        names.sort();
+        names
+    }
+
+    /// A mark as a test reads it: the candidate's name and line, the
+    /// mark's kind and its targets as file names and lines, sorted.
+    pub(crate) fn told(name: &str, line: u32, mark: Option<&Mark>) -> String {
+        let Some(mark) = mark else {
+            return format!("{name}:{line} -");
+        };
+        let mut targets: Vec<String> = mark
+            .targets
+            .iter()
+            .map(|l| {
+                let file = crate::path(&l.uri)
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                    .unwrap_or_else(|| l.uri.to_string());
+                format!("{file}:{}", l.range.start.line)
+            })
+            .collect();
+        targets.sort();
+        format!("{name}:{line} {:?} {}", mark.kind, targets.join(" "))
+    }
+
+    /// The marks of a file's types and members that may be implemented or
+    /// overridden: `textDocument/implementation` at each candidate the
+    /// syntax tree names.
+    pub(crate) fn below(harness: &mut Harness, file: &File<'_>) -> Vec<String> {
+        let enc = harness.client.encoding();
+        let (targets, _) = super::targets_of(file.language, file.text, enc);
+        let mut out = Vec::new();
+        for (target, _) in &targets {
+            if target.subject == Subject::Inheriting {
+                continue;
+            }
+            let id = harness
+                .client
+                .request::<impls::GotoImplementation>(target.params(&file.uri));
+            let answer = harness.response(id, 60).unwrap_or_default();
+            let mark = impls::mark(target, &file.uri, &answer);
+            out.push(told(
+                &target.name,
+                target.selection.start.line,
+                mark.as_ref(),
+            ));
+        }
+        out
+    }
+
+    /// The marks of a file's members that may implement or override
+    /// another's: the supertypes of each one's type, walked up, and the
+    /// member of its name in the nearest of them, looked up in that
+    /// type's text among `files`.
+    pub(crate) fn above(harness: &mut Harness, file: &File<'_>, files: &[File<'_>]) -> Vec<String> {
+        let enc = harness.client.encoding();
+        let (targets, via) = super::targets_of(file.language, file.text, enc);
+        assert_eq!(via, Some(SuperVia::Supertypes));
+        // The same declarations, for what each reaches for.
+        let tree = weep_syntax::SyntaxTree::parse(file.language, file.text).unwrap();
+        let declared = tree.declarations(file.text);
+        let mut out = Vec::new();
+        for ((target, container), d) in targets.iter().zip(&declared) {
+            if target.subject != Subject::Inheriting {
+                continue;
+            }
+            let container = container.expect("an inheriting member's type");
+            let prepared = prepare(harness, &file.uri, container.start, 60);
+            let ancestors = ancestors(harness, &prepared[0]);
+            let mut hidden = false;
+            let found = impls::nearest(&ancestors, |a| {
+                if hidden {
+                    return None;
+                }
+                let home = files.iter().find(|f| same_document(&f.uri, &a.uri))?;
+                let tree = weep_syntax::SyntaxTree::parse(home.language, home.text)?;
+                let index = crate::edits::LineIndex::new(home.text);
+                let at = index.offset(a.selection.start, enc);
+                let above = tree.member_above(home.text, at, &target.name, &d.reach);
+                hidden = above == Above::Hidden;
+                let Above::Member(member) = above else {
+                    return None;
+                };
+                Some(impls::Super {
+                    location: lsp_types::Location {
+                        uri: a.uri.clone(),
+                        range: lsp_types::Range::new(
+                            index.position(member.name_range.start, enc),
+                            index.position(member.name_range.end, enc),
+                        ),
+                    },
+                    concrete: member.concrete,
+                })
+            });
+            let mark = found.map(|f| impls::inherited_mark(target, &f));
+            out.push(told(
+                &target.name,
+                target.selection.start.line,
+                mark.as_ref(),
+            ));
+        }
+        out
     }
 }

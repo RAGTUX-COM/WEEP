@@ -59,7 +59,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 | `paint_scrollbar` | a one-cell column: rail and a thumb half a cell wide, in whole rows |
 | `button` | `[ Label ]`, a filled block when primary |
 | `checkbox`, `radio` | `[x]` `[ ]`, `(•)` `( )` |
-| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue; the web pack's `<` HTML green, `#` CSS blue, SCSS red and Less yellow; the Python pack's `P` in blue; the C# and F# pack's `C` green for C#, `F` blue for F#, `@` green for Razor; the Go pack's `G` in blue), else by extension (`■` a lock file, `·` the rest) |
+| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue; the web pack's `<` HTML green, `#` CSS blue, SCSS red and Less yellow; the Python pack's `P` in blue; the C# and F# pack's `C` green for C#, `F` blue for F#, `@` green for Razor; the Go pack's `G` in blue; the HTTP client's `H` in green; the YAML pack's `Y` in red; the shell pack's `$` in green, `>` in blue for PowerShell), else by extension (`■` a lock file, `·` the rest) |
 | `redraw` | another frame, for grids read back while painting |
 | `RowScroll` | a list's first row in whole rows: wheel, reveal, reset (rule 6) |
 | `FrameBars` | the scroll bars a view's lists set on its island's right frame line, dragged and paged by rows |
@@ -103,7 +103,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 ### Tabs (the island's top edge)
 - Set into the frame's top edge from the third column: ` ◆ name ● ` per tab. Selected and focused:
   filled with `tab_bg_selected_focused` (reverse video); selected: `tab_bg_selected`. Others are
-  plain text on the frame line, with one cell of line between tabs.
+  plain text on the frame line, with one cell of line between tabs. The fill is laid over
+  `island_background` (`skin::over_line`), as the tokens are translucent and the frame's line
+  ran through the name.
 - `●` dirty; `×` replaces it on hover (one cell, not two: no reserved gap when clean). Preview tabs
   are italic.
 - The panel's tool tabs (Files, Search, Git, History, `+`) use the same form.
@@ -112,8 +114,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   strip and the strip scrolls by whole cells in the room before the ` + `, which keeps its place
   at the strip's end (the top edge less two cells at either end and the `+`'s three). The wheel
   over the strip moves it a cell a line (three cells a notch on Linux). A tab that becomes the
-  active one, or is clicked, is brought into view whole, one cell clear of the room's end; a
-  resize leaves the strip where it is. An end with tabs beyond it shows `‹` or `›` in its outer
+  active one, or is clicked, is brought into view whole, one cell clear of the room's end, and
+  again when the room changes its width ("A tab row that changes its width"); an editor's strip
+  follows its selected tab so too. An end with tabs beyond it shows `‹` or `›` in its outer
   cell, in `text_tertiary` (Fleet fades that end; no scroll bar, the marks say it).
 - The `+` chooser (and the empty panel's `[ Open Tool ▾ ]`): a box 24 cells wide, its corner on
   the cell under the trigger's first one: `›` and the query (the hint "Search" in `input_hint`), a
@@ -169,7 +172,12 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - **Problems badge:** set into the frame's top edge at the right: ` ✓ ` on success, ` ✗ 3  ▲ 1 `
   with error and warning colours, a filled cell when hovered. The problems widget opens under it as
   a box with one row per problem: `✗ 12:5  message`. M10: a ` ≡ ` after the box's title opens the
-  "Sort by" menu (Line Number, Severity, the current one checked) under the pointer.
+  "Sort by" menu (Line Number, Severity, the current one checked) under the pointer. The tabs
+  end where the badge begins (`Edges::top_end_cols`, `skin::strip_cols`), a docked editor's
+  tabs and ` + ` in a panel too: before 2026-12-25 the badge covered the last tab's end.
+- **Reload Projects** (2026-12-25; the tui skin showed nothing before): left of the badge in the
+  same edge, ` Reload Projects ` in `icon_blue` and ` × ` in `text_tertiary`, each filled when
+  hovered; ` Reload ` in an editor under 60 cells wide (an estimate). The font has no `↻`.
 - **Quick fixes (M10):** a box under the caret's row (over it when there is no room), the problem
   as its title (`✗ message`), a row per fix (the selected filled, a disabled one dim), "Preview fix
   Ctrl+P" set into the bottom edge; the preview a second box under it, a row per changed line: its
@@ -350,7 +358,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 
 ### Tooltips
 - One line: a row of cells on `tooltip_bg`, one cell of margin each side, no frame. Several
-  lines: a box. They sit on whole cells next to their target.
+  lines: a box. They sit on whole cells next to their target. A run tab's command line cut at
+  its width has the whole line there, wrapped.
 
 ### Inputs
 - A single-line input is a row of cells on `input_bg`: the text, a bar caret on a cell edge
@@ -392,6 +401,31 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   (`weep.vim.fields`) draws its block caret too.
 - **The search highlight** (`hlsearch`, incsearch, `:s///c`'s match) is the find bar's match
   box.
+
+### Helix mode (`weep.helix.enabled`, `docs/helix.md`)
+Vim mode's forms, drawn by the same code (`workspace/vim.rs`), with Helix's words:
+- **The pill**: ` NOR `, ` INS ` or ` SEL ` in vim's normal, insert and visual colours; the
+  recording tag ` ●@ ` (Helix's default macro register) before it.
+- **Pending keys** (`g`, `"a3`, `<space>w`) in the caret position's segment, as vim's.
+- **The prompt** takes the whole row, as vim's command line: `:` and the text, or the prompt's
+  name and the text (`select:`, `split:`, `search:`, `keep:`, `pipe:`), the caret an inverted
+  cell.
+- **The key hints** (`weep.helix.keyHints`): a box of cells over the status bar's right end
+  while a key is pending, on `popup_bg` with a `popup_border` frame: the menu's name in bold,
+  then a row per key that may follow, the key in `link`, two cells, what it does in
+  `popup_text`. Gone with the next key. A toast in the same corner moves the box left by whole
+  cells, a cell clear of the toast (above it where the window is too narrow).
+- **The prompt's completions**: the same box over the command line's left end: a completion per
+  row in `link`, two cells, what it does; the one Tab is on on `list_bg_focused`; `1-12 of n` in
+  `text_tertiary` below once they do not all show.
+- **The jump labels** (`gw`): the two letters over the first two cells of each word in view, in
+  bold in the editor's background on `link`; after the first letter only those it begins, their
+  second letter alone.
+- **Carets and selections**: every selection is drawn as a selection, its head's cell as the
+  mode's caret: a block in normal mode (a filled cell, the char inverted, never blinking), an
+  underline in select mode, the bar in insert mode.
+- **A regex prompt's matches** (`s`, `S`, `/`, `?`, `K`) show as the selections they would
+  make, while typed.
 
 ### Files tool
 - As built: rows of whole cells, `├─ └─` guides, `▸ ▾` folders, a glyph per file type, git letters
@@ -467,6 +501,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - Find: the editor's command line under the grid (the grid gives it its rows; the rule joins
   the frame `├──┤`): `/ query▏   [Aa] [W] [.*]  3/17  ↑ ↓ ×`, no `↪`. Matches fill their cells
   as the editor's do, the current one in the selection's colour.
+- A program that reports its status (M13) puts a glyph before its tab's name, as a run's does:
+  ` ▶ name ` working (`text_positive`), ` ? name ` waiting for the user (`icon_yellow`),
+  ` ! name ` failed (`text_dangerous`), ` ✓ name ` done and not yet seen (`text_positive`). Among
+  the editor's tabs it takes the tool's `▪`. A progress is in the tooltip only.
 
 ### Run tool
 - A tab per run in the panel's top edge (` ▶ name ` running in `text_positive`, ` ■ name ` when
@@ -497,6 +535,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   tooltip ("Reset to default: On focus change"); it is a Tab stop before the row's control
   (`tui_stops`; a link row's mark is its only stop), filled while focused, showing `↩` then
   too. Enter or Space on it resets and hands the focus to the stop after it.
+- The search field: the painted lens, `›` while focused, a blank cell, the query
+  (`TextInput::tui_blank`; before 2026-12-25 without the blank).
 - The scope row (M10): ` Global ` and ` workspace ` side by side after the search field, the scope
   shown filled as a selected tab, the other a click away; the workspace scope's toolchain row is
   `[ Rust 1.95.0  ▾ ]` and opens the Toolchains box.
@@ -556,6 +596,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   ending ` · Vim takes it`; one vim takes in some modes ends ` · Vim in normal, visual mode`,
   one it hears first ` · Vim first`, the note and its dot in `text_tertiary`, a cell either side
   of the dot; the When comes first, the note giving way to `…`.
+- With Helix mode on, its rows the same way: Source `Helix` or `Helix config`, the modes as
+  `helix normal, select`, the notes ` · Helix takes it` and ` · Helix in normal, select mode`.
 
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.
@@ -760,7 +802,9 @@ Each lane adds its tool's own form here as it builds it.
   `text_tertiary`, the changed files (`main.rs, lib.rs +3`, or `Before restore: …`) in
   `list_text`, cut with `…` a blank cell before the time (2026-12-07, before the `…` touched
   it), the time (`10:01 Dec 2, 2026`) in `list_text_secondary` at the right; the
-  selected row filled, with `[ Restore ]` after the time. A right click opens the row menu
+  selected row filled, with `[ Restore ]` after the time. In a narrow panel the button stays
+  whole and the time gives way (`10:01 …`), then goes; the files keep at least eight cells
+  before that (`tui_row_cols`). A right click opens the row menu
   (Show Changes, Restore..., Delete...). Empty: the empty tool's rows (`◶`, "No snapshots",
   `[ Make Snapshot ]`).
 - **Banners** (`banner.rs`): a floating banner is a box framed in its style's
@@ -796,7 +840,8 @@ its symbols", "This file type is not supported" or "No symbols in this file").
 - Row 1: a rule with the counter set in (the Search tool's words, `3 results in 2 files`, or a
   bad pattern's error in `text_dangerous`) and `[Refresh]` at its right end, as the
   Search tool's `[≡]` and the Problems tool's `[Sort]` (the font has no `↻`; 2026-12-07, before
-  `[↻]`, drawn from a fallback font).
+  `[↻]`, drawn from a fallback font). In a narrow panel the counter is cut with `…`, a blank
+  cell before the button (`skin::section_title`), as the Search tool's.
 - Then the Search tool's result rows (`search_tool::ResultList::tui_row`): a file row
   `▾ ◆ name  dir` (the blank cell after the chevron since 2026-12-07) with its count at the right end, a match `├─ 12│ text` with the match
   filled in `search.match.*`; scrolled by whole rows, the bar on the island's right edge.
@@ -837,7 +882,12 @@ Seen on SQLite under `xprobe.py`, 2026-12-06.
   ` · ` (`*` when pinned) and ` × `. The shown title is filled with `tab_bg_selected_focused`
   while the tool has the focus, `tab_bg_selected` otherwise. The transaction's words sit at
   the strip's right end. Under it, the log (time in a 13-cell column in `text_tertiary`, the
-  entry in its tone, bar on the frame) or the grid.
+  entry in its tone, bar on the frame), the grid, or a plan (`plan_view.rs`): a row with `[Tree]`
+  `[Text]` and whether it ran, the columns' names, then the steps with `▾` and `▸`, two cells a
+  level, the figures in columns of 11, and in a wide tool the details right of a painted line.
+- **Statement parameters** (`params_form.rs`). The prompt's box, a row per value: what stands
+  before it dimmed and cut at its start, the marker, `›` (in `input_focus_border` when focused)
+  and the field; the hint line, then the keys on the bottom edge.
 - **Data grid** (`data_grid.rs`, also a CSV file's table). Cells on the grid: a column is its
   chars with a cell either side, and the line between columns runs through the centre of its
   right cell. The row numbers are a frozen column right-aligned in `line_number`
@@ -871,7 +921,9 @@ Seen on SQLite under `xprobe.py`, 2026-12-06.
   is left out), and `[Sort]` right-aligned in `text_secondary`, one cell from the frame. A click
   on the warnings' or the weak warnings' count takes its kind out of the list or puts it back
   (errors always show); a kind left out is drawn in `text_tertiary`. `[Sort]` opens the
-  widget's "Sort by" menu.
+  widget's "Sort by" menu. `[Show]` and `[Preview]` stand before it. Where the row is too
+  narrow the buttons are `[◉] [◫] [≡]`, with their words as tooltips, then the counts
+  `✗ 2  ▲ 1  △ 3`, then the buttons bare (`tui_header_form`).
 - Then the list on whole rows (`tui_list`, its scroll bar on the frame). A file's row:
   ` ▾ name folder` (`▸` when closed; the folder in `list_text_secondary`) and the count of its
   listed problems right-aligned, one cell from the frame. A problem's row: three cells in, the
@@ -898,6 +950,18 @@ Seen on SQLite under `xprobe.py`, 2026-12-06.
   (`input_bg`). The empty state as rows (`■`, "Bookmarks"). The gutter's right-click menu
   (Add or Remove Bookmark) is a boxed menu at the cell, from the first cell or the fold cell
   (the number cells keep the editor's menu).
+- Mnemonics and lists (2026-12-24). A bookmark with a mnemonic: its cell, in the gutter and
+  on its row in the tool, filled `icon_yellow` with the character on it in
+  `background_primary` (an invalid one's cell `text_tertiary`), where `■` would be. The
+  mnemonic chooser is the boxed list of `list_popup` ("Bookmark Mnemonic", the count on the
+  top edge): a row per mnemonic, where it is taken dim after it, `taken` or `this line` at
+  the right. Lists, once there is a second: a row `▾ ≡ name  default  3` per list (`≡` in
+  `icon_secondary`, "default" dim after the default list's, the count dim at the right), its
+  file rows two cells further in and its bookmarks four; a list renamed or made has the
+  field (`input_bg`) where its name is. The menus (a bookmark's with its Move to List
+  submenu, a list's, the gutter's with "Add Mnemonic Bookmark...") are boxed menus, the
+  question before a list with bookmarks goes the boxed confirm dialog. Seen under
+  `xprobe.py` on the Rust fixture, 2026-12-24 (display 361): each of these.
 - Seen under `xprobe.py` on a Rust fixture, 2026-12-07: next and previous bookmark, an invalid
   row, the rename field; the author entry's click (the blame column), the gutter marks' clicks,
   `go-to-sub`, `go-to-super` and the type hierarchy's notification; Goto's commit, run, snapshot
@@ -1030,4 +1094,3 @@ Open points:
 - The documentation box beside the completion box draws its own line next to the completion
   box's frame instead of sharing one column.
 - A live window resize is clamped in code (whole rows kept) but not yet seen on screen.
-

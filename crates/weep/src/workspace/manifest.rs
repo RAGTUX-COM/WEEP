@@ -123,7 +123,10 @@ pub(super) fn network(help: &Help, settings: &weep_settings::Settings) -> Networ
 /// WEEP's cache folder for a registry's answers: `weep/<folder>`
 /// (crates.io's: `weep/crates-io`) under `%LOCALAPPDATA%` on Windows,
 /// `~/Library/Caches` on macOS, else `$XDG_CACHE_HOME` or `~/.cache`.
-fn cache_dir(folder: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+pub(super) fn cache_dir(
+    folder: &str,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
     let home = || {
         var("HOME")
             .or_else(|| var("USERPROFILE"))

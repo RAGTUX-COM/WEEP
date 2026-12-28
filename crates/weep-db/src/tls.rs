@@ -54,15 +54,20 @@ pub(crate) struct Tls {
     pub name: String,
 }
 
-/// The crypto provider: ring, which ureq's rustls brings already.
+/// The crypto provider: ring, as `Cargo.toml` says.
+// Deprecated since rustls 0.23.48 ("no support for post-quantum algorithms");
+// the other provider rustls has is aws-lc-rs', which ureq 3.6 links already.
+// Changing it changes what a database connection offers its server, so ring
+// stays until that is decided.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
 }
 
 /// Makes ring the process's default provider, which the MySQL crate's
-/// `ClientConfig::builder()` takes. Only ring is built, so this is what it
-/// would pick by itself; said once here so a second provider in the tree
-/// can never make it fail.
+/// `ClientConfig::builder()` takes. ureq brings a second provider
+/// (aws-lc-rs), and with two and no default that call would panic.
+#[allow(deprecated)] // as `provider` above
 pub(crate) fn install_default_provider() {
     let _ = ring::default_provider().install_default();
 }

@@ -1,0 +1,10 @@
+1798360204334 START "/w/svelte"
+1798360204336 WARNING "src/App.svelte" 7:1 "`<img>` element should have an alt attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+1798360204336 WARNING "src/App.svelte" 2:14 "Component has unused export property 'name'. If it is for external reference only, please consider using `export const name`\nhttps://svelte.dev/e/export_let_unused"
+1798360204336 WARNING "src/App.svelte" 2:3 "Legacy mode is deprecated. Declare props with `$props()` instead of exporting variables\nhttps://svelte.dev/e/legacy_mode_deprecated"
+1798360204336 WARNING "src/App.svelte" 11:3 "Unused CSS selector \".unused\"\nhttps://svelte.dev/e/css_unused_selector"
+1798360204337 ERROR "src/App.svelte" 3:7 "Type 'string' is not assignable to type 'number'."
+1798360204337 ERROR "src/App.svelte" 4:9 "Type '(a: { o: { p: number; }; }) => void' is not assignable to type '(a: { o: { p: string; }; }) => void'.\n  Types of parameters 'a' and 'a' are incompatible.\n    Type '{ o: { p: string; }; }' is not assignable to type '{ o: { p: number; }; }'.\n      The types of 'o.p' are incompatible between these types.\n        Type 'string' is not assignable to type 'number'."
+1798360204337 ERROR "src/App.svelte" 8:15 "Cannot find name 'nope'."
+1798360204337 ERROR "src/a (1).ts" 1:14 "Type 'number' is not assignable to type 'string'."
+1798360204337 COMPLETED 81 FILES 4 ERRORS 4 WARNINGS 2 FILES_WITH_PROBLEMS

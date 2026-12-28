@@ -14,6 +14,11 @@
 //! - [`call`] and [`launcher`]: the one process a CMake target's run,
 //!   build, debug build or CTest run starts: WEEP's own program, which
 //!   configures when the folder needs it, builds, then runs.
+//! - [`cover`]: a coverage run's instrumented build beside the user's, and
+//!   what gcov or llvm-cov read of it.
+//! - [`databases`]: Fleet's list of compilation databases for clangd.
+//! - [`discovered`]: CTest's tests matched to the GoogleTest tests they
+//!   run, with their places.
 //! - [`messages`]: the compilers' and CMake's messages for the Problems
 //!   tool, in GCC's, Clang's and MSVC's forms.
 //!
@@ -22,6 +27,9 @@
 
 pub mod api;
 pub mod call;
+pub mod cover;
+pub mod databases;
+pub mod discovered;
 pub mod folder;
 pub mod launcher;
 pub mod messages;
@@ -42,7 +50,8 @@ use weep_cargo::{BuildTool, Loader};
 /// CMake's row: the table's name `cmake` (`weep_lang`), read by
 /// [`project::load`], its manifest's places for the gutter. A build's
 /// messages are text, read by [`messages::Reader`] (no format to ask
-/// for), and no coverage run yet.
+/// for). Its coverage is `weep_run::cmake::build_tool`'s to add: a
+/// row is resolved there.
 pub const CMAKE: BuildTool = BuildTool {
     id: Cow::Borrowed("cmake"),
     words: project::WORDS,

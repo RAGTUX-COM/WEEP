@@ -1235,6 +1235,11 @@ impl DisplayMap {
         }
     }
 
+    /// Whether lines wrap in it.
+    fn wraps(&self) -> bool {
+        self.wrap_cols.is_some()
+    }
+
     fn display_row(&self, row: usize, column: usize) -> usize {
         match self.rows.get(row) {
             Some(r) => r.display_start + self.segment_of(row, column),
@@ -1373,6 +1378,7 @@ pub struct EditorView {
     occurrences: Option<(u64, String, Vec<Range<usize>>)>,
     /// The selection's text and its other matches (VS Code's selection
     /// highlight), for the buffer version and selections they were found for.
+    #[allow(clippy::type_complexity)] // a version and two range lists, named above
     selection_matches: Option<(u64, Vec<Range<usize>>, Vec<Range<usize>>)>,
     map: DisplayMap,
     /// A view laid between two lines (`set_interline`): the buffer row it
@@ -2077,7 +2083,6 @@ impl EditorView {
         if corner::is_ide(cx) && !self.problems_open {
             let typos = self.shown_typos(cx);
             let counters = corner::counters(&problems, &typos);
-            let typos = typos.len();
             let summary = corner::summary(&counters);
             let compact = corner::is_compact(cx);
             let popup = (self.corner_open || self.corner_menu.is_some()) && !counters.is_empty();
@@ -2252,6 +2257,14 @@ impl EditorView {
                 )
                 .into_any_element();
             out.push(badge);
+            out.extend(self.render_reload_projects(
+                status_top
+                    + px(margin_top + margin_pad + m.file_status_size + 2. * m.file_status_margin),
+                px(m.file_status_right) - shift,
+                &theme,
+                &m,
+                cx,
+            ));
         } else {
             let head = self.with_buffer(cx, |c, _| c.selection.head);
             let at_caret = problems
@@ -2615,6 +2628,10 @@ impl EditorView {
     pub fn cursor_position(&mut self, cx: &App) -> TextPoint {
         let doc = self.document.read(cx);
         self.cursor.sync(&doc.buffer);
+        // Helix mode: the char its block cursor stands on (`editor/vim.rs`).
+        if let Some(at) = self.helix_cursor(cx) {
+            return doc.buffer.offset_to_point(at.min(doc.buffer.len_chars()));
+        }
         self.cursor.cursor_point(&doc.buffer)
     }
 
@@ -2970,6 +2987,12 @@ impl EditorView {
     fn rebuild_map(&mut self, cx: &App) {
         self.map.version = None;
         self.sync_map(cx);
+    }
+
+    /// Folds the block whose head is `row`, for a caller that opens a
+    /// document with a part of it folded (a response's headers).
+    pub fn fold_at_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.fold_row(row, cx);
     }
 
     /// Folds the block whose head is `row`.
@@ -4168,6 +4191,23 @@ impl EditorView {
         cx.notify();
     }
 
+    /// One caret at the first character of the 0-based row that is not
+    /// blank, brought into view without centring: where a console's send
+    /// leaves the caret, on the next statement (`workspace/repl.rs`).
+    pub fn move_caret_to_line_start(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.go(cx, |c, b| {
+            let column = b
+                .line(row)
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .count();
+            c.goto(b, row, column)
+        });
+        self.reveal_carets(cx);
+        self.restart_blink(cx);
+        cx.notify();
+    }
+
     /// The selection, or the whole current line when there is none (what
     /// Fleet copies on a bare Ctrl+C). Several carets copy their selections
     /// joined by newlines.
@@ -4510,6 +4550,7 @@ impl EditorView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.helix_flush(cx);
         self.focus_handle.focus(window, cx);
         if self.press_bar(event, cx) || self.press_hbar(event, cx) {
             return;
@@ -5068,8 +5109,10 @@ impl EditorView {
                 }
             }
             let mut children: Vec<gpui::AnyElement> = Vec::new();
+            let mut cols = 0;
             for (i, (text, color)) in parts.into_iter().enumerate() {
                 let gap = if i == 0 { " " } else { "  " };
+                cols += Cell::text_cols(gap) + Cell::text_cols(&text);
                 children.push(div().child(gap).into_any_element());
                 children.push(
                     div()
@@ -5079,6 +5122,13 @@ impl EditorView {
                 );
             }
             children.push(div().child(" ").into_any_element());
+            // Before the badge: a click on the badge stays where it was.
+            let reload = this.tui_reload_projects(cell, theme, cx);
+            edges.top_end_cols = cols + 1;
+            if let Some((reload, cols)) = reload {
+                edges.top_end.push(reload);
+                edges.top_end_cols += cols;
+            }
             let open = this.problems_open;
             let e = editor.clone();
             edges.top_end.push(
@@ -5764,6 +5814,7 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.helix_flush(cx);
         let start = match range.or_else(|| {
             self.marked
                 .clone()
@@ -6308,6 +6359,7 @@ impl EditorView {
             .on_action(cx.listener(Self::debug_toggle_enabled_breakpoint))
             .on_action(cx.listener(Self::debug_remove_breakpoint))
             .on_action(cx.listener(Self::toggle_bookmark))
+            .map(|d| Self::bookmark_mnemonic_actions(d, cx))
             .size_full()
             .child(EditorElement {
                 editor: cx.entity(),
@@ -6918,6 +6970,8 @@ struct LaidOutRow {
     mark: Option<crate::annotations::MarkKind>,
     /// M12: the row carries a bookmark (first segment only).
     bookmark: bool,
+    /// The bookmark's mnemonic, drawn in the icon's place.
+    mnemonic: Option<char>,
     end_note: Option<(Pixels, ShapedLine)>,
     coverage: Option<crate::annotations::Covered>,
     folded: Option<FoldedMarkLayout>,
@@ -7222,6 +7276,13 @@ impl Element for EditorElement {
                     0.
                 };
                 editor.tm = tm;
+                // What the view's own render reads from the metrics (the
+                // status badge's place on the first line, the "ide"
+                // corner's row and with it the scroll bar's top) was laid
+                // out before this, from the last frame's: one more frame.
+                // A zoom step left the badge a few pixels off until
+                // something else repainted (the quiet test of 2026-12-24).
+                crate::skin::redraw(window);
                 editor.map.lh = tm.line_height;
                 editor.map.lens_h = tm.code_vision_height;
                 editor.scroll_y = if above < px(0.) {
@@ -7362,7 +7423,7 @@ impl Element for EditorElement {
             .read(cx)
             .debug_marks(options.show_breakpoints, cx);
         // M12: the file's bookmarked rows, sorted.
-        let bookmark_rows = self.editor.read(cx).bookmark_rows(cx);
+        let bookmark_marks = self.editor.read(cx).bookmark_marks(cx);
         let lens_hovered = self.editor.read(cx).lens_hovered;
         let mut lenses: Vec<LensLayout> = Vec::new();
         let mut lens_boxes: Vec<(usize, usize, Range<Pixels>)> = Vec::new();
@@ -8051,7 +8112,13 @@ impl Element for EditorElement {
                     chevron,
                     run_icon: run_index.is_some(),
                     mark,
-                    bookmark: seg == 0 && bookmark_rows.binary_search(&row).is_ok(),
+                    bookmark: seg == 0
+                        && bookmark_marks.binary_search_by_key(&row, |m| m.0).is_ok(),
+                    mnemonic: bookmark_marks
+                        .binary_search_by_key(&row, |m| m.0)
+                        .ok()
+                        .filter(|_| seg == 0)
+                        .and_then(|ix| bookmark_marks[ix].1),
                     end_note,
                     coverage: row_coverage,
                     folded: folded_layout,
@@ -8133,6 +8200,11 @@ impl Element for EditorElement {
                 let heads: Vec<usize> = heads
                     .into_iter()
                     .filter(|h| !map.is_hidden(*h))
+                    // A YAML document's `---` folds and is no head (Fleet's).
+                    .filter(|h| {
+                        doc.language != Some(Language::Yaml)
+                            || !weep_syntax::yaml::is_document_start(&doc.buffer.line(*h))
+                    })
                     .take(options.sticky_max)
                     .collect();
                 for head in heads {
@@ -8179,7 +8251,7 @@ impl Element for EditorElement {
         // Vim's rows past the end, each starting with `~` (`editor/vim.rs`).
         let (overscroll, end_marks) = {
             let e = self.editor.read(cx);
-            (e.overscroll(cx), e.vim_active(cx))
+            (e.overscroll(cx), e.vim_tildes(cx))
         };
         let end_mark = end_marks.then(|| {
             let mark = crate::vim::effects::END_OF_BUFFER.to_string();
@@ -8942,17 +9014,48 @@ impl Element for EditorElement {
                         bookmarks::Spot::Fold => origin_x + px(tm.fold_chevron_x),
                         bookmarks::Spot::Icon => origin_x + px(tm.run_icon_x),
                     };
-                    let _ = window.paint_svg(
-                        Bounds::new(
-                            point(x, y + (lh - px(tm.icon_size)) / 2.),
-                            size(px(tm.icon_size), px(tm.icon_size)),
-                        ),
-                        bookmarks::ICON.into(),
-                        None,
-                        gpui::TransformationMatrix::unit(),
-                        theme.icon_yellow,
-                        cx,
-                    );
+                    if let Some(mnemonic) = laid.mnemonic {
+                        // WEEP's chip: the character on the bookmark's yellow
+                        // (`bookmarks_tool::mnemonic_chip`, the same parts).
+                        use crate::bookmarks_tool::{MNEMONIC_BOX, MNEMONIC_FONT, MNEMONIC_RADIUS};
+                        let side = px(tm.icon_size * MNEMONIC_BOX);
+                        let chip = Bounds::new(
+                            point(x + (px(tm.icon_size) - side) / 2., y + (lh - side) / 2.),
+                            size(side, side),
+                        );
+                        window.paint_quad(
+                            fill(chip, theme.icon_yellow)
+                                .corner_radii(Corners::all(px(tm.icon_size * MNEMONIC_RADIUS))),
+                        );
+                        let g = shape_glyph(
+                            &mnemonic.to_string(),
+                            theme.background_primary,
+                            &theme,
+                            tm.icon_size * MNEMONIC_FONT,
+                            &options,
+                            window,
+                        );
+                        let _ = g.paint(
+                            point(x + (px(tm.icon_size) - g.width) / 2., chip.origin.y),
+                            side,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        let _ = window.paint_svg(
+                            Bounds::new(
+                                point(x, y + (lh - px(tm.icon_size)) / 2.),
+                                size(px(tm.icon_size), px(tm.icon_size)),
+                            ),
+                            bookmarks::ICON.into(),
+                            None,
+                            gpui::TransformationMatrix::unit(),
+                            theme.icon_yellow,
+                            cx,
+                        );
+                    }
                 }
                 // The fold chevron in its 16 px box (batch 5).
                 if let Some(folded) = laid.chevron {
@@ -9129,6 +9232,15 @@ impl Element for EditorElement {
             }
             // M10: the rename's frame and pill, over the rows.
             rename::paint_rename(
+                &self.editor,
+                prepaint,
+                bounds,
+                text_x,
+                text_mask,
+                window,
+                cx,
+            );
+            vim::paint_jump_labels(
                 &self.editor,
                 prepaint,
                 bounds,
@@ -9515,6 +9627,20 @@ fn paint_tui(
     let wrap_end_glyph = glyph(wrap_marks::TUI_END, theme.whitespace_indicator, window);
     // M12: a bookmark, `■` in the bookmark's yellow.
     let bookmark_glyph = glyph(bookmarks::GLYPH, theme.icon_yellow, window);
+    // A bookmark with a mnemonic: its cell filled with the bookmark's
+    // yellow, the character on it in the background's colour.
+    let mnemonic_cell = |mnemonic: Option<char>, x: Pixels, y: Pixels, window: &mut Window| {
+        let mnemonic = mnemonic?;
+        window.paint_quad(fill(
+            Bounds::new(point(x, y), size(w, lh)),
+            theme.icon_yellow,
+        ));
+        Some(glyph(
+            &mnemonic.to_string(),
+            theme.background_primary,
+            window,
+        ))
+    };
     let in_cell = |g: &ShapedLine, x: Pixels| x + ((w - g.width) / 2.).max(px(0.));
     let (hunks, status_popup, status_hovered, commit_rows) = {
         let e = editor.read(cx);
@@ -9766,8 +9892,10 @@ fn paint_tui(
                 cx,
             );
         } else if bookmark_spot == Some(bookmarks::Spot::Icon) {
-            let _ = bookmark_glyph.paint(
-                point(in_cell(&bookmark_glyph, origin_x), y),
+            let g = mnemonic_cell(laid.mnemonic, origin_x, y, window);
+            let g = g.as_ref().unwrap_or(&bookmark_glyph);
+            let _ = g.paint(
+                point(in_cell(g, origin_x), y),
                 lh,
                 TextAlign::Left,
                 None,
@@ -9836,12 +9964,16 @@ fn paint_tui(
         }
         // The fold cell: `▾` open (on hover), `▸` folded; `↪` on a wrapped
         // line's continuation rows.
+        let mnemonic_glyph;
         let fold_mark = match laid.chevron {
             Some(true) => Some(&folded_glyph),
             Some(false) => Some(&open_glyph),
             // (Not where the row shows its own mark before its text.)
             None if laid.continuation && !laid.wrap_marks.0 => Some(&wrap_glyph),
-            None if bookmark_spot == Some(bookmarks::Spot::Fold) => Some(&bookmark_glyph),
+            None if bookmark_spot == Some(bookmarks::Spot::Fold) => {
+                mnemonic_glyph = mnemonic_cell(laid.mnemonic, fold_x, y, window);
+                Some(mnemonic_glyph.as_ref().unwrap_or(&bookmark_glyph))
+            }
             None => None,
         };
         if let Some(g) = fold_mark {
@@ -10055,6 +10187,7 @@ fn paint_tui(
     // the last one's bottom edge, no shadow.
     // M10: the rename's stroke and pill, over the rows.
     rename::paint_rename(editor, prepaint, bounds, text_x, text_mask, window, cx);
+    vim::paint_jump_labels(editor, prepaint, bounds, text_x, text_mask, window, cx);
     let sticky = prepaint.sticky.len();
     if sticky > 0 {
         let height = lh * sticky as f32;
@@ -10110,6 +10243,7 @@ fn selection_pieces(
         .collect();
     // Vim's visual block: its selections, one a row, as one shape, so the
     // block's rows meet without rounded corners between them.
+    #[allow(clippy::type_complexity)] // a local, named by the comment above
     let mut block: Option<(Vec<Option<selection_shape::Span>>, (bool, bool))> = None;
     for (sel, _) in &prepaint.selections {
         let range = sel.range();
@@ -10271,6 +10405,15 @@ fn line_step(language: Option<Language>) -> impl Fn(&str) -> weep_text::LineStep
     move |line| match language.map(|l| weep_syntax::indent::after_line(l, line)) {
         Some(weep_syntax::indent::Step::Deeper) => weep_text::LineStep::Deeper,
         Some(weep_syntax::indent::Step::Shallower) => weep_text::LineStep::Shallower,
+        Some(weep_syntax::indent::Step::Under {
+            columns,
+            deeper,
+            text,
+        }) => weep_text::LineStep::Under {
+            columns,
+            deeper,
+            text,
+        },
         _ => weep_text::LineStep::Same,
     }
 }

@@ -30,7 +30,9 @@
 //!   away when WEEP inherited them: Hot Reload is the `dotnet watch` row's,
 //!   asked for, never armed by WEEP ("Environment notes from the live lane").
 //! - `TMPDIR`, a short one of WEEP's own, where the inherited one is too
-//!   long for .NET's Unix sockets ([`needs_short_temp`]).
+//!   long for .NET's Unix sockets ([`needs_short_temp`]), or gone: a WEEP
+//!   started from a `nix-shell` that has exited inherits its removed
+//!   folder, and MSBuild then fails ("MSB1025 ... FileNotFoundException").
 //! - `DOTNET_ROOT`, where neither it nor an architecture's twin is set, as
 //!   the install the `dotnet` on `PATH` is in: a tool's apphost (the shim
 //!   `dotnet tool install` puts in a folder) does not look on `PATH`, and
@@ -91,6 +93,15 @@ pub fn needs_short_temp(tmpdir: Option<&OsStr>) -> bool {
     bytes.len() + slash + LONGEST_NAME > SOCKET_PATH_MAX
 }
 
+/// Whether the inherited `TMPDIR` names no folder there is. A relative
+/// one is the process's own folder's to say.
+fn temp_is_gone(tmpdir: Option<&OsStr>) -> bool {
+    tmpdir
+        .filter(|t| !cfg!(windows) && !t.is_empty())
+        .map(Path::new)
+        .is_some_and(|t| t.is_absolute() && !t.is_dir())
+}
+
 /// The environment of every .NET process WEEP starts: each variable set,
 /// or taken away with `None`. Variables of a chosen toolchain and of the
 /// caller go after it and win. Knows no workspace: [`environment_at`]
@@ -148,9 +159,14 @@ pub fn environment_from(
             env.push((name.to_string(), None));
         }
     }
-    if needs_short_temp(var("TMPDIR").as_deref()) {
+    let tmpdir = var("TMPDIR");
+    let gone = temp_is_gone(tmpdir.as_deref());
+    if gone || needs_short_temp(tmpdir.as_deref()) {
         match short().and_then(|dir| dir.into_os_string().into_string().ok()) {
             Some(dir) => env.push(("TMPDIR".into(), Some(dir))),
+            None if gone => eprintln!(
+                "weep: .NET: TMPDIR names no folder and none could be made in /tmp; MSBuild may fail"
+            ),
             None => eprintln!(
                 "weep: .NET: TMPDIR is too long for .NET's sockets (more than {} bytes with their names) \
                  and no short folder could be made in /tmp; its pipes may fail",
@@ -360,8 +376,17 @@ mod tests {
 
         let env = env_of(&[("TMPDIR", &over)], None, Some("/tmp/weep-1000"));
         assert_eq!(get(&env, "TMPDIR"), Some(&Some("/tmp/weep-1000".into())));
-        let env = env_of(&[("TMPDIR", &fits)], None, Some("/tmp/weep-1000"));
+        let env = env_of(&[("TMPDIR", "/tmp")], None, Some("/tmp/weep-1000"));
         assert_eq!(get(&env, "TMPDIR"), None);
+        // One that is gone (an exited nix-shell's) is replaced too.
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().to_str().unwrap().to_string();
+        assert!(!temp_is_gone(Some(OsStr::new(&there))));
+        drop(dir);
+        assert!(temp_is_gone(Some(OsStr::new(&there))));
+        assert!(!temp_is_gone(None) && !temp_is_gone(Some(OsStr::new(""))));
+        let env = env_of(&[("TMPDIR", &there)], None, Some("/tmp/weep-1000"));
+        assert_eq!(get(&env, "TMPDIR"), Some(&Some("/tmp/weep-1000".into())));
         // No short folder could be made: the inherited one stays.
         let env = env_of(&[("TMPDIR", &over)], None, None);
         assert_eq!(get(&env, "TMPDIR"), None);

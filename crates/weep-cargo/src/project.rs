@@ -11,6 +11,7 @@ use crate::build::{
     Action, ActionKind, Check, Choices, Coverage, Coverer, FileHits, Icon, Launch, LineHits,
     Loaded, Node, Preset, Project, Setting, Words,
 };
+use crate::command::Processes;
 use crate::coverage::{self, LineStatus};
 use crate::features::{self, resolve, FeatureRow, FeatureState};
 use crate::metadata::{self, Package, Target, TargetKind, Workspace};
@@ -367,12 +368,17 @@ fn test_args(row: &Value) -> Option<Vec<String>> {
 
 /// By the route the machine's tools offer ([`coverage::detect`]), with the
 /// toolchain chosen for the root (M10).
-fn cover(root: &Path, output: Option<&Path>, args: &[String]) -> Result<Coverage, String> {
+fn cover(
+    root: &Path,
+    output: Option<&Path>,
+    args: &[String],
+    processes: &dyn Processes,
+) -> Result<Coverage, String> {
     let tools = coverage::detect(&coverage::Lookup::for_dir(root));
     let target = output
         .map(Path::to_path_buf)
         .unwrap_or_else(|| root.join("target"));
-    coverage::run_blocking(&tools, root, &target, args)
+    coverage::run_blocking(&tools, root, &target, args, processes)
         .map(|outcome| hits(&outcome))
         .map_err(|e| e.to_string())
 }

@@ -185,8 +185,28 @@ impl Sqlite {
     /// columns gives a [`Stream`]. A statement that writes (`INSERT ...
     /// RETURNING`) holds SQLite's write lock until it is reset, so it is
     /// read to its end here and its rows handed over whole.
-    pub fn start(&mut self, sql: &str) -> Result<Started, Error> {
+    /// `bind`: the values of its parameters by SQLite's own numbers; one
+    /// with none is `NULL`.
+    pub fn start(&mut self, sql: &str, bind: &[(usize, Value)]) -> Result<Started, Error> {
         let mut statement = self.connection.prepare(sql).map_err(error)?;
+        for (index, value) in bind {
+            use rusqlite::types::Value as Lite;
+            let value = match value {
+                Value::Null => Lite::Null,
+                // SQLite's `TRUE` is 1.
+                Value::Bool(value) => Lite::Integer((*value).into()),
+                Value::Int(value) => Lite::Integer(*value),
+                Value::Float(value) => Lite::Real(*value),
+                // As SQLite reads the same number in its own text.
+                Value::Number(text) => match text.parse() {
+                    Ok(value) => Lite::Real(value),
+                    Err(_) => Lite::Text(text.clone()),
+                },
+                Value::Text(text) | Value::Other(text) => Lite::Text(text.clone()),
+                Value::Bytes(bytes) => Lite::Blob(bytes.clone()),
+            };
+            statement.raw_bind_parameter(*index, value).map_err(error)?;
+        }
         let count = statement.column_count();
         if count == 0 {
             let before = self.connection.total_changes();
@@ -235,8 +255,13 @@ impl Sqlite {
         Ok(Started::Rows(columns, stream))
     }
 
-    pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
-        let (mut stream, columns) = match self.start(sql)? {
+    pub fn run(
+        &mut self,
+        sql: &str,
+        bind: &[(usize, Value)],
+        limit: usize,
+    ) -> Result<Outcome, Error> {
+        let (mut stream, columns) = match self.start(sql, bind)? {
             Started::Did(Outcome::Rows(mut whole)) => {
                 whole.more = whole.rows.len() > limit;
                 whole.rows.truncate(limit);
@@ -256,7 +281,7 @@ impl Sqlite {
     }
 
     pub(crate) fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {
-        self.run(sql, usize::MAX).map(catalog::rows)
+        self.run(sql, &[], usize::MAX).map(catalog::rows)
     }
 
     /// One object's part of the catalog: a table whose module is missing or

@@ -13,6 +13,10 @@
 //! fills for these languages; Smart Mode going off clears that slot, and
 //! the icons are put back.
 //!
+//! The Go pack's leftovers: a line of the text that starts something by
+//! itself is a place too (`pack::line_places`: `//go:generate`), read from
+//! the text at each refresh, no file read for it.
+//!
 //! Rule 4: nothing is read for a file of another language, and nothing
 //! starts until the user clicks the icon.
 
@@ -116,33 +120,31 @@ impl Workspace {
         .detach();
     }
 
-    /// The document's `main` as its run icon.
+    /// The document's `main` as its run icon, and the lines of its text
+    /// that start something themselves (`pack::line_places`: a Go file's
+    /// `//go:generate` lines).
     fn main_icons_refresh(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
-        let Some(launch) = self
-            .main_icons
-            .docs
-            .get(&doc.entity_id())
-            .and_then(|w| w.launch.clone())
-        else {
+        let Some(watched) = self.main_icons.docs.get(&doc.entity_id()) else {
             return;
         };
+        let launch = watched.launch.clone();
+        let root = self.root.clone();
         doc.update(cx, |d, cx| {
             let Some(path) = d.path.clone() else { return };
             let text = d.buffer.text();
-            let Some(entries) = d
-                .syntax()
-                .map(|tree| crate::pack::program_entries(&path, tree, &text))
-            else {
-                return;
+            let entries = match (&launch, d.syntax()) {
+                (Some(_), Some(tree)) => crate::pack::program_entries(&path, tree, &text),
+                _ => Vec::new(),
             };
             let buffer = &d.buffer;
-            let places: Vec<Place> = entries
-                .into_iter()
-                .map(|bytes| Place {
+            let mut places: Vec<Place> = Vec::new();
+            if let Some(launch) = &launch {
+                places.extend(entries.into_iter().map(|bytes| Place {
                     name: buffer.byte_to_char(bytes.start)..buffer.byte_to_char(bytes.end),
                     launch: launch.clone(),
-                })
-                .collect();
+                }));
+            }
+            places.extend(crate::pack::line_places(&path, &root, &text));
             if places.is_empty() && !d.has_run_icons() {
                 return;
             }

@@ -1,0 +1,38 @@
+[package]
+name = "weep-http"
+description = "WEEP's HTTP client, free of gpui: .http and .rest files read tolerantly, environments, a request resolved and sent on the user's click, the response as text; the launcher a weep.http row starts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Environment files and the run.json row.
+serde.workspace = true
+serde_json.workspace = true
+# The sender: the HTTP client the workspace already has, TLS through rustls.
+ureq.workspace = true
+# `Authorization: Basic user password` as the header a server reads.
+base64.workspace = true
+# A refused certificate told apart (`send.rs`' words), the system's roots
+# beside a CA file's, a body's charset by its own table: all three in the
+# tree already (ureq's rustls, weep-db's roots, `encoding_rs`), nothing new
+# in `Cargo.lock`.
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-native-certs = "0.8"
+encoding_rs = "0.8"
+# Where a redirect leads, and whether it is another origin; in the tree
+# already.
+url = "2"
+
+[dev-dependencies]
+tempfile.workspace = true
+# A listener with a queue of one that never accepts (`tests/server.rs`);
+# in the tree already.
+socket2 = "0.6"
+
+# The launcher as a program of its own, for the tests and a probe.
+[[bin]]
+name = "weep-http-launcher"
+path = "src/bin/launcher.rs"

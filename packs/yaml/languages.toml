@@ -1,0 +1,60 @@
+# YAML (`docs/yaml.md`). The extensions are VS Code's (its `yaml`
+# extension's list, less the TextMate themes'), the names those of files
+# whose own tools document them as YAML: clang-format, clang-tidy, clangd,
+# yamllint, RubyGems, the Citation File Format (by extension) and pixi's
+# lock file. A name that may be YAML or JSON (`.prettierrc`, `.eslintrc`)
+# is left alone.
+#
+# The Compose files' names (`compose.yaml`, `docker-compose*.yml`) are a
+# row of the docker pack's where there is one: a row that names a file
+# whole comes before one that has its extension, and one with
+# `grammar = "yaml"` and `servers = ["yaml"]` gets all of this pack.
+[[language]]
+id = "yaml"
+name = "Yaml"
+extensions = ["yaml", "yml", "eyaml", "eyml", "cff", "winget"]
+file_names = [
+    ".clang-format",
+    "_clang-format",
+    ".clang-tidy",
+    ".clangd",
+    ".yamllint",
+    ".gemrc",
+    "pixi.lock",
+]
+grammar = "yaml"
+line_comment = "# "
+servers = ["yaml"]
+
+# Red Hat's yaml-language-server, VS Code's own YAML extension's: one a
+# workspace, no marker, optional (a YAML file is read well without it; a
+# missing one is said once on this machine).
+#
+# Left to itself it fetches the SchemaStore catalogue and every schema a
+# file names. Here `schemaStore.enable` is off (turned on by the user's
+# own `weep.json.schemaDownload.enable`, `weep_lsp::servers::trusted`),
+# and the notification after the handshake has it ask the client for each
+# `http:` and `https:` schema (`vscode/content`, answered as the JSON
+# server's: `weep_lsp::schemas`). It reads a schema from the file system
+# itself, whatever path a file's `# yaml-language-server: $schema=` line
+# names, and puts what it read into its errors: the `node.confined`
+# environment lets it read the workspace's files alone
+# (`weep_toolchain::node::confined`).
+[[server]]
+id = "yaml"
+name = "YAML"
+programs = [{ name = "yaml-language-server", args = ["--stdio"] }]
+settings = "weep.yaml"
+section = "yaml"
+more_sections = [{ settings = "weep.http", section = "http", defaults = "{}" }]
+defaults = '''{
+        "validate": true,
+        "hover": true,
+        "completion": true,
+        "format": {"enable": true},
+        "schemaStore": {"enable": false}
+    }'''
+environment = "node.confined"
+after_initialized = ["yaml/registerContentRequest"]
+optional = true
+install = { line = "npm install -g yaml-language-server", into_folder = { manager = "npm", packages = ["yaml-language-server"] } }

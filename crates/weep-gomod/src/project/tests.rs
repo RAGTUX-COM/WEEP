@@ -266,6 +266,29 @@ fn what_changes_the_modules_reads_them_again() {
     }
 }
 
+/// A workspace's part for a file is the module it is in (where a run of
+/// everything for the active file starts, the Coverage tool's); a module
+/// read on its own is one part.
+#[test]
+fn a_files_part_of_a_workspace_is_its_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    workspace(root);
+    let work = load(root).unwrap();
+    assert_eq!(
+        work.part_of(&root.join("app/cmd/x/main.go")),
+        Some(root.join("app"))
+    );
+    assert_eq!(
+        work.part_of(&root.join("lib/lib.go")),
+        Some(root.join("lib"))
+    );
+    assert_eq!(work.part_of(&root.join("go.work")), None);
+    assert_eq!(work.part_of(&root.join("elsewhere/a.go")), None);
+    let alone = load(&root.join("app")).unwrap();
+    assert_eq!(alone.part_of(&root.join("app/main.go")), None);
+}
+
 /// The clicks run by the real `go` (skipped without one on `PATH`), with
 /// nothing fetched: `GOPROXY=off` and modules that require nothing outside
 /// the workspace; every folder of Go's in a temporary one. The build, the

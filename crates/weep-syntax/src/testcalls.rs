@@ -76,20 +76,26 @@ impl SyntaxTree {
     /// The test calls of `text`, in source order, a group before what is
     /// in it.
     pub fn test_calls(&self, text: &str) -> Vec<TestCall> {
-        match self.language() {
-            Language::Cpp => return crate::cctests::test_calls(self.tree().root_node(), text),
-            Language::CSharp => return crate::dotnettests::csharp(self.tree().root_node(), text),
-            Language::FSharp => return crate::dotnettests::fsharp(self.tree().root_node(), text),
-            Language::Go => return crate::gotests::test_calls(self.tree().root_node(), text),
-            Language::Java => return crate::jvm_tests::java(self.tree().root_node(), text),
-            Language::Kotlin => return crate::jvm_tests::kotlin(self.tree().root_node(), text),
+        Self::test_calls_in(self.language(), self.tree().root_node(), text)
+    }
+
+    /// [`SyntaxTree::test_calls`] on a tree of `language` kept without its
+    /// parser (`crate::nodes`).
+    pub(crate) fn test_calls_in(language: Language, root: Node, text: &str) -> Vec<TestCall> {
+        match language {
+            Language::Cpp => return crate::cctests::test_calls(root, text),
+            Language::CSharp => return crate::dotnettests::csharp(root, text),
+            Language::FSharp => return crate::dotnettests::fsharp(root, text),
+            Language::Go => return crate::gotests::test_calls(root, text),
+            Language::Java => return crate::jvm_tests::java(root, text),
+            Language::Kotlin => return crate::jvm_tests::kotlin(root, text),
             _ => {}
         }
         let mut out = Vec::new();
-        if self.language() == Language::Python {
-            crate::python::test_calls(self.tree().root_node(), text, &mut out);
-        } else if reads(self.language()) {
-            walk(self.tree().root_node(), text, None, &mut out);
+        if language == Language::Python {
+            crate::python::test_calls(root, text, &mut out);
+        } else if reads(language) {
+            walk(root, text, None, &mut out);
         }
         out
     }

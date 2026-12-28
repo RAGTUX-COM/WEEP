@@ -19,6 +19,10 @@
 //!   ([`reused`], tested); the pin on a tab keeps it, so the next result
 //!   opens another. A tab's cross closes it.
 //!
+//! - **A plan tab** (step 18) hosts a `PlanView` (`plan_view.rs`). It is
+//!   pinned and closed as a result's is; the next plan takes the first
+//!   plan's tab that is not pinned, and a result never does.
+//!
 //! A result's grid edits (step 7, `data_grid.rs`); while it holds pending
 //! changes its tab says how many, is kept like a pinned one (the next
 //! result opens another tab), and its cross asks first
@@ -36,6 +40,7 @@ use crate::database_store::{ConnectionId, RequestId};
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
 use crate::menu::MenuEntry;
+use crate::plan_view::PlanView;
 use crate::rust_tools::{ToolEvent, ToolShell};
 use crate::scrollbar::scrollbar;
 use crate::settings::AppSettings;
@@ -51,6 +56,7 @@ use gpui::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use weep_db::plan::Plan;
 
 /// One entry of the log, in the words it is shown in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -148,9 +154,45 @@ pub fn result_title(sql: &str) -> String {
     weep_db::log::first_line(sql, TITLE_CHARS)
 }
 
-/// A result's tab.
+/// What a tab shows.
+pub enum TabBody {
+    Grid(Entity<DataGrid>),
+    Plan(Entity<PlanView>),
+}
+
+impl TabBody {
+    pub fn id(&self) -> EntityId {
+        match self {
+            TabBody::Grid(grid) => grid.entity_id(),
+            TabBody::Plan(plan) => plan.entity_id(),
+        }
+    }
+
+    fn grid(&self) -> Option<&Entity<DataGrid>> {
+        match self {
+            TabBody::Grid(grid) => Some(grid),
+            TabBody::Plan(_) => None,
+        }
+    }
+
+    fn plan(&self) -> Option<&Entity<PlanView>> {
+        match self {
+            TabBody::Grid(_) => None,
+            TabBody::Plan(plan) => Some(plan),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            TabBody::Grid(grid) => grid.clone().into_any_element(),
+            TabBody::Plan(plan) => plan.clone().into_any_element(),
+        }
+    }
+}
+
+/// A result's or a plan's tab.
 pub struct ResultTab {
-    pub grid: Entity<DataGrid>,
+    pub body: TabBody,
     pub title: SharedString,
     pub pinned: bool,
 }
@@ -252,7 +294,10 @@ impl EventEmitter<PendingEvent> for QueryOutput {}
 impl Focusable for QueryOutput {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.active.and_then(|ix| self.tabs.get(ix)) {
-            Some(tab) => tab.grid.read(cx).focus_handle(cx),
+            Some(tab) => match &tab.body {
+                TabBody::Grid(grid) => grid.read(cx).focus_handle(cx),
+                TabBody::Plan(plan) => plan.read(cx).focus_handle(cx),
+            },
             None => self.shell.focus_handle(),
         }
     }
@@ -288,7 +333,7 @@ impl QueryOutput {
     pub fn pending_tabs(&self) -> Vec<(String, usize)> {
         self.tabs
             .iter()
-            .map(|tab| (tab.title.to_string(), self.pending_of(tab.grid.entity_id())))
+            .map(|tab| (tab.title.to_string(), self.pending_of(tab.body.id())))
             .filter(|(_, n)| *n > 0)
             .collect()
     }
@@ -328,13 +373,57 @@ impl QueryOutput {
     /// The grid the next result is shown in, where a tab is free: one with
     /// pending changes is kept as a pinned one is.
     pub fn free_grid(&self) -> Option<Entity<DataGrid>> {
-        let pinned: Vec<bool> = self.tabs.iter().map(|tab| tab.pinned).collect();
-        let pending: Vec<usize> = self
+        let grids: Vec<(&ResultTab, &Entity<DataGrid>)> = self
             .tabs
             .iter()
-            .map(|tab| self.pending_of(tab.grid.entity_id()))
+            .filter_map(|tab| Some((tab, tab.body.grid()?)))
             .collect();
-        reused_with(&pinned, &pending).map(|ix| self.tabs[ix].grid.clone())
+        let pinned: Vec<bool> = grids.iter().map(|(tab, _)| tab.pinned).collect();
+        let pending: Vec<usize> = grids
+            .iter()
+            .map(|(_, grid)| self.pending_of(grid.entity_id()))
+            .collect();
+        reused_with(&pinned, &pending).map(|ix| grids[ix].1.clone())
+    }
+
+    /// Shows a plan in the first plan's tab that is not pinned, else in a
+    /// new one, brought to the front.
+    pub fn show_plan(&mut self, plan: Plan, title: String, cx: &mut Context<Self>) {
+        let title = SharedString::from(title);
+        let free = self
+            .tabs
+            .iter()
+            .position(|tab| !tab.pinned && tab.body.plan().is_some());
+        let view = free.and_then(|ix| self.tabs[ix].body.plan().cloned());
+        let ix = match (free, view) {
+            (Some(ix), Some(view)) => {
+                view.update(cx, |view, cx| view.set_plan(plan, cx));
+                self.tabs[ix].title = title;
+                ix
+            }
+            _ => {
+                let bars = self.shell.tui_bars();
+                let view = cx.new(|cx| PlanView::new(plan, bars, cx));
+                // Its menu is the workspace's to show, as the log's.
+                let sub = cx.subscribe(&view, |_, _, event: &ToolEvent, cx| {
+                    if let ToolEvent::Menu { position, entries } = event {
+                        cx.emit(ToolEvent::Menu {
+                            position: *position,
+                            entries: entries.clone(),
+                        });
+                    }
+                });
+                self._grids.insert(view.entity_id(), sub);
+                self.tabs.push(ResultTab {
+                    body: TabBody::Plan(view),
+                    title,
+                    pinned: false,
+                });
+                self.tabs.len() - 1
+            }
+        };
+        self.active = Some(ix);
+        cx.notify();
     }
 
     /// Shows `grid` under `title`: its tab where it has one, else a new
@@ -346,7 +435,11 @@ impl QueryOutput {
         cx: &mut Context<Self>,
     ) {
         let title = title.into();
-        let ix = match self.tabs.iter().position(|tab| tab.grid == grid) {
+        let ix = match self
+            .tabs
+            .iter()
+            .position(|tab| tab.body.grid() == Some(&grid))
+        {
             Some(ix) => {
                 self.tabs[ix].title = title;
                 ix
@@ -361,7 +454,7 @@ impl QueryOutput {
                 });
                 self._grids.insert(id, sub);
                 self.tabs.push(ResultTab {
-                    grid,
+                    body: TabBody::Grid(grid),
                     title,
                     pinned: false,
                 });
@@ -374,8 +467,8 @@ impl QueryOutput {
 
     /// A result tab's grid, by its entity.
     pub fn grid_of(&self, id: EntityId) -> Option<Entity<DataGrid>> {
-        let tab = self.tabs.iter().find(|tab| tab.grid.entity_id() == id)?;
-        Some(tab.grid.clone())
+        let mut grids = self.tabs.iter().filter_map(|tab| tab.body.grid());
+        grids.find(|grid| grid.entity_id() == id).cloned()
     }
 
     /// Shows the log.
@@ -388,7 +481,7 @@ impl QueryOutput {
     /// A tab's cross: one whose grid holds pending changes asks first.
     fn ask_close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
-        let count = self.pending_of(tab.grid.entity_id());
+        let count = self.pending_of(tab.body.id());
         if count > 0 {
             cx.emit(PendingEvent::AskClose { tab: ix, count });
         } else {
@@ -401,7 +494,7 @@ impl QueryOutput {
             return;
         }
         let tab = self.tabs.remove(ix);
-        let id = tab.grid.entity_id();
+        let id = tab.body.id();
         self.pending.remove(&id);
         self.sources.remove(&id);
         self.submits.retain(|_, grid| *grid != id);
@@ -411,7 +504,7 @@ impl QueryOutput {
             Some(active) if active > ix => Some(active - 1),
             other => other,
         };
-        cx.emit(OutputEvent::Closed(tab.grid.entity_id()));
+        cx.emit(OutputEvent::Closed(id));
         cx.notify();
     }
 
@@ -613,7 +706,7 @@ impl QueryOutput {
                     }))
                     .child(SharedString::from(tab_title(
                         &tab.title,
-                        self.pending_of(tab.grid.entity_id()),
+                        self.pending_of(tab.body.id()),
                     )))
                     .child(
                         small(
@@ -660,7 +753,7 @@ impl QueryOutput {
             Some(tab) => div()
                 .flex_1()
                 .min_h_0()
-                .child(tab.grid.clone())
+                .child(tab.body.element())
                 .into_any_element(),
             None if self.entries.is_empty() => div()
                 .flex_1()
@@ -852,7 +945,7 @@ impl QueryOutput {
                         }))
                         .child(SharedString::from(tab_title(
                             &tab.title,
-                            self.pending_of(tab.grid.entity_id()),
+                            self.pending_of(tab.body.id()),
                         ))),
                 )
                 .child(gap())
@@ -890,7 +983,7 @@ impl QueryOutput {
             Some(tab) => div()
                 .w(cell.cols(cols))
                 .h(cell.rows(visible))
-                .child(tab.grid.clone())
+                .child(tab.body.element())
                 .into_any_element(),
             None if self.entries.is_empty() => div()
                 .w(cell.cols(cols))

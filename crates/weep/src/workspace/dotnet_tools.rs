@@ -167,7 +167,7 @@ impl Workspace {
     /// Opens the prompt now when the window is at hand, else once the
     /// current update is over (after another prompt's answer, a tool's
     /// button).
-    fn prompt_later(
+    pub(super) fn prompt_later(
         &mut self,
         window: Option<&mut Window>,
         kind: PromptKind,

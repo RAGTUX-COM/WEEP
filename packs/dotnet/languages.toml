@@ -43,7 +43,10 @@ adapter = "netcoredbg"
 run_types = ["dotnet", "dotnet-launch-settings", "weep.dotnet-file", "weep.dotnet-watch", "dotnet-test-experimental"]
 test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
 test_names = ["{}Tests", "{}Test"]
-output_links = ['\bin (?P<path>\S.*?):line (?P<line>\d+)']
+# A stack frame's place, and MSBuild's own line for one
+# (`file(line,col): error CS0029: ...`), links in a run tab, the Tests
+# tool and the terminal.
+output_links = ['\bin (?P<path>\S.*?):line (?P<line>\d+)', '(?P<path>\S[^(]*?)\((?P<line>\d+),(?P<column>\d+)\)']
 
 # F#'s source files, signature files (`.fsi`, parsed with the grammar's
 # signature twin: `weep_syntax::Language::from_path`) and scripts.
@@ -60,7 +63,7 @@ adapter = "netcoredbg"
 run_types = ["weep.dotnet-fsi"]
 test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
 test_names = ["{}Tests", "{}Test"]
-output_links = ['\bin (?P<path>\S.*?):line (?P<line>\d+)']
+output_links = ['\bin (?P<path>\S.*?):line (?P<line>\d+)', '(?P<path>\S[^(]*?)\((?P<line>\d+),(?P<column>\d+)\)']
 
 # Razor and Blazor (decision 10): `.razor` components and `.cshtml` pages,
 # one grammar (tree-sitter-razor-modern, C#'s with Razor's markup), its
@@ -82,7 +85,7 @@ block_comment = ["@*", "*@"]
 # run type is WEEP's `weep.dotnet-build` (build, rebuild, clean, restore,
 # pack). No grammar: the files are plain text, the XML ones with XML's
 # comment marks. `Directory.Build.props`, `Directory.Packages.props`,
-# `global.json` and `NuGet.Config` have no row and bring nothing.
+# `global.json` and `NuGet.Config` bring nothing.
 [[language]]
 id = "msbuild"
 name = "MSBuild"
@@ -90,6 +93,9 @@ extensions = ["csproj", "fsproj", "slnx"]
 block_comment = ["<!--", "-->"]
 build_tool = "dotnet"
 manifests = ["*.sln", "*.slnx", "*.slnf", "*.csproj", "*.fsproj"]
+# Where a repository keeps its package versions and shared references: the
+# package help reads them beside a project; alone they bring nothing.
+manifests_beside = ["Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets"]
 run_types = ["weep.dotnet-build"]
 
 # F#'s server (rung 1, decision 2): FsAutoComplete (Apache-2.0), on the F#
@@ -142,6 +148,11 @@ semantic_keys = [
     { kind = "variable", modifier = "mutable", key = "identifier.variable.mutable" },
     { kind = "*" },
 ]
+# It loads a project that was never restored without its packages and
+# says nothing of it (0.83.0, seen: `fsharp/notifyWorkspace`'s `project`
+# with no package references, `RestoreSuccess` true, no error): WEEP says it, once a session for
+# each project, with the Restore offer where the build tool is here.
+project_said = { method = "fsharp/notifyWorkspace", content = "content", kind_at = "Kind", kind = "project", path_at = "Data.Project", empty_at = "Data.PackageReferences", lacks = "obj/project.assets.json", says = "{} is not restored: its packages are missing until it is (dotnet restore). WEEP does not restore by itself" }
 messages = [
     { starts = "No Fantomas install was found", says = "Fantomas is not installed, so F# files are not reformatted: dotnet tool install fantomas (in the project), or dotnet tool install --global fantomas" },
 ]
@@ -206,6 +217,12 @@ programs = [
     { name = "csharp-ls", args = ["--features", "metadata-uris"] },
 ]
 roots = "workspace"
+# The files it watches come from WEEP: without the capability roslyn-ls
+# watches the whole file system from its root by itself (some 3.5 million
+# inotify watches and two minutes of two cores on one machine, the project
+# loaded after 80 s in place of 3), and csharp-ls hears of no change
+# another program makes (`docs/csharp.md`, "The files roslyn-ls watches").
+watched_files = true
 settings = "weep.roslyn"
 section = "roslyn"
 environment = "dotnet"

@@ -14,6 +14,16 @@
       "mac": "cmd-f3",
       "key": "shift-f11",
       "action": "weep/bookmarks/jump-to-tool"
+    },
+    {
+      "mac": "alt-f3",
+      "key": "ctrl-f11",
+      "action": "weep/bookmarks/toggle-with-mnemonic"
+    },
+    {
+      "linux": "ctrl-digit9",
+      "win": "ctrl-digit9",
+      "action": "weep/bookmarks/goto-9"
     }
   ]
 }

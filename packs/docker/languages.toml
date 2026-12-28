@@ -1,0 +1,46 @@
+# Dockerfiles and Compose files (`docs/docker.md`). The ids are VS Code's.
+[[language]]
+id = "dockerfile"
+name = "Dockerfile"
+extensions = ["dockerfile", "containerfile"]
+file_names = ["Dockerfile", "Containerfile", "dockerfile", "Dockerfile.*", "Containerfile.*"]
+grammar = "dockerfile"
+line_comment = "# "
+servers = ["dockerfile-language-server"]
+# Fleet's types for an image.
+run_types = ["docker-build", "docker-run"]
+
+# A Compose file by its names alone: any other `.yaml` or `.yml` is not
+# this row's. The text is YAML, so the row has the YAML pack's grammar and
+# server and needs that pack (`docs/yaml.md`). The services' run icons come from a reader of their own
+# (`weep_docker::files`).
+[[language]]
+id = "dockercompose"
+name = "Docker Compose"
+file_names = [
+    "compose.yaml",
+    "compose.yml",
+    "docker-compose.yaml",
+    "docker-compose.yml",
+    "compose.*.yaml",
+    "compose.*.yml",
+    "docker-compose.*.yaml",
+    "docker-compose.*.yml",
+]
+grammar = "yaml"
+line_comment = "# "
+servers = ["yaml"]
+run_types = ["docker-compose-up"]
+
+# The Dockerfile server VS Code's Docker extension uses (MIT): completion,
+# hover, formatting and warnings, from the text alone; it asks no registry
+# and no daemon. Optional: a Dockerfile reads well without it.
+[[server]]
+id = "dockerfile-language-server"
+name = "Dockerfile Language Server"
+programs = [{ name = "docker-langserver", args = ["--stdio"] }]
+roots = "workspace"
+settings = "weep.dockerfile"
+section = "docker.languageserver"
+optional = true
+install = { line = "npm install -g dockerfile-language-server-nodejs", into_folder = { manager = "npm", packages = ["dockerfile-language-server-nodejs"] } }

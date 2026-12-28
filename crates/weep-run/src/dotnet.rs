@@ -895,6 +895,71 @@ pub fn restore_target(notice: &str) -> Option<PathBuf> {
     (known && named.is_file()).then_some(named)
 }
 
+/// Where a restore of `project` (a project's file) writes its
+/// `project.assets.json`: the `obj` beside the project, or with the SDK's
+/// artifacts layout (`UseArtifactsOutput`) `artifacts/obj/<project>` beside
+/// a folder above. A project that moves it elsewhere
+/// (`BaseIntermediateOutputPath`) has none here: [`restored_since`].
+pub fn restore_files(project: &Path) -> Vec<PathBuf> {
+    const ASSETS: &str = "project.assets.json";
+    let (Some(dir), Some(stem)) = (project.parent(), project.file_stem()) else {
+        return Vec::new();
+    };
+    let artifacts = dir
+        .ancestors()
+        .map(|d| d.join("artifacts").join("obj").join(stem).join(ASSETS));
+    std::iter::once(dir.join("obj").join(ASSETS))
+        .chain(artifacts)
+        .collect()
+}
+
+/// What a restore of `project` leaves, as it is now: the time the newest
+/// of its [`restore_files`] was written, `None` where there is none.
+pub fn restore_result(project: &Path) -> Option<std::time::SystemTime> {
+    restore_files(project)
+        .into_iter()
+        .filter_map(|file| std::fs::metadata(file).ok()?.modified().ok())
+        .max()
+}
+
+/// Whether `project`, which had `before` as its [`restore_result`] when it
+/// was said not to be restored, is restored now that the command `args`
+/// (run in `cwd`) ended well. A command that restored another project says
+/// nothing of this one; one that names this project itself is believed,
+/// also where it had nothing to write or its result lies in no place known
+/// here.
+pub fn restored_since(
+    project: &Path,
+    before: Option<std::time::SystemTime>,
+    args: &[String],
+    cwd: &Path,
+) -> bool {
+    let named = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| cwd.join(a) == project);
+    named || restore_result(project).is_some_and(|now| before != Some(now))
+}
+
+/// Whether a command that ended well restored what it was given: `dotnet
+/// restore`, or a verb that restores first and was not told to leave it
+/// (`--no-restore`, or `--no-build`, which implies it).
+pub fn restores(program: &str, args: &[String]) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    if name.strip_suffix(".exe").unwrap_or(name) != PROGRAM {
+        return false;
+    }
+    // What follows a `--` is the program's own.
+    let own = args.split(|a| a == "--").next().unwrap_or_default();
+    match own.first().map(String::as_str) {
+        Some("restore") => true,
+        Some("build" | "run" | "test" | "watch" | "pack" | "publish") => {
+            !own.iter().any(|a| a == "--no-restore" || a == "--no-build")
+        }
+        _ => false,
+    }
+}
+
 // ---- tests (rung 3) --------------------------------------------------------------
 
 /// The packages whose reference makes a project a test project, read as

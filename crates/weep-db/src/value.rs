@@ -78,6 +78,8 @@ pub enum Outcome {
     Rows(ResultSet),
     /// Rows inserted, updated or deleted.
     Changed(u64),
+    /// Its query plan, where that was asked ([`crate::plan`]).
+    Plan(Box<crate::plan::Plan>),
     /// Anything else that worked.
     Done,
 }

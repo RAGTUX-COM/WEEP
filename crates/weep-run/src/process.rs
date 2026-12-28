@@ -36,10 +36,19 @@ struct Sink {
     stderr: Vec<u8>,
 }
 
+/// What stops a run in place of a signal: `true` when it saw to it.
+pub type Stopper = Box<dyn Fn() -> bool + Send + Sync>;
+
 /// What stopping a run needs.
-struct Process {
+pub(crate) struct Process {
     pid: u32,
     state: Mutex<State>,
+    /// [`Run::set_stopper`]'s.
+    stopper: Mutex<Option<Stopper>>,
+    /// What the run started, its process included; none where Windows gave
+    /// no job, and the tree under `pid` is then looked for.
+    #[cfg(windows)]
+    job: Option<weep_toolchain::job::Job>,
 }
 
 #[derive(Default)]
@@ -154,11 +163,6 @@ impl Run {
         if command.cwd.is_absolute() && !command.env.iter().any(|(k, _)| k == "PWD") {
             cmd.env("PWD", &command.cwd);
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -172,7 +176,21 @@ impl Run {
                 });
             }
         }
-        let mut child = cmd.spawn().map_err(|e| spawn_error(&e, &command.cwd))?;
+        #[cfg(not(windows))]
+        let spawned = cmd.spawn();
+        #[cfg(windows)]
+        let spawned = weep_toolchain::job::Job::spawn(&mut cmd, CREATE_NO_WINDOW);
+        let spawned = spawned.map_err(|e| spawn_error(&e, &command.cwd))?;
+        #[cfg(not(windows))]
+        let mut child = spawned;
+        #[cfg(windows)]
+        let (mut child, job) = spawned;
+        // As on Unix, only a stop ends the run: what it leaves running goes
+        // on once it is over, and so does the run itself should WEEP crash.
+        #[cfg(windows)]
+        if let Some(job) = &job {
+            job.outlived();
+        }
         let pid = child.id();
         let (tx, rx) = channel();
         let output: Output = Arc::new(Mutex::new(Some(Sink {
@@ -194,6 +212,9 @@ impl Run {
         let process = Arc::new(Process {
             pid,
             state: Mutex::default(),
+            stopper: Mutex::new(None),
+            #[cfg(windows)]
+            job,
         });
         let (ended, sink) = (process.clone(), output.clone());
         std::thread::spawn(move || {
@@ -211,6 +232,8 @@ impl Run {
                 state.reaped = true;
                 let status = child.wait();
                 drop(child);
+                let stopper = lock(&ended.stopper).take();
+                drop(stopper);
                 if let Some(left) = state.left.upgrade() {
                     lock(&left).retain(|p| !Arc::ptr_eq(p, &ended));
                 }
@@ -251,12 +274,27 @@ impl Run {
         self.process.pid
     }
 
+    /// What stops it from another thread, as [`Run::kill`] does.
+    pub(crate) fn process(&self) -> Arc<Process> {
+        self.process.clone()
+    }
+
+    /// Has `stopper` asked first whenever the run is stopped, by
+    /// [`Run::kill`] or by [`LeftRuns::stop`]: for a client whose work goes
+    /// on elsewhere when it ends (`docker run`). The process is ended as
+    /// ever where it says `false`, and left to end by itself where it says
+    /// `true`. Dropped once the process was reaped.
+    pub fn set_stopper(&self, stopper: Stopper) {
+        *lock(&self.process.stopper) = Some(stopper);
+    }
+
     /// Stops the process and everything it started: SIGTERM to its process
     /// group on Unix, then SIGCONT for what is stopped there and would not
-    /// act on it (nothing stronger follows); `taskkill /T` for the tree on
-    /// Windows. A process that moved itself to another group or session
-    /// is out of reach. One left in the group after the main process exited
-    /// is reached for as long as it holds the output pipes.
+    /// act on it (nothing stronger follows); its Job Object on Windows,
+    /// which holds a program the run is just starting too. A process that
+    /// moved itself to another group or session is out of reach. One left
+    /// in the group or the job after the main process exited is reached for
+    /// as long as it holds the output pipes.
     pub fn kill(&self) {
         if !self.exited {
             self.process.stop();
@@ -265,13 +303,16 @@ impl Run {
 }
 
 impl Process {
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         // The id cannot have been reused: an unreaped process keeps it
         // even after it exits (`restore_sigchld` sees to it that the
         // kernel does not reap by itself), as an open handle does on
         // Windows, and neither is let go while this lock is held.
         let state = lock(&self.state);
         if state.reaped {
+            return;
+        }
+        if lock(&self.stopper).as_ref().is_some_and(|stop| stop()) {
             return;
         }
         #[cfg(unix)]
@@ -282,7 +323,9 @@ impl Process {
             }
         }
         #[cfg(windows)]
-        {
+        if let Some(job) = &self.job {
+            job.kill();
+        } else {
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("taskkill")
                 .args(["/PID", &self.pid.to_string(), "/T", "/F"])
@@ -469,6 +512,38 @@ mod tests {
             ]
         );
         assert!(wakes.load(Ordering::SeqCst) >= 1);
+    }
+
+    /// Windows: Stop at any moment of a shell's start ends what it starts,
+    /// the program it was just starting too.
+    #[cfg(windows)]
+    #[test]
+    fn stopping_at_once_leaves_nothing_the_shell_was_starting() {
+        let command = Command::shell("ping -n 60 127.0.0.1", Path::new("."));
+        for wait in (0..120).step_by(6) {
+            let mut run = Run::spawn(&command, || {}).unwrap();
+            std::thread::sleep(Duration::from_millis(wait));
+            run.kill();
+            let last = drain(&mut run).pop();
+            assert_eq!(last, Some(Event::Exited(Some(1))), "after {wait} ms");
+        }
+    }
+
+    /// Windows: a child is reached though the shell that started it is gone.
+    #[cfg(windows)]
+    #[test]
+    fn stopping_reaches_what_an_exited_shell_left() {
+        let command = Command::shell("start /b ping -n 60 127.0.0.1 & exit 7", Path::new("."));
+        let mut run = Run::spawn(&command, || {}).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while weep_toolchain::job::alive(run.pid()) {
+            assert!(Instant::now() < deadline, "the shell exits");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The ping holds the pipes, so the run is not over.
+        assert!(!run.poll().iter().any(|e| matches!(e, Event::Exited(_))));
+        run.kill();
+        assert_eq!(drain(&mut run).pop(), Some(Event::Exited(Some(7))));
     }
 
     /// Windows: a bare name that is a `.cmd` file on the row's `PATH`
@@ -1076,5 +1151,40 @@ mod tests {
             let want = ["one", "", "two \u{1F600}", "last"].map(|l| Event::Line(l.into()));
             assert_eq!(lines, want, "{size}");
         }
+    }
+
+    /// A stopper is asked in the signal's place, by a left run too; the
+    /// signal follows where it says it did nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopper_is_asked_before_the_signal() {
+        let command = Command::shell("exec sleep 30", Path::new("/"));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let mut run = Run::spawn(&command, || {}).unwrap();
+        let count = asked.clone();
+        run.set_stopper(Box::new(move || count.fetch_add(1, Ordering::SeqCst) == 0));
+        run.kill();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!run.poll().iter().any(|e| matches!(e, Event::Exited(_))));
+        run.kill();
+        assert_eq!(drain(&mut run).last(), Some(&Event::Exited(None)));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        // Let go with the process.
+        assert_eq!(Arc::strong_count(&asked), 1);
+
+        let run = Run::spawn(&command, || {}).unwrap();
+        let count = asked.clone();
+        run.set_stopper(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+        let left = LeftRuns::default();
+        left.take(run);
+        left.stop();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while left.count() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!((left.count(), asked.load(Ordering::SeqCst)), (0, 3));
     }
 }

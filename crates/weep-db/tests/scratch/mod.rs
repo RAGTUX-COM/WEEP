@@ -107,7 +107,28 @@ pub struct Certs {
 /// SHA-1. rustls refuses a certificate of the other kind, rightly.
 const NAMED_SHA256: [&str; 3] = ["-pkeyopt", "ec_param_enc:named_curve", "-sha256"];
 
+/// Whether `key` holds P-256's number in its 32 bytes, as it must. LibreSSL
+/// (macOS' `openssl`) leaves out a leading zero byte, in 3 keys of 1500, and
+/// rustls refuses such a key: another is made then.
+fn whole_key(key: &Path) -> bool {
+    let out = Command::new("openssl")
+        .args(["asn1parse", "-in"])
+        .arg(key)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).contains("0201010420")
+}
+
 pub fn key_and_request(dir: &Path, name: &str, subject: &str) {
+    let key = dir.join(format!("{name}.key"));
+    let made = (0..10).any(|_| {
+        make_key_and_request(dir, name, subject);
+        whole_key(&key)
+    });
+    assert!(made, "no whole key in ten");
+}
+
+fn make_key_and_request(dir: &Path, name: &str, subject: &str) {
     run(Command::new("openssl")
         .args(["req", "-new", "-newkey", "ec", "-pkeyopt"])
         .args(["ec_paramgen_curve:prime256v1", "-nodes", "-subj", subject])

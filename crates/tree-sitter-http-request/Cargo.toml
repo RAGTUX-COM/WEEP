@@ -1,0 +1,27 @@
+[package]
+name = "tree-sitter-http-request"
+description = "HTTP request files (.http, .rest) for tree-sitter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+keywords = ["incremental", "parsing", "tree-sitter", "http"]
+categories = ["parsing", "text-editors"]
+build = "bindings/rust/build.rs"
+include = ["bindings/rust/*", "grammar.js", "queries/*", "src/*", "LICENSE"]
+publish = false
+
+[lib]
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2"
+
+[dev-dependencies]
+tree-sitter = "0.25"
+
+# Not a member of WEEP's workspace: a grammar's crate, built as a path
+# dependency of it.
+[workspace]

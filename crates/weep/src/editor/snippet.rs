@@ -239,13 +239,9 @@ impl EditorView {
     fn live_snippet(&mut self, cx: &App) -> Option<&mut Session> {
         let doc = self.document.read(cx);
         self.cursor.sync(&doc.buffer);
-        let holds = match self.snippet.as_mut() {
-            Some(s) => {
-                s.sync(&doc.buffer);
-                s.holds(&doc.buffer, &self.cursor.selections())
-            }
-            None => return None,
-        };
+        let s = self.snippet.as_mut()?;
+        s.sync(&doc.buffer);
+        let holds = s.holds(&doc.buffer, &self.cursor.selections());
         if !holds {
             self.snippet = None;
         }

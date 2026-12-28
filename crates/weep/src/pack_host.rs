@@ -338,13 +338,20 @@ pub fn steps(
     if !edits.is_empty() {
         let fits = document_len
             .is_some_and(|len| edits.iter().all(|(r, _)| r.start <= r.end && r.end <= len));
-        if fits {
+        let mut ranges: Vec<&Range<usize>> = edits.iter().map(|(r, _)| r).collect();
+        ranges.sort_by_key(|r| (r.start, r.end));
+        let apart = ranges.windows(2).all(|w| w[0].end <= w[1].start);
+        if fits && apart {
             out.push(Step::EditDocument(edits));
         } else {
+            let why = match fits {
+                true => "its parts overlap",
+                false => "it is not inside the document",
+            };
             out.push(Step::Notify(
                 Level::Error,
                 format!("{name}: the edit was not made"),
-                Some("it is not inside the document".to_string()),
+                Some(why.to_string()),
             ));
         }
     }
@@ -658,6 +665,16 @@ mod tests {
                 ),
             ]
         );
+        // Parts that overlap change nothing; two inserts at one place may.
+        let edit = |parts: Vec<Range<usize>>| {
+            let edits = parts.into_iter().map(|r| (r, "x".into())).collect();
+            steps("P", edits, Some(9), vec![], vec![], vec![], |_| None)
+        };
+        assert!(matches!(&edit(vec![4..6, 0..5])[..], [Step::Notify(..)]));
+        assert!(matches!(
+            &edit(vec![5..6, 0..5, 5..5, 5..5])[..],
+            [Step::EditDocument(_)]
+        ));
         // Edits past the document's end, or with no document, change nothing.
         for len in [Some(2), None] {
             let s = steps(

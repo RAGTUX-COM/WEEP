@@ -174,6 +174,21 @@ pub struct Prelude {
     /// What a line of its output says when the process fails (a project
     /// not restored), said in place of the bare exit code.
     pub words: Option<LineFn<String>>,
+    /// Makes the prelude anew for a restart, where what it was made with
+    /// is good for one start alone (Maven's debug port: the last run's may
+    /// be held still, or be another program's by now). `None`: the same
+    /// command again.
+    pub again: Option<std::sync::Arc<dyn Fn() -> Result<Prelude, String> + Send + Sync>>,
+}
+
+impl Prelude {
+    /// The prelude a restart runs.
+    fn renewed(self) -> Result<Prelude, String> {
+        match self.again.clone() {
+            Some(make) => make(),
+            None => Ok(self),
+        }
+    }
 }
 
 /// What a line of a [`Prelude`]'s output gives, when it gives anything.
@@ -187,8 +202,11 @@ pub enum Then {
     Exited(std::sync::Arc<dyn Fn() -> Result<Start, String> + Send + Sync>),
     /// While it runs: the start one of its lines names (a process to
     /// attach to). The process runs on beside the session, its lines
-    /// still in the run tab; the session's stop ends what it attached to,
-    /// and the process then ends by itself.
+    /// still in the run tab. When the debuggee ends by itself the process
+    /// goes on to its own end (a Maven reactor's later modules), and the
+    /// session goes on running with it ([`DebugSession::running`]); the
+    /// user's Stop ends it with the session ([`StopEnds::SessionAndHost`])
+    /// or after it ([`StopEnds::Host`]).
     Line(LineFn<Start>),
     /// While it runs, for a process that says nothing when its debuggee
     /// waits (Maven's Surefire keeps the forked JVM's "Listening" line to
@@ -211,6 +229,42 @@ pub struct PortWait {
 
 /// How often a [`Then::Port`] prelude looks at its port.
 const PORT_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// What the user's Stop ends ([`DebugSession::stop`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopEnds {
+    /// A prelude still on its own (a build, or a process whose debuggee
+    /// has not been attached to yet): the process, whose exit ends the
+    /// session.
+    Prelude,
+    /// The adapter's stop alone: a launched debuggee ends, a process
+    /// attached to from outside is let go and runs on.
+    Session,
+    /// The adapter's stop and the process the session started beside it
+    /// (a [`Then::Line`] or [`Then::Port`] prelude running on as the
+    /// host): the session attached to something that process started, so
+    /// a detach alone would leave the session's own run going with nobody
+    /// to stop it. It is ended with its process group.
+    SessionAndHost,
+    /// The debuggee ended and that process runs on: it alone, with its
+    /// process group.
+    Host,
+    /// Nothing is left to end.
+    Nothing,
+}
+
+/// [`StopEnds`] of a session, `over` or not, with a prelude's process
+/// still to give its start (`building`) or running on beside the session
+/// (`hosting`).
+pub(crate) fn stop_ends(over: bool, building: bool, hosting: bool) -> StopEnds {
+    match (over, building, hosting) {
+        (true, _, true) => StopEnds::Host,
+        (true, _, false) => StopEnds::Nothing,
+        (false, true, _) => StopEnds::Prelude,
+        (false, false, true) => StopEnds::SessionAndHost,
+        (false, false, false) => StopEnds::Session,
+    }
+}
 
 impl std::fmt::Debug for Prelude {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1061,6 +1115,13 @@ impl DebugSession {
             return None;
         }
         self.frames.get(self.current_frame).map(|f| f.id)
+    }
+
+    /// The session has something to stop: it is not over, or the process
+    /// it started runs on after its debuggee (a Maven reactor whose first
+    /// module's tests were debugged).
+    pub fn running(&self) -> bool {
+        !self.state.is_over() || self.host.is_some()
     }
 
     /// The workspace's root, to give the adapter's canonical paths back in
@@ -2563,17 +2624,19 @@ impl DebugSession {
         self.command("step out", |c, t| c.step_out(t), cx);
     }
 
-    /// Ends the session: the build, or the debuggee through the adapter.
+    /// Ends the session: the build, or the debuggee through the adapter
+    /// and with it the process the session itself started beside it
+    /// ([`stop_ends`]).
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.state.is_over() {
+        let ends = self.stop_process();
+        if matches!(ends, StopEnds::Nothing | StopEnds::Host) {
+            cx.emit(DebugSessionEvent::Changed);
+            cx.notify();
             return;
         }
-        if let Some(build) = &self.build {
-            // Its exit fails the session ("The build was stopped").
-            build.kill();
+        if ends == StopEnds::Prelude {
             return;
         }
-        self.stop_asked = true;
         match self.client.as_mut() {
             // The adapter's `terminated` (or its closed pipes) ends the session.
             Some(client) => client.stop(),
@@ -2585,6 +2648,39 @@ impl DebugSession {
                 self.apply(effects, cx);
             }
         }
+    }
+
+    /// Ends the process the session started, as far as the user's Stop
+    /// ends it ([`stop_ends`]); a session that started none has none to
+    /// end. Killed, not dropped: its last lines and its exit still reach
+    /// the run tab through the pump.
+    fn stop_process(&mut self) -> StopEnds {
+        let ends = stop_ends(
+            self.state.is_over(),
+            self.build.is_some(),
+            self.host.is_some(),
+        );
+        match ends {
+            // Its exit fails the session ("The build was stopped").
+            StopEnds::Prelude => {
+                if let Some(build) = &self.build {
+                    build.kill();
+                }
+            }
+            StopEnds::SessionAndHost | StopEnds::Host => {
+                self.stop_asked = true;
+                if let Some(host) = &self.host {
+                    host.kill();
+                }
+                // The debuggee's own code is not what the run came to.
+                if ends == StopEnds::Host {
+                    self.state = SessionState::Exited(None);
+                }
+            }
+            StopEnds::Session => self.stop_asked = true,
+            StopEnds::Nothing => {}
+        }
+        ends
     }
 
     /// Stops the session and starts the same build or launch again in this
@@ -2610,7 +2706,10 @@ impl DebugSession {
         match origin {
             Origin::Build(build, adapter) => self.build_then_start(build, adapter, cx),
             Origin::Start(adapter, start) => self.start(&adapter, start, cx),
-            Origin::Prelude(prelude, adapter) => self.prelude_then_start(prelude, adapter, cx),
+            Origin::Prelude(prelude, adapter) => match prelude.renewed() {
+                Ok(prelude) => self.prelude_then_start(prelude, adapter, cx),
+                Err(e) => self.fail(e, cx),
+            },
         }
         cx.emit(DebugSessionEvent::Changed);
         cx.notify();
@@ -2663,6 +2762,8 @@ impl DebugSession {
         self.stop_asked = false;
         self._pump = None;
         self._build_pump = None;
+        // The last start's wait would keep this one from waiting.
+        self._port_wait = None;
         self._starting = None;
         // M9: the data breakpoints are the old process's addresses.
         self.data_breakpoints.clear();
@@ -3242,7 +3343,7 @@ impl Debugger {
         }
     }
 
-    /// Drops the sessions that are over and match `which` (the Debug tool
+    /// Drops the sessions that run no more and match `which` (the Debug tool
     /// closed, or a new session of the same configuration started).
     pub fn remove_ended(&mut self, which: impl Fn(&DebugSession) -> bool, cx: &mut Context<Self>) {
         let gone: Vec<Entity<DebugSession>> = self
@@ -3250,7 +3351,7 @@ impl Debugger {
             .iter()
             .filter(|s| {
                 let s = s.read(cx);
-                s.state.is_over() && which(s)
+                !s.running() && which(s)
             })
             .cloned()
             .collect();
@@ -3259,11 +3360,12 @@ impl Debugger {
         }
     }
 
-    /// The sessions still running (or starting, or stopped).
+    /// The sessions still running (or starting, or stopped, or over with
+    /// the process they started running on).
     pub fn live(&self, cx: &App) -> Vec<Entity<DebugSession>> {
         self.sessions
             .iter()
-            .filter(|s| !s.read(cx).state.is_over())
+            .filter(|s| s.read(cx).running())
             .cloned()
             .collect()
     }
@@ -3302,6 +3404,63 @@ mod tests {
 
     fn running(s: &mut DebugSession) {
         s.on_event(Event::Running);
+    }
+
+    /// Stop ends what the session started: a prelude's process that runs
+    /// on beside it goes with the session; with no process of its own
+    /// (a launch, an attach to a program started elsewhere) the adapter's
+    /// stop is all, so an attached program is only let go.
+    #[test]
+    fn stop_ends_the_process_the_session_started() {
+        assert_eq!(stop_ends(false, true, false), StopEnds::Prelude);
+        assert_eq!(stop_ends(false, false, true), StopEnds::SessionAndHost);
+        assert_eq!(stop_ends(false, false, false), StopEnds::Session);
+        assert_eq!(stop_ends(true, false, true), StopEnds::Host);
+        assert_eq!(stop_ends(true, false, false), StopEnds::Nothing);
+        // A session of an attach with no prelude keeps nothing to end.
+        let mut s = DebugSession::new("attach".into());
+        assert!(s.build.is_none() && s.host.is_none());
+        assert_eq!(s.stop_process(), StopEnds::Session);
+        s.state = SessionState::Exited(Some(0));
+        assert!(!s.running());
+        assert_eq!(s.stop_process(), StopEnds::Nothing);
+        assert_eq!(s.state, SessionState::Exited(Some(0)));
+        // A host process outlives the debuggee: the session runs on, and
+        // Stop ends it with its group; its exit arrives.
+        let mut s = DebugSession::new("reactor".into());
+        let command = weep_run::Command::shell(
+            if cfg!(windows) {
+                "ping -n 30 127.0.0.1"
+            } else {
+                "sleep 30"
+            },
+            std::path::Path::new("."),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let run = weep_run::Run::spawn(&command, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        s.host = Some(run);
+        s.on_event(Event::Exited(0));
+        s.on_event(Event::Terminated);
+        assert!(s.state.is_over() && s.running() && !s.failed());
+        assert!(!s.host.as_ref().unwrap().exited());
+        assert_eq!(s.stop_process(), StopEnds::Host);
+        assert!(s.failed(), "stopped by the user");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut exited = false;
+        while !exited && std::time::Instant::now() < deadline {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(200));
+            exited = s
+                .host
+                .as_mut()
+                .unwrap()
+                .poll()
+                .iter()
+                .any(|e| matches!(e, weep_run::Event::Exited(_)));
+        }
+        assert!(exited, "the session's own process ran on after Stop");
     }
 
     #[test]

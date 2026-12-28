@@ -44,11 +44,13 @@
 //! declared in, on SQLite a rollback while it is open. A page of a closed
 //! result is an error that says so.
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, Row};
 use crate::connections::{Auth, Driver, Options, ServerInfo, Target, Transactions};
 use crate::duck::{self, DuckDb};
 use crate::mysql::{self, Mysql};
+use crate::params;
 use crate::pg::{self, Postgres};
+use crate::plan::{self, Effect, Form, Plan};
 use crate::script::{self, Control, Kind};
 use crate::sqlite::{self, Sqlite};
 use crate::value::{Column, Error, Notice, Outcome, ResultSet, Value};
@@ -80,6 +82,8 @@ pub struct Credentials<'a> {
     pub ssh_secret: Option<&'a str>,
 }
 
+// One in each session: a box would buy nothing.
+#[allow(clippy::large_enum_variant)]
 enum Inner {
     Sqlite(Sqlite),
     DuckDb(DuckDb),
@@ -117,6 +121,45 @@ const SAVEPOINT: &str = "weep_statement";
 /// The savepoint round a cursor's `DECLARE` and each read of it inside a
 /// transaction, so a failing one leaves the transaction as it was.
 const CURSOR_SAVEPOINT: &str = "weep_cursor";
+
+/// The savepoint an `EXPLAIN` runs in inside a transaction of the user's,
+/// always rolled back to.
+const EXPLAIN_SAVEPOINT: &str = "weep_explain";
+
+/// A parameter's value, by the number its driver binds it under.
+type Bound = (usize, Value);
+
+/// What the console asks of a connection: a statement, the values of its
+/// parameters, and whether its plan is wanted in place of its result.
+#[derive(Clone, Default, PartialEq)]
+pub struct Ask {
+    /// The statement as written, its parameters' markers in it.
+    pub sql: String,
+    /// A value a parameter, in [`params::find`]'s order; empty where none
+    /// was asked for.
+    pub values: Vec<Value>,
+    pub explain: Option<Form>,
+}
+
+impl Ask {
+    pub fn of(sql: impl Into<String>) -> Ask {
+        Ask {
+            sql: sql.into(),
+            ..Ask::default()
+        }
+    }
+}
+
+/// The values are not printed: one may be a secret.
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ask")
+            .field("sql", &self.sql)
+            .field("values", &self.values.len())
+            .field("explain", &self.explain)
+            .finish()
+    }
+}
 
 /// PostgreSQL's `in_failed_sql_transaction`.
 const IN_FAILED_TRANSACTION: &str = "25P02";
@@ -623,7 +666,7 @@ impl Session {
     /// it was. A user's own `BEGIN`, `COMMIT` and `ROLLBACK` run as typed in
     /// either mode; the state is asked of the database after each.
     pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
-        self.statement(sql, limit, None)
+        self.statement(sql, &[], limit, None)
     }
 
     /// Runs one statement as [`Session::run`] does, and keeps its result
@@ -632,7 +675,7 @@ impl Session {
     /// module's notes for each database.
     pub fn run_kept(&mut self, key: u64, sql: &str, limit: usize) -> Result<Outcome, Error> {
         self.discard(key);
-        self.statement(sql, limit, Some(key))
+        self.statement(sql, &[], limit, Some(key))
     }
 
     /// Rows `from..from + limit` (from 0) of the result kept under `key`,
@@ -744,7 +787,140 @@ impl Session {
         self.hidden || self.state != TransactionState::Idle
     }
 
-    fn statement(&mut self, sql: &str, limit: usize, keep: Option<u64>) -> Result<Outcome, Error> {
+    /// Runs what is asked: a statement with the values of its parameters
+    /// ([`crate::params`]), as [`Session::run_kept`] does where it has a
+    /// `key`, or its query plan ([`crate::plan`]). An error's place is in
+    /// the statement as written.
+    pub fn ask(&mut self, ask: &Ask, limit: usize, key: Option<u64>) -> Result<Outcome, Error> {
+        let filled = params::fill(&ask.sql, &self.driver(), &ask.values);
+        if let Some(key) = key {
+            self.discard(key);
+        }
+        let result = match ask.explain {
+            Some(form) => self
+                .explain(&filled.sql, &filled.bind, form)
+                .map(|plan| Outcome::Plan(Box::new(plan))),
+            None => self.statement(&filled.sql, &filled.bind, limit, key),
+        };
+        result.map_err(|mut e| {
+            e.position = e.position.map(|at| filled.original(at));
+            e
+        })
+    }
+
+    /// The statement's plan. It opens, ends and changes no transaction of
+    /// the user's, in either mode; how the analyzing form runs the
+    /// statement without leaving anything of it is [`plan`]'s rule.
+    fn explain(&mut self, sql: &str, bind: &[Bound], form: Form) -> Result<Plan, Error> {
+        let driver = self.driver();
+        let effect = plan::check(sql, &driver, form)?;
+        self.settle(false);
+        self.refresh();
+        let before = self.state;
+        let head = plan::head(&driver, form);
+        let sent = format!("{head}{sql}");
+        let answer = match form {
+            Form::Plan
+                if matches!(self.inner, Inner::Postgres(_)) && before != TransactionState::Idle =>
+            {
+                self.undone("SAVEPOINT", None, &sent, bind)
+            }
+            Form::Plan => self.rows(&sent, bind),
+            Form::Analyze => self.analyzed(effect, &sent, bind),
+        };
+        self.after(before);
+        let head = head.chars().count();
+        let rows = answer.map_err(|mut e| {
+            e.position = e.position.and_then(|at| at.checked_sub(head));
+            e
+        })?;
+        let mut plan = plan::read(&driver, form, &rows);
+        plan.undone = form == Form::Analyze && effect == Effect::Writes;
+        Ok(plan)
+    }
+
+    /// Runs an analyzing `EXPLAIN` in a transaction of its own that is
+    /// rolled back, read-only for a statement that reads.
+    fn analyzed(&mut self, effect: Effect, sent: &str, bind: &[Bound]) -> Result<Vec<Row>, Error> {
+        let reads = effect == Effect::Reads;
+        match (self.state, &self.inner) {
+            (TransactionState::Failed, _) => {
+                Err(Error::new("the transaction has failed: roll back first"))
+            }
+            (TransactionState::Open, Inner::Postgres(_)) => {
+                let first = reads.then_some("SET LOCAL transaction_read_only = on");
+                self.undone("SAVEPOINT", first, sent, bind)
+            }
+            (TransactionState::Open, _) => Err(Error::new(
+                "it runs the statement in a transaction of its own that is rolled back, and \
+                 one is open: commit or roll back first",
+            )),
+            (TransactionState::Idle, inner) => {
+                let begin = match (inner, reads) {
+                    (Inner::Mysql(_), _) => "START TRANSACTION READ ONLY",
+                    (Inner::Postgres(_), true) => "BEGIN READ ONLY",
+                    (Inner::DuckDb(_), true) => "BEGIN TRANSACTION READ ONLY",
+                    // A read-only connection's is read-only by itself.
+                    _ => "BEGIN",
+                };
+                self.undone(begin, None, sent, bind)
+            }
+        }
+    }
+
+    /// A statement's rows inside a transaction (`begin`), or with
+    /// `SAVEPOINT` in a savepoint of the open one, rolled back whatever
+    /// came of it. A rollback that fails is the error: what was asked may
+    /// not have been taken back.
+    fn undone(
+        &mut self,
+        begin: &str,
+        first: Option<&str>,
+        sent: &str,
+        bind: &[Bound],
+    ) -> Result<Vec<Row>, Error> {
+        let savepoint = begin == "SAVEPOINT";
+        if savepoint {
+            self.execute(&format!("SAVEPOINT {EXPLAIN_SAVEPOINT}"))?;
+        } else {
+            self.execute(begin)?;
+        }
+        let answer = match first.map(|sql| self.execute(sql)) {
+            Some(Err(e)) => Err(e),
+            _ => self.rows(sent, bind),
+        };
+        let back = if savepoint {
+            self.execute(&format!("ROLLBACK TO SAVEPOINT {EXPLAIN_SAVEPOINT}"))
+                .and_then(|()| self.execute(&format!("RELEASE SAVEPOINT {EXPLAIN_SAVEPOINT}")))
+        } else {
+            self.execute("ROLLBACK")
+        };
+        match (answer, back) {
+            (Ok(_), Err(e)) => Err(Error {
+                message: format!("the rollback after the explain failed: {}", e.message),
+                ..e
+            }),
+            (answer, _) => answer,
+        }
+    }
+
+    /// A statement's rows, every value as text.
+    fn rows(&mut self, sql: &str, bind: &[Bound]) -> Result<Vec<Row>, Error> {
+        match &mut self.inner {
+            Inner::Sqlite(session) => session.run(sql, bind, usize::MAX).map(crate::catalog::rows),
+            Inner::DuckDb(session) => session.run(sql, bind, usize::MAX).map(crate::catalog::rows),
+            Inner::Postgres(session) => session.rows(sql),
+            Inner::Mysql(session) => session.rows(sql),
+        }
+    }
+
+    fn statement(
+        &mut self,
+        sql: &str,
+        bind: &[Bound],
+        limit: usize,
+        keep: Option<u64>,
+    ) -> Result<Outcome, Error> {
         let driver = self.driver();
         let controls: Vec<Control> = script::split(sql, &driver)
             .iter()
@@ -779,7 +955,7 @@ impl Session {
         } else {
             let Session { results, inner, .. } = &mut *self;
             match (inner, keep) {
-                (Inner::Sqlite(session), Some(key)) => match session.start(sql) {
+                (Inner::Sqlite(session), Some(key)) => match session.start(sql, bind) {
                     Ok(sqlite::Started::Rows(columns, stream)) => {
                         keep_stream(results, key, columns, Rest::Sqlite(stream), limit)
                     }
@@ -788,7 +964,7 @@ impl Session {
                     }
                     Err(e) => Err(e),
                 },
-                (Inner::DuckDb(session), Some(key)) => match session.start(sql) {
+                (Inner::DuckDb(session), Some(key)) => match session.start(sql, bind) {
                     Ok(duck::Started::Rows(columns, stream)) => {
                         keep_stream(results, key, columns, Rest::Duck(stream), limit)
                     }
@@ -812,8 +988,8 @@ impl Session {
                         .run(sql, usize::MAX)
                         .map(|outcome| keep_whole(results, key, outcome, limit))
                 }
-                (Inner::Sqlite(session), None) => session.run(sql, limit),
-                (Inner::DuckDb(session), None) => session.run(sql, limit),
+                (Inner::Sqlite(session), None) => session.run(sql, bind, limit),
+                (Inner::DuckDb(session), None) => session.run(sql, bind, limit),
                 (Inner::Postgres(session), None) => {
                     // A read cut at a full page is cancelled, which aborts a
                     // transaction; the savepoint takes that back.
@@ -984,7 +1160,7 @@ impl std::fmt::Debug for Open {
 enum Request {
     Run {
         id: u64,
-        sql: String,
+        ask: Ask,
         limit: usize,
         keep: Option<u64>,
     },
@@ -1157,7 +1333,7 @@ impl Worker {
         self.next_id += 1;
         let _ = self.requests.send(Request::Run {
             id: self.next_id,
-            sql: sql.to_string(),
+            ask: Ask::of(sql),
             limit,
             keep: None,
         });
@@ -1168,10 +1344,16 @@ impl Worker {
     /// page ([`Session::run_kept`]); its [`Event::Ran`] carries the id
     /// returned.
     pub fn run_kept(&mut self, key: u64, sql: &str, limit: usize) -> u64 {
+        self.ask(key, Ask::of(sql), limit)
+    }
+
+    /// [`Worker::run_kept`] for a statement with values, or its plan
+    /// ([`Session::ask`]).
+    pub fn ask(&mut self, key: u64, ask: Ask, limit: usize) -> u64 {
         self.next_id += 1;
         let _ = self.requests.send(Request::Run {
             id: self.next_id,
-            sql: sql.to_string(),
+            ask,
             limit,
             keep: Some(key),
         });
@@ -1420,15 +1602,12 @@ fn serve(
         match request {
             Ok(Request::Run {
                 id,
-                sql,
+                ask,
                 limit,
                 keep,
             }) => {
                 let started = Instant::now();
-                let result = match keep {
-                    Some(key) => session.run_kept(key, &sql, limit),
-                    None => session.run(&sql, limit),
-                };
+                let result = session.ask(&ask, limit, keep);
                 let took = started.elapsed();
                 last_request = Instant::now();
                 last_alive = last_request;

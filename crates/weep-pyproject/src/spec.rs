@@ -322,10 +322,47 @@ impl MarkerEnv {
 /// that decides it, or does not parse. `and` and `or` are three-valued: a
 /// false `and` side makes it false, a true `or` side true.
 pub fn marker_holds(marker: &str, env: &MarkerEnv) -> Option<bool> {
+    marker_value(marker, env).map(|(value, _)| value)
+}
+
+/// What a marker asks about that can leave a requirement out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MarkerPart {
+    /// `python_version`, `python_full_version`.
+    Python,
+    /// `sys_platform`, `platform_system`, `os_name`.
+    Platform,
+}
+
+/// The parts of a marker that leave the requirement out of `env`: the
+/// comparisons that are false and make the whole marker false (a false
+/// side of an `and`, both sides of a false `or`), each part once, the
+/// interpreter's before the platform's. `None` where the marker holds or
+/// cannot be told ([`marker_holds`] is not `Some(false)`).
+pub fn marker_left_out(marker: &str, env: &MarkerEnv) -> Option<Vec<MarkerPart>> {
+    let (value, mut parts) = marker_value(marker, env)?;
+    if value {
+        return None;
+    }
+    parts.sort();
+    parts.dedup();
+    Some(parts)
+}
+
+fn marker_value(marker: &str, env: &MarkerEnv) -> Option<(bool, Vec<MarkerPart>)> {
     let tokens = marker_tokens(marker)?;
     let mut at = 0;
-    let value = marker_or(&tokens, &mut at, env)?;
-    (at == tokens.len()).then_some(value).flatten()
+    let (value, parts) = marker_or(&tokens, &mut at, env)?;
+    (at == tokens.len()).then_some(())?;
+    Some((value?, parts))
+}
+
+fn marker_part(var: &str) -> Option<MarkerPart> {
+    match var {
+        "python_version" | "python_full_version" => Some(MarkerPart::Python),
+        "sys_platform" | "platform_system" | "os_name" => Some(MarkerPart::Platform),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -396,36 +433,47 @@ fn marker_tokens(text: &str) -> Option<Vec<Tok>> {
     Some(joined)
 }
 
-/// `Some(None)`: parsed, value unknown; `None`: does not parse.
-fn marker_or(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Option<bool>> {
-    let mut value = marker_and(t, at, env)?;
+/// A marker's value with the parts that make it false (empty unless it
+/// is false).
+type Told = (Option<bool>, Vec<MarkerPart>);
+
+/// `Some((None, _))`: parsed, value unknown; `None`: does not parse.
+fn marker_or(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Told> {
+    let (mut value, mut parts) = marker_and(t, at, env)?;
     while t.get(*at) == Some(&Tok::Word("or".into())) {
         *at += 1;
-        let next = marker_and(t, at, env)?;
+        let (next, more) = marker_and(t, at, env)?;
+        parts.extend(more);
         value = match (value, next) {
             (Some(true), _) | (_, Some(true)) => Some(true),
             (Some(false), Some(false)) => Some(false),
             _ => None,
         };
+        // Every side of a false `or` left it out; a true one, none.
+        if value != Some(false) {
+            parts.clear();
+        }
     }
-    Some(value)
+    Some((value, parts))
 }
 
-fn marker_and(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Option<bool>> {
-    let mut value = marker_atom(t, at, env)?;
+fn marker_and(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Told> {
+    let (mut value, mut parts) = marker_atom(t, at, env)?;
     while t.get(*at) == Some(&Tok::Word("and".into())) {
         *at += 1;
-        let next = marker_atom(t, at, env)?;
+        let (next, more) = marker_atom(t, at, env)?;
+        // The false sides' parts (a side that holds has none).
+        parts.extend(more);
         value = match (value, next) {
             (Some(false), _) | (_, Some(false)) => Some(false),
             (Some(true), Some(true)) => Some(true),
             _ => None,
         };
     }
-    Some(value)
+    Some((value, parts))
 }
 
-fn marker_atom(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Option<bool>> {
+fn marker_atom(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Told> {
     if t.get(*at) == Some(&Tok::Open) {
         *at += 1;
         let value = marker_or(t, at, env)?;
@@ -435,23 +483,29 @@ fn marker_atom(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Option<bool
         *at += 1;
         return Some(value);
     }
-    let side = |tok: Option<&Tok>| -> Option<(Option<String>, bool)> {
+    let side = |tok: Option<&Tok>| -> Option<(Option<String>, bool, Option<MarkerPart>)> {
         match tok? {
-            Tok::Str(s) => Some((Some(s.clone()), false)),
-            Tok::Word(w) => Some((env.value(w), w.contains("version"))),
+            Tok::Str(s) => Some((Some(s.clone()), false, None)),
+            Tok::Word(w) => Some((env.value(w), w.contains("version"), marker_part(w))),
             _ => None,
         }
     };
-    let (left, lv) = side(t.get(*at))?;
+    let (left, lv, lp) = side(t.get(*at))?;
     let Some(Tok::Op(op)) = t.get(*at + 1) else {
         return None;
     };
-    let (right, rv) = side(t.get(*at + 2))?;
+    let (right, rv, rp) = side(t.get(*at + 2))?;
     *at += 3;
     let (Some(left), Some(right)) = (left, right) else {
-        return Some(None);
+        return Some((None, Vec::new()));
     };
-    Some(compare(&left, op, &right, lv || rv))
+    let value = compare(&left, op, &right, lv || rv);
+    let parts = if value == Some(false) {
+        lp.into_iter().chain(rp).collect()
+    } else {
+        Vec::new()
+    };
+    Some((value, parts))
 }
 
 /// A marker's comparison: as versions where a side is a version variable
@@ -648,5 +702,45 @@ mod tests {
             marker_holds("python_version < \"3.8\"", &MarkerEnv::default()),
             None
         );
+    }
+
+    /// 2026-12-24: which part of a marker left the requirement out.
+    #[test]
+    fn a_false_marker_names_what_left_it_out() {
+        use MarkerPart::{Platform, Python};
+        let env = MarkerEnv {
+            python_version: Some("3.13".into()),
+            python_full_version: Some("3.13.1".into()),
+        };
+        let out = |m: &str| marker_left_out(m, &env);
+        assert_eq!(out("python_version < \"3.11\""), Some(vec![Python]));
+        assert_eq!(out("sys_platform == \"cygwin\""), Some(vec![Platform]));
+        assert_eq!(out("platform_system == 'Plan9'"), Some(vec![Platform]));
+        // An `and`: only the side that is false.
+        assert_eq!(
+            out("python_version >= \"3.8\" and sys_platform == \"cygwin\""),
+            Some(vec![Platform])
+        );
+        assert_eq!(
+            out("python_version < \"3.8\" and sys_platform == \"cygwin\""),
+            Some(vec![Python, Platform])
+        );
+        // A false `or`: both sides; an unknown side beside a false one too.
+        assert_eq!(
+            out("sys_platform == \"cygwin\" or python_version < \"3.8\""),
+            Some(vec![Python, Platform])
+        );
+        assert_eq!(
+            out("(python_version < \"3.8\") and extra == \"x\""),
+            Some(vec![Python])
+        );
+        // One that holds, or cannot be told, names nothing.
+        assert_eq!(out("python_version >= \"3.8\""), None);
+        assert_eq!(
+            out("python_version < \"3.8\" or os_name == 'posix' or os_name == 'nt'"),
+            None
+        );
+        assert_eq!(out("extra == \"test\""), None);
+        assert_eq!(out("python_version <"), None);
     }
 }

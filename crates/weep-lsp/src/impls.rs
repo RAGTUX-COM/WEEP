@@ -76,6 +76,9 @@ pub struct Target {
     /// Whether it has a body a subtype replaces: it is then overridden
     /// where another is implemented.
     pub concrete: bool,
+    /// Whether it may be declared in several places
+    /// (`weep_syntax::relations::Declaration::parts`).
+    pub parts: bool,
 }
 
 impl Target {
@@ -152,16 +155,18 @@ fn same_file(theirs: &Uri, ours: &Uri) -> bool {
 /// The mark for `target` of the file at `uri` from the answer to its
 /// implementation or declaration request, `None` when it gets none: the
 /// answers but the target itself (a server may answer a whole declaration
-/// holding the name, or the name).
+/// holding the name, or the name). A server that answers the declaration
+/// where nothing is below it (roslyn-ls) answers every part of a partial
+/// one: an answer that holds the target itself is then none at all.
 pub fn mark(target: &Target, uri: &Uri, answer: &serde_json::Value) -> Option<Mark> {
-    let targets: Vec<Location> = locations(answer)
-        .into_iter()
-        .filter(|l| {
-            !(same_file(&l.uri, uri)
-                && (contains(&target.selection, &l.range) || contains(&l.range, &target.selection)))
-        })
-        .collect();
-    if targets.is_empty() {
+    let own = |l: &Location| {
+        same_file(&l.uri, uri)
+            && (contains(&target.selection, &l.range) || contains(&l.range, &target.selection))
+    };
+    let mut targets = locations(answer);
+    let answered = targets.len();
+    targets.retain(|l| !own(l));
+    if targets.is_empty() || (target.parts && targets.len() < answered) {
         return None;
     }
     Some(Mark {
@@ -279,6 +284,7 @@ mod tests {
             name: name.into(),
             selection,
             concrete,
+            parts: false,
         }
     }
 
@@ -330,6 +336,15 @@ mod tests {
         .unwrap();
         assert_eq!(got.kind, MarkKind::Overridden);
         assert_eq!(got.targets.len(), 1);
+        // A partial type nothing derives from: the server's answer is its
+        // own two parts, not a subtype.
+        let mut part = target(Subject::Type, "Part", range(3, 21, 3, 25), true);
+        part.parts = true;
+        let parts = json!([{"uri": uri, "range": r(3, 21, 3, 21)},
+            {"uri": "file:///w/src/other.cs", "range": r(9, 25, 9, 25)}]);
+        assert_eq!(mark(&part, &uri, &parts), None);
+        let below = json!([{"uri": "file:///w/src/other.cs", "range": r(20, 17, 20, 17)}]);
+        assert_eq!(mark(&part, &uri, &below).unwrap().targets.len(), 1);
         // A flat outline gives none.
         assert!(symbols(&json!([{"name": "x", "kind": 12, "location":
             {"uri": "file:///a.rs", "range": r(0, 0, 0, 1)}}]))

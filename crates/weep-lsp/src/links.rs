@@ -61,9 +61,11 @@ fn target(url: &Uri) -> Target {
     let Some(path) = crate::path(url) else {
         return Target::Address(url.to_string());
     };
-    // `#L12` or `#L12,5` (also `#12`), 1-based.
+    // `#L12` or `#L12,5` (also `#12`), 1-based, the comma escaped by some
+    // and a range's end after a `-` (Volar's `#L17%2C1-L17%2C6`).
     let place = url.fragment().and_then(|fragment| {
-        let fragment = fragment.as_str();
+        let fragment = fragment.as_str().replace("%2C", ",").replace("%2c", ",");
+        let fragment = fragment.split('-').next().unwrap_or_default();
         let fragment = fragment.strip_prefix('L').unwrap_or(fragment);
         let mut parts = fragment.split(',');
         let line: u32 = parts.next()?.parse().ok()?;
@@ -73,13 +75,24 @@ fn target(url: &Uri) -> Target {
     Target::File(path, place)
 }
 
+/// The link at `position` that has no target yet: the server that gave it
+/// is asked for it (`documentLink/resolve`), with the item as it came.
+pub fn unresolved_at(answer: &Value, position: Position) -> Option<DocumentLink> {
+    let found: Vec<DocumentLink> = serde_json::from_value(answer.clone()).ok()?;
+    found
+        .into_iter()
+        .find(|l| l.target.is_none() && holds(l.range, position))
+}
+
+fn holds(range: Range, position: Position) -> bool {
+    let key = |p: Position| (p.line, p.character);
+    key(range.start) <= key(position) && key(position) <= key(range.end)
+}
+
 /// The link `position` is in (its end included: a caret after the last
 /// char is still on it).
 pub fn link_at(links: &[Link], position: Position) -> Option<&Link> {
-    let key = |p: Position| (p.line, p.character);
-    links
-        .iter()
-        .find(|l| key(l.range.start) <= key(position) && key(position) <= key(l.range.end))
+    links.iter().find(|l| holds(l.range, position))
 }
 
 #[cfg(test)]
@@ -101,9 +114,10 @@ mod tests {
             {"range": at(5, 0, 4), "target": format!("{}#L12,5", file.as_str())},
             {"range": at(6, 0, 4), "target": format!("{}#7", file.as_str())},
             {"range": at(7, 0, 4)},
+            {"range": at(8, 0, 4), "target": format!("{}#L17%2C2-L17%2C6", file.as_str())},
         ]);
         let found = links(&answer);
-        assert_eq!(found.len(), 4);
+        assert_eq!(found.len(), 5);
         assert_eq!(found[0].target, Target::File(dir.join("style.css"), None));
         assert_eq!(
             found[1].target,
@@ -117,6 +131,14 @@ mod tests {
             found[3].target,
             Target::File(dir.join("style.css"), Some((6, 0)))
         );
+        assert_eq!(
+            found[4].target,
+            Target::File(dir.join("style.css"), Some((16, 1)))
+        );
+        // The one with no target is its server's to resolve.
+        let at_caret = |line| unresolved_at(&answer, Position::new(line, 2));
+        assert_eq!(at_caret(7).map(|l| l.range.start.line), Some(7));
+        assert!(at_caret(5).is_none());
         // The caret's link: inside, at either end, not past it.
         let on = |line, character| {
             link_at(&found, Position::new(line, character)).map(|l| l.range.start.line)

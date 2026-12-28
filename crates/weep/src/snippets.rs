@@ -85,7 +85,8 @@ mod tests {
     /// `weep_settings::language_id`'s list under it.
     #[test]
     fn c_and_cpp_files_get_their_own_snippets() {
-        for id in ["c", "cpp", "csharp", "fsharp"] {
+        // And a request file's (the HTTP client's row, VS Code's `http`).
+        for id in ["c", "cpp", "csharp", "fsharp", "http"] {
             let row = weep_lang::language(id).unwrap();
             for ext in row.extensions {
                 let file = format!("file.{ext}");

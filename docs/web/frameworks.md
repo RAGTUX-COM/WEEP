@@ -67,7 +67,7 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
 9. **Template expressions as layers or semantic tokens only**: the Vue lane measures, then
    decides, and records it.
 10. **Project checkers** (`vue-tsc`, `svelte-check`, `astro check`) are out of step 7 (with
-    `tsc --noEmit`, later).
+    `tsc --noEmit`, later). Built 2026-12-27: `docs/web/checkers.md`.
 
 ## The facts each lane stands on
 
@@ -412,10 +412,105 @@ Across the step:
 - The colours against Fleet for Svelte (Fleet's Svelte plugin, rung 0, not measured) and for
   Tailwind's surfaces (Fleet's server is bundled and the probes run Fleet offline); Fleet has
   no Astro. Vue's are measured.
-- Several servers on one file: rename, links and inlay hints still go to the first server that
-  answers; the template's completion of a tag shows vtsls' names beside Vue's (`vue.md`).
-- The project checkers (`vue-tsc`, `svelte-check`, `astro check`): decision 10, out of the step.
+- Several servers on one file (below): semantic tokens, code lenses and the caret's occurrences
+  still go to the first server that answers.
+- The project checkers (`vue-tsc`, `svelte-check`, `astro check`): decision 10, out of the step;
+  built since (`docs/web/checkers.md`).
 - macOS and Windows: nothing of the step run there.
+
+## Several servers on one file (2026-12-27)
+
+Completion, colours, usages, hover and declaration dealt with several servers since step 7;
+inlay hints, links and rename went to the first server that answers the method. What each does
+now was decided from what the real servers answer (vtsls 0.3.0, `@vue/language-server` 3.4.1,
+`svelte-language-server` 0.19.3, `@astrojs/language-server` 2.17.5,
+`@tailwindcss/language-server` 0.16.0, the CSS and HTML servers, ESLint, basedpyright, Ruff):
+
+| File | Rename | Inlay hints | Links |
+|---|---|---|---|
+| `.vue` | vtsls and the Vue server | vtsls and the Vue server | the Vue server, Tailwind (`@config`) |
+| `.svelte` | the Svelte server | the Svelte server | Tailwind |
+| `.astro` | the Astro server | the Astro server | the Astro server, Tailwind |
+| `.css`, `.html` | the CSS or HTML server, without `prepareRename` | none | that server and Tailwind |
+| `.ts`, `.js` | vtsls | vtsls | Tailwind |
+| `.py` | basedpyright | basedpyright | none |
+
+Tailwind's server says it has links in every file it is on; seen only for `@config`, in a style
+sheet and in a component's style. ESLint and Ruff have none of the three. So only a component
+has two servers for a rename and for hints; a Python file needs nothing laid together.
+
+**Inlay hints.** Every server on the file that has them is asked, each on its own. The document
+keeps a list per server and shows them as one (`weep_lsp::inlay::together`): by place, the
+earlier server of the row first at one place, a hint an earlier server gave too left out. An
+answer, an empty one too, takes the place of that server's last list alone and only when the
+text is still the one it was asked about; a refresh request asks its sender alone; a server that
+stops takes its own hints. Before, a server that stopped could take the others' hints, tokens
+and lenses with it; now the hints stay and the servers left are asked for the rest again.
+
+**Links** (Go to Declaration where nothing is declared). Every server on the file with links is
+asked, each about the caret in its own columns; of two with a link there the first in the row's
+order is followed (`weep_lsp::several::Turns`). A link to a file that is not there is none (the
+CSS server's for `@import 'tailwindcss'`). Past `CODE_ACTIONS_WAIT` a silent server is no longer
+waited for. Nothing opens once the text changed or another editor is active. A link without a
+target is resolved by the server that gave it (`documentLink/resolve`; none of the servers above
+needs it, so this part is tested on data alone), and Volar's escaped places are read
+(`#L17%2C1-L17%2C6`).
+
+**Rename.** Exactly one server's edit is applied. All that rename are asked `prepareRename` at
+once; the first in the row's order that takes the place does it, once every one before it has
+refused (`null` or an error). Silence is not a refusal: the Vue server takes a component's tag
+too, but renames that one tag without its import, so while vtsls loads, the rename waits, and
+after the usual three seconds it is given up naming the silent server. With one server the flow
+and the words are as before.
+
+- vtsls takes the script's names, the template's expressions, classes and a component's tag
+  (with its import). It answers an error at an element's tag and at a custom property: those
+  went to "Nothing to rename here" before, and are the Vue server's now (`<div>` with `</div>`,
+  `--accent` with its uses).
+- To the script files: `useCount` renamed in `store.ts` reaches `App.vue` and `main.ts`. Renamed
+  in `App.vue`, TypeScript's default makes an alias of the import (`useCount as other`), as in a
+  `.ts` file; with `weep.javascript.preferences.useAliasesForRenames` off it is renamed where it
+  is declared and in every file. vtsls reads a component's settings from `javascript`, not
+  `typescript`.
+- Svelte: what a component exports is renamed in its `.ts` users; a name it imports becomes an
+  alias whatever the settings say (the server's own rule). From a `.ts` file into a component
+  through `typescript-svelte-plugin` (`svelte.rs`). Astro: into the `.ts` files with
+  `useAliasesForRenames` off.
+
+**A tag's name** (`vue.md`, "A tag's completion"): `Server::tag_imports`.
+
+Settings to see both servers' hints in a component (all are off by default):
+`weep.vue.inlayHints.*`, and vtsls' `inlayHints` under **both** `weep.javascript` and
+`weep.typescript`: with `javascript` alone vtsls answers `null`, with `typescript` alone nothing.
+
+Tests: `several.rs`, `inlay.rs`, `links.rs` and `tags.rs` of `weep-lsp` and the app's
+`smart/inlay.rs` and `document.rs` as plain functions; `frameworks::several`, `frameworks::vue`
+and `python::of_the_two_only_the_checker_renames_and_hints` against the real servers.
+
+Seen under `xprobe.py` (scale 2), the scene `web-several.json` on this build and on the one
+before it. The fixture: `package.json` (`type: module`, `vue`, `tailwindcss`), `tsconfig.json`,
+`node_modules` linked to a scratch install, `src/App.vue` (a component with a missing prop, a
+`@click`, an `href`, a style with `--accent`), `src/MyButton.vue`, `src/store.ts`,
+`src/main.ts`, `src/app.css` (`@import 'tailwindcss'`, `@config './tailwind.config.js'`,
+`@import './a.css'`), `src/a.css`, `src/tailwind.config.js`, `.weep/settings.json` with the
+hints on and aliases off.
+
+| Surface | Before | Now | tui skin |
+|---|---|---|---|
+| Hints in `App.vue` | vtsls' two | also `label` and `$event =>` | Seen |
+| F2 on `<div` | nothing to rename | both tags renamed | the rename open, Seen |
+| F2 on `--accent` | nothing to rename | the property and its use | Not seen |
+| F2 on `useCount` in `App.vue` | `store.ts` and `main.ts` too | the same | Not seen |
+| `<My` | `MyButton` twice, `vModelDynamic`, `hydrateOnMediaQuery` | `MyButton`, `summary`, `feMorphology` | Seen |
+| Go to Declaration on `@config`'s file | nothing | opens it | Not seen |
+| The same on `href="./store.ts"` and `@import './a.css'` | not looked at | opens it | Not seen |
+
+Not seen on screen, tested as plain functions only: a server stopping or answering late while
+another's hints show, and the words for a silent or starting server at F2. Svelte's and Astro's
+renames ran against the servers, not on screen.
+
+Noted, the servers' own: vtsls renames an attribute such as `href` in a component's template
+into `node_modules/@vue/runtime-dom`'s declarations.
 
 ## The closing pass (Linux, `xprobe.py`, 2026-12-09)
 

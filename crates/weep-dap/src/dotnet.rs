@@ -242,7 +242,8 @@ pub fn evaluation_error(message: &str, frame: Option<&Path>) -> String {
         .is_some_and(|e| matches!(e, "fs" | "fsi" | "fsx" | "fsscript"));
     if fsharp && message.contains("error CS") {
         return format!(
-            "netcoredbg evaluates C# expressions, not F#: write it as C# (x * 2,              list.Length, s.ToUpper()). {message}"
+            "netcoredbg evaluates C# expressions, not F#: write it as C# (x * 2, \
+             list.Length, s.ToUpper()). {message}"
         );
     }
     if message.contains("InterpolatedString") && message.contains("not implemented") {
@@ -421,6 +422,7 @@ mod tests {
             "{said}"
         );
         assert!(said.ends_with("term '>'"), "{said}");
+        assert!(!said.contains("  "), "{said}");
         assert_eq!(evaluation_error(csharp, Some(cs)), csharp.trim_end());
         assert_eq!(evaluation_error(csharp, None), csharp.trim_end());
         let interpolated =

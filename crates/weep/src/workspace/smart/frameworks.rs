@@ -24,14 +24,12 @@
 //!   server through its client (Vue's) is passed on to the one running
 //!   with plugins, and runs only beside one (decision 7: said once).
 //! - **Files told of** (`Server::told_of`) and **watched files**
-//!   (`Server::watched_files`): a script file's unsaved text a while after
-//!   the typing stops, a save, and the files the index gained or lost,
-//!   each sent to the servers that want them: under their root, and for
-//!   watched files only those their registered watchers name.
+//!   (`Server::watched_files`, `smart/watched.rs`): a script file's unsaved
+//!   text a while after the typing stops, a save, and the files the index
+//!   gained or lost, each sent to the servers that want them.
 
 use super::*;
 use std::collections::HashSet;
-use weep_format::find::Glob;
 use weep_lsp::relay;
 
 /// What the workspace keeps for the frameworks' servers.
@@ -204,11 +202,6 @@ fn index_markers(root: &Path, files: &[String]) -> HashMap<&'static str, bool> {
         .collect()
 }
 
-/// The `workspace/didChangeWatchedFiles` kinds.
-const CREATED: u32 = 1;
-const CHANGED: u32 = 2;
-const DELETED: u32 = 3;
-
 /// How long after a watched file's change a server's colours are asked
 /// again (an estimate, `docs/fleet-probe.md`: Tailwind's server rebuilt a
 /// version 4 project in about 0.5 s on a usual machine).
@@ -260,54 +253,6 @@ fn has_reason(
 ) -> bool {
     let serves = present.iter().any(|l| l.servers().any(|s| s.id == row.id));
     serves && (!row.marker.reads_index() || marker)
-}
-
-/// The watchers a server registered for `workspace/didChangeWatchedFiles`,
-/// compiled: which changes it asked to hear of.
-struct Watchers {
-    globs: Vec<(Option<PathBuf>, Glob, u8)>,
-}
-
-impl Watchers {
-    fn new<'a>(watchers: impl IntoIterator<Item = &'a lsp::FileSystemWatcher>) -> Watchers {
-        let globs = watchers
-            .into_iter()
-            .filter_map(|w| {
-                let (base, pattern) = match &w.glob_pattern {
-                    lsp::GlobPattern::String(p) => (None, p.as_str()),
-                    lsp::GlobPattern::Relative(r) => {
-                        let base = match &r.base_uri {
-                            lsp::OneOf::Left(folder) => &folder.uri,
-                            lsp::OneOf::Right(uri) => uri,
-                        };
-                        (Some(weep_lsp::path(base)?), r.pattern.as_str())
-                    }
-                };
-                // Create, change and delete when it names none.
-                let kinds = w.kind.map_or(7, |k| k.bits());
-                Some((base, Glob::new(pattern)?, kinds))
-            })
-            .collect();
-        Watchers { globs }
-    }
-
-    /// Whether a change of `kind` ([`CREATED`], [`CHANGED`], [`DELETED`])
-    /// to `path` is one a watcher asked for: a string pattern against the
-    /// whole path, a relative one against the path under its base.
-    fn take(&self, path: &Path, kind: u32) -> bool {
-        let bit = match kind {
-            CREATED => 1,
-            CHANGED => 2,
-            _ => 4,
-        };
-        self.globs.iter().any(|(base, glob, kinds)| {
-            kinds & bit != 0
-                && match base {
-                    None => glob.matches(Path::new(""), path),
-                    Some(base) => path.starts_with(base) && glob.matches(base, path),
-                }
-        })
-    }
 }
 
 /// `path` as the markers read it: under the workspace's root, `/` between
@@ -427,7 +372,7 @@ impl Workspace {
 
     /// `didClose` for `path` to the server at `ix` alone; what it gave the
     /// file goes.
-    fn close_on(&mut self, ix: usize, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn close_on(&mut self, ix: usize, path: &Path, cx: &mut Context<Self>) {
         let server = &mut self.smart.servers[ix];
         if server.open.remove(path).is_none() {
             return;
@@ -543,6 +488,7 @@ impl Workspace {
             self.smart.versions.close(path);
         }
         self.problems_server_stopped(row.id, &root, cx);
+        self.smart.inlay.forget_server(ix);
         self.files_left_by(row, &open, cx);
         self.server_gone(pending, cx);
         cx.spawn(async move |this, cx| {
@@ -714,6 +660,7 @@ impl Workspace {
         if self.smart.servers[ix].row.colours_again.contains(&method) {
             self.colours_again(ix, cx);
         }
+        self.server_project_said(ix, method, &params, cx);
     }
 
     /// The colours of every file open on the server at `ix` asked of it
@@ -847,7 +794,7 @@ impl Workspace {
         self.smart.frameworks.telling.remove(path);
         self.smart.frameworks.told.remove(path);
         self.tell_of(path);
-        self.files_watched(vec![(path.to_path_buf(), CHANGED)], cx);
+        self.watched_file_saved(path, cx);
     }
 
     /// The servers told of `path`'s language: read it from the disk.
@@ -931,7 +878,7 @@ impl Workspace {
     /// reaches WEEP only so, or as a save of its open document).
     pub(in crate::workspace) fn frameworks_indexed(
         &mut self,
-        before: &[String],
+        before: &Arc<weep_search::files::FileIndex>,
         languages: Vec<&'static weep_lang::Language>,
         cx: &mut Context<Self>,
     ) {
@@ -952,78 +899,24 @@ impl Workspace {
                 }
             }
         }
-        let watching = self
-            .smart
-            .servers
-            .iter()
-            .any(|s| !s.exited && s.row.watched_files);
-        if watching && !before.is_empty() {
-            let after = self.file_index.entries();
-            let old: HashSet<&String> = before.iter().collect();
-            let new: HashSet<&String> = after.iter().collect();
-            let mut changes: Vec<(PathBuf, u32)> = after
-                .iter()
-                .filter(|f| !old.contains(f))
-                .map(|f| (self.root.join(f), CREATED))
-                .collect();
-            changes.extend(
-                before
-                    .iter()
-                    .filter(|f| !new.contains(f))
-                    .map(|f| (self.root.join(f), DELETED)),
-            );
-            self.files_watched(changes, cx);
-        }
+        self.files_indexed_again(before, cx);
         self.ask_index_markers(cx);
     }
 
-    /// `workspace/didChangeWatchedFiles` to the servers that watch files,
-    /// each for the files under its root its registered watchers name. A
-    /// server whose colours follow its project (`Server::colours_again`)
-    /// is asked for them again a while later, when it was told of a
-    /// change: Tailwind's rebuilds its project on a style sheet's change
-    /// and says nothing when done.
-    fn files_watched(&mut self, changes: Vec<(PathBuf, u32)>, cx: &mut Context<Self>) {
-        if changes.is_empty() {
-            return;
-        }
-        let mut told = Vec::new();
-        for (ix, server) in self.smart.servers.iter_mut().enumerate() {
-            if server.exited || !server.row.watched_files {
-                continue;
-            }
-            let watchers = Watchers::new(server.client.file_watchers());
-            let events: Vec<Value> = changes
-                .iter()
-                .filter(|(p, kind)| p.starts_with(&server.root) && watchers.take(p, *kind))
-                .filter_map(|(p, kind)| {
-                    let uri = weep_lsp::uri(p)?;
-                    Some(serde_json::json!({ "uri": uri, "type": kind }))
-                })
-                .collect();
-            if !events.is_empty() {
-                server.client.notify_raw(
-                    "workspace/didChangeWatchedFiles",
-                    serde_json::json!({ "changes": events }),
-                );
-                if !server.row.colours_again.is_empty() {
-                    told.push((ix, server.client.pid()));
+    /// The colours of the server at `ix` (process `pid`) asked again once
+    /// it has had the time to rebuild its project ([`REBUILT_AFTER`]).
+    pub(super) fn colours_after_a_rebuild(&mut self, ix: usize, pid: u32, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REBUILT_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                // The same server, still running.
+                let same = this.smart.servers.get(ix).map(|s| s.client.pid());
+                if same == Some(pid) {
+                    this.colours_again(ix, cx);
                 }
-            }
-        }
-        for (ix, pid) in told {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(REBUILT_AFTER).await;
-                let _ = this.update(cx, |this, cx| {
-                    // The same server, still running.
-                    let same = this.smart.servers.get(ix).map(|s| s.client.pid());
-                    if same == Some(pid) {
-                        this.colours_again(ix, cx);
-                    }
-                });
-            })
-            .detach();
-        }
+            });
+        })
+        .detach();
     }
 }
 
@@ -1068,78 +961,6 @@ mod tests {
             &present(&["Cargo.toml"]),
             true
         ));
-    }
-
-    fn watchers(json: Value) -> Watchers {
-        let list: Vec<lsp::FileSystemWatcher> = serde_json::from_value(json).unwrap();
-        Watchers::new(&list)
-    }
-
-    /// Tailwind's own first registration (its server's source: the
-    /// configuration files, lock files, style sheets and `tsconfig`s
-    /// anywhere), then a project's own files and a relative pattern.
-    #[test]
-    fn a_watched_file_is_one_a_watcher_names() {
-        let w = watchers(serde_json::json!([
-            {"globPattern": "**/{tailwind,tailwind.config,tailwind.*.config,tailwind.config.*}.{js,cjs,ts,mjs,mts,cts}"},
-            {"globPattern": "**/{package-lock.json,yarn.lock,pnpm-lock.yaml}"},
-            {"globPattern": "**/*.{css,scss,sass,less,pcss}"},
-            {"globPattern": "**/{tsconfig,tsconfig.*,jsconfig,jsconfig.*}.json"},
-        ]));
-        let p = |s: &str| PathBuf::from(s);
-        for yes in [
-            "/w/src/app.css",
-            "/w/a/b/theme.scss",
-            "/w/tailwind.config.ts",
-            "/w/web/tailwind.site.config.mjs",
-            "/w/package-lock.json",
-            "/w/tsconfig.app.json",
-        ] {
-            for kind in [CREATED, CHANGED, DELETED] {
-                assert!(w.take(&p(yes), kind), "{yes}");
-            }
-        }
-        for no in [
-            "/w/src/main.ts",
-            "/w/README.md",
-            "/w/src/App.vue",
-            "/w/package.json",
-            "/w/src/app.css.map",
-        ] {
-            assert!(!w.take(&p(no), CHANGED), "{no}");
-        }
-        // A kind of its own: only changes.
-        let changes = watchers(serde_json::json!([{"globPattern": "**/package.json", "kind": 2}]));
-        assert!(changes.take(&p("/w/package.json"), CHANGED));
-        assert!(!changes.take(&p("/w/package.json"), CREATED));
-        assert!(!changes.take(&p("/w/package.json"), DELETED));
-        // A relative pattern: under its base alone. On Windows a `file:`
-        // URI is a path only with a drive, so the base and the files have one.
-        let (base, drive) = if cfg!(windows) {
-            ("file:///C:/w/app", "C:")
-        } else {
-            ("file:///w/app", "")
-        };
-        let relative = watchers(serde_json::json!([{
-            "globPattern": {"baseUri": base, "pattern": "src/**/*.html"}
-        }]));
-        let d = |s: &str| PathBuf::from(format!("{drive}{s}"));
-        assert!(relative.take(&d("/w/app/src/a/index.html"), CHANGED));
-        assert!(!relative.take(&d("/w/other/src/index.html"), CHANGED));
-        assert!(!relative.take(&d("/w/app/index.html"), CHANGED));
-        // A project's own, as Tailwind 0.16 registers them: its style sheet
-        // and folders by their whole path, each that path alone (as VS Code
-        // reads a pattern without a wildcard).
-        let project = watchers(serde_json::json!([
-            {"globPattern": "/w/src/app.css"},
-            {"globPattern": "/w/src"},
-        ]));
-        assert!(project.take(&p("/w/src/app.css"), CHANGED));
-        assert!(project.take(&p("/w/src"), DELETED));
-        assert!(!project.take(&p("/w/src/index.html"), CREATED));
-        // None registered: nothing is sent.
-        let none = watchers(serde_json::json!([]));
-        assert!(!none.take(&p("/w/src/app.css"), CHANGED));
     }
 
     /// The index part of the markers, read from a real folder as the

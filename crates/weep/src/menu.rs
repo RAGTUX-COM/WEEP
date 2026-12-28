@@ -2100,6 +2100,9 @@ impl ContextMenu {
     }
 }
 
+// `native_items` and what follows it were added after the tests; moving them is not this
+// change's to do.
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -23,6 +23,22 @@
 //! `weep/python/console/restart`) ends the process and starts a new one; an
 //! exit is said in the run tool's words. A process starts when the tool is
 //! made (on the user's action) and never before. Key context: `ReplConsole`.
+//!
+//! Since 2026-12-24 (`docs/python.md`, "2026-12-24: the leftovers"), all of
+//! it common: **completion** in the field for a console whose process can
+//! be asked (`Session::completes`: Python's driver, from the interpreter's
+//! live names; F# Interactive cannot and Tab indents there as before): Tab
+//! after a word asks, one name is taken at once, several stand in a list
+//! over the field (`weep_repl::Completion`; Up, Down, Enter or Tab,
+//! Escape; the editor's completion popup's row height and colours). **The
+//! history kept between runs**, a file per language and workspace root
+//! under WEEP's config folder (`weep_repl::history::file`), read when the
+//! console is made and appended to at each entry, unless WEEP's own
+//! `weep.console.keepHistory` is off. What is typed while an entry runs is
+//! in no history (`weep_repl::history::Typed`: it may be a password for a
+//! prompt of a program the entry started). **The variables** (`env`) are asked
+//! of the workspace again at every start, so a Restart reads the settings
+//! as a new tab does.
 
 use crate::actions::{
     FsharpInteractiveInterrupt, FsharpInteractiveRestart, PopupDown, PopupUp,
@@ -47,8 +63,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
+use weep_repl::complete::{self, Opened};
+use weep_repl::history::Typed;
 use weep_repl::transcript::{Item, Row};
-use weep_repl::{Event, History, Session, Spec, Status, Transcript};
+use weep_repl::{Completion, Event, History, Session, Spec, Status, Transcript};
 use weep_syntax::{Highlighter, Language};
 
 /// What a language gives its console.
@@ -69,6 +87,9 @@ pub struct ReplLanguage {
     /// The lines sent from a file when nothing is selected, from the
     /// caret's line.
     pub statement_at: fn(&str, usize) -> Option<std::ops::Range<usize>>,
+    /// The first line of the statement at each line of a file: where the
+    /// caret goes after a send.
+    pub statement_starts: fn(&str) -> Vec<Option<usize>>,
     /// Code sent from line `n` (0-based) of a file, as the process gets it
     /// (F#'s line directive; Python's as it is).
     pub locate: fn(&str, &Path, usize) -> String,
@@ -91,6 +112,7 @@ pub static PYTHON: ReplLanguage = ReplLanguage {
     next_indent: weep_repl::python::next_indent,
     spec: weep_repl::python::spec,
     statement_at: weep_repl::python::statement_at,
+    statement_starts: weep_repl::python::statement_starts,
     locate: as_it_is,
     send_label: "Send to Python REPL",
     send_id: "weep/python/console/send",
@@ -107,6 +129,7 @@ pub static FSHARP: ReplLanguage = ReplLanguage {
     next_indent: weep_repl::fsharp::next_indent,
     spec: weep_repl::fsharp::spec,
     statement_at: weep_repl::fsharp::statement_at,
+    statement_starts: weep_repl::fsharp::statement_starts,
     locate: weep_repl::fsharp::located,
     send_label: "Send to F# Interactive",
     send_id: "weep/fsharp/interactive/send",
@@ -132,14 +155,30 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The variables a console's process starts with, asked at each start
+/// (a Restart reads the settings again).
+pub type ReplEnv = Rc<dyn Fn(&App) -> Vec<(String, String)>>;
+
+/// The file a console's history is kept in between runs, asked at each
+/// entry: `None` while the user's settings keep none.
+pub type ReplHistoryFile = Rc<dyn Fn(&App) -> Option<PathBuf>>;
+
 pub struct ReplView {
     language: &'static ReplLanguage,
     root: PathBuf,
-    env: Vec<(String, String)>,
+    env: ReplEnv,
+    history_file: ReplHistoryFile,
+    /// The names that complete the word at the field's end, while shown.
+    completion: Option<Completion>,
+    /// The process was asked for names and has not answered: Ctrl+C ends
+    /// that, as it ends an entry.
+    completing: bool,
     session: Option<Session>,
     _pump: Option<Task<()>>,
     transcript: Transcript,
     history: History,
+    /// Whether what is being typed may be remembered.
+    typed_when: Typed,
     /// The lines typed so far of an entry that needs more.
     pending: Vec<String>,
     /// The code waits for a line (`input()`).
@@ -243,10 +282,16 @@ impl ReplView {
     pub fn new(
         language: &'static ReplLanguage,
         root: PathBuf,
-        env: Vec<(String, String)>,
+        env: ReplEnv,
+        history_file: ReplHistoryFile,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The entries of earlier runs (a small file read once; none where
+        // the setting is off).
+        let history = history_file(cx)
+            .map(|file| weep_repl::history::load(&file))
+            .unwrap_or_default();
         let input = cx.new(|cx| {
             let mut i = TextInput::new(language.hint, cx);
             i.mono = true;
@@ -260,10 +305,14 @@ impl ReplView {
             language,
             root,
             env,
+            history_file,
+            completion: None,
+            completing: false,
             session: None,
             _pump: None,
             transcript: Transcript::default(),
-            history: History::default(),
+            history,
+            typed_when: Typed::default(),
             pending: Vec::new(),
             asked: false,
             started: None,
@@ -319,7 +368,7 @@ impl ReplView {
             return;
         }
         let (tx, rx) = unbounded::<()>();
-        let spec = (self.language.spec)(&self.root, self.env.clone());
+        let spec = (self.language.spec)(&self.root, (self.env)(cx));
         match Session::start(&spec, move || {
             let _ = tx.unbounded_send(());
         }) {
@@ -377,8 +426,11 @@ impl ReplView {
                     self.asked = false;
                     self.run_queued(cx);
                 }
+                Event::Completions { word, items } => self.completions(&word, items, cx),
                 Event::Exited(code) => {
                     self.transcript.exited(code);
+                    self.completing = false;
+                    self.completion = None;
                     self.session = None;
                     self.asked = false;
                     self.started = None;
@@ -415,20 +467,111 @@ impl ReplView {
         match event {
             InputEvent::Submit { shift } => {
                 let line = input.read(cx).text().to_string();
+                // Enter takes the chosen name; where that changes nothing
+                // (it is typed whole) the entry runs.
+                if let (Some(list), false) = (self.completion.take(), *shift) {
+                    let taken = list.taken();
+                    if taken != line {
+                        input.update(cx, |i, cx| i.set_text_at_end(&taken, cx));
+                        cx.notify();
+                        return;
+                    }
+                }
                 self.submit(line, *shift, cx);
             }
-            InputEvent::Tab { shift: false } => {
-                // Four spaces at the caret's end of the line (estimate).
-                let text = format!("{}    ", input.read(cx).text());
-                input.update(cx, |i, cx| i.set_text_at_end(&text, cx));
+            InputEvent::Tab { shift: false } => self.tab(cx),
+            InputEvent::Changed => {
+                let text = input.read(cx).text().to_string();
+                if self
+                    .completion
+                    .as_mut()
+                    .is_some_and(|list| !list.narrow(&text))
+                {
+                    self.completion = None;
+                }
+                let empty = text.is_empty() && self.pending.is_empty() && !self.history.walking();
+                self.typed_when.changed(self.busy(), empty);
+                cx.notify();
             }
+            InputEvent::Cancel if self.completion.take().is_some() => cx.notify(),
             _ => {}
+        }
+    }
+
+    /// Tab: the chosen name of an open list; else, after a word in a
+    /// console that can be asked and is not running, the process is asked
+    /// what completes it; else four spaces at the line's end (estimate).
+    fn tab(&mut self, cx: &mut Context<Self>) {
+        if let Some(list) = self.completion.take() {
+            let taken = list.taken();
+            self.input.update(cx, |i, cx| i.set_text_at_end(&taken, cx));
+            cx.notify();
+            return;
+        }
+        let (text, at_end) = {
+            let input = self.input.read(cx);
+            (input.text().to_string(), input.caret_at_end())
+        };
+        let idle = !self.busy();
+        if let Some(session) = self.session.as_ref().filter(|s| s.completes()) {
+            if at_end && idle && complete::asks(&text) {
+                // One question at a time: the first may still be answered.
+                if !self.completing {
+                    self.completing = session.complete(&text).is_ok();
+                }
+                return;
+            }
+        }
+        let text = format!("{text}    ");
+        self.input.update(cx, |i, cx| i.set_text_at_end(&text, cx));
+    }
+
+    /// The process's answer: one name into the field, several as the list
+    /// (the field's text taken as far as they agree). An answer the field
+    /// has moved on from is dropped.
+    fn completions(&mut self, word: &str, items: Vec<String>, cx: &mut Context<Self>) {
+        let (text, at_end) = {
+            let input = self.input.read(cx);
+            (input.text().to_string(), input.caret_at_end())
+        };
+        self.completing = false;
+        self.completion = None;
+        if !at_end {
+            return;
+        }
+        match Completion::open(&text, word, items) {
+            Some(Opened::Insert(text)) => {
+                self.input.update(cx, |i, cx| i.set_text_at_end(&text, cx));
+            }
+            Some(Opened::List(text, list)) => {
+                self.input.update(cx, |i, cx| i.set_text_at_end(&text, cx));
+                self.completion = Some(list);
+            }
+            None => {}
+        }
+    }
+
+    /// An entry runs, or asks for a line.
+    fn busy(&self) -> bool {
+        self.asked || self.transcript.running()
+    }
+
+    /// Remembers an entry run: in the console's history and, unless the
+    /// setting keeps none, in its file. Not for what was typed while
+    /// another ran (`typed_when`).
+    fn remember(&mut self, entry: &str, cx: &mut Context<Self>) {
+        let last = self.history.entries().last().cloned();
+        self.history.push(entry);
+        if let Some(file) = (self.history_file)(cx) {
+            // A history that cannot be written is still the console's.
+            let _ = weep_repl::history::append(&file, entry, last.as_deref());
         }
     }
 
     /// Enter in the field.
     fn submit(&mut self, line: String, more: bool, cx: &mut Context<Self>) {
         self.stick = true;
+        self.completion = None;
         if self.asked {
             if let Some(session) = &self.session {
                 self.transcript.answered(&line);
@@ -436,10 +579,14 @@ impl ReplView {
             }
             self.asked = false;
             self.input.update(cx, |i, cx| i.set_text_at_end("", cx));
+            if self.pending.is_empty() {
+                self.typed_when.reset();
+            }
             self.update_hint(cx);
             cx.notify();
             return;
         }
+        let kept = self.typed_when.entered(self.busy());
         let mut entry = self.pending.join("\n");
         if !self.pending.is_empty() {
             entry.push('\n');
@@ -458,12 +605,18 @@ impl ReplView {
             self.follow_end();
         }
         self.pending.clear();
+        self.typed_when.reset();
         self.input.update(cx, |i, cx| i.set_text_at_end("", cx));
         if entry.trim().is_empty() {
             cx.notify();
             return;
         }
-        self.history.push(&entry);
+        if kept {
+            self.remember(&entry, cx);
+        } else {
+            // A walk under way ends as at any entry.
+            self.history.reset();
+        }
         self.run(entry.clone(), entry, cx);
     }
 
@@ -475,7 +628,7 @@ impl ReplView {
             return;
         }
         self.stick = true;
-        self.history.push(&code);
+        self.remember(&code, cx);
         let wire = match from {
             Some((file, line)) => (self.language.locate)(&code, file, line),
             None => code.clone(),
@@ -522,18 +675,27 @@ impl ReplView {
         cx.notify();
     }
 
-    /// Ctrl+C: the running entry interrupted; else the lines being typed
-    /// dropped.
+    fn interrupt_process(&mut self) {
+        if let Some(session) = &self.session {
+            if let Err(e) = session.interrupt() {
+                self.transcript.note(&format!("Could not interrupt: {e}"));
+            }
+        }
+    }
+
+    /// Ctrl+C: the running entry interrupted, or the completion asked for;
+    /// else the lines being typed dropped.
     pub fn interrupt(&mut self, cx: &mut Context<Self>) {
+        self.completion = None;
         if self.transcript.running() {
             self.queue.clear();
-            if let Some(session) = &self.session {
-                if let Err(e) = session.interrupt() {
-                    self.transcript.note(&format!("Could not interrupt: {e}"));
-                }
-            }
+            self.interrupt_process();
+        } else if self.completing {
+            // Its answer (no names) says it ended; what is typed stays.
+            self.interrupt_process();
         } else {
             self.pending.clear();
+            self.typed_when.reset();
             self.history.reset();
             self.input.update(cx, |i, cx| i.set_text_at_end("", cx));
         }
@@ -547,6 +709,8 @@ impl ReplView {
             session.kill();
         }
         self.queue.clear();
+        self.completion = None;
+        self.completing = false;
         self.asked = false;
         self.started = None;
         if self.transcript.running() {
@@ -619,6 +783,11 @@ impl ReplView {
     }
 
     fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(list) = &mut self.completion {
+            list.step(false);
+            cx.notify();
+            return;
+        }
         if self.asked {
             return;
         }
@@ -629,6 +798,11 @@ impl ReplView {
     }
 
     fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(list) = &mut self.completion {
+            list.step(true);
+            cx.notify();
+            return;
+        }
         if self.asked {
             return;
         }
@@ -637,11 +811,16 @@ impl ReplView {
         }
     }
 
-    /// A block's "rerun": its input again, as a new block.
+    /// A block's "rerun": its input again, as a new block; the latest of
+    /// the history again only where it was remembered when it was typed.
     fn rerun(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(Item::Block(b)) = self.transcript.items.get(index) {
             let input = b.input.clone();
-            self.send(input, None, cx);
+            if self.history.entries().contains(&input) {
+                self.remember(&input, cx);
+            }
+            self.stick = true;
+            self.run(input.clone(), input, cx);
         }
     }
 
@@ -918,8 +1097,41 @@ impl ReplView {
                     .map(|d| theme.ui_text(d))
                     .child(self.restart_link(cx, &theme)),
             );
+        let names = self.completion_list(cx).map(|rows| {
+            div()
+                .absolute()
+                .left(px(m.console_pad_x))
+                .bottom(px(band_height))
+                .occlude()
+                .py(px(m.popup_radius / 2.))
+                .rounded(px(m.popup_radius))
+                .border_1()
+                .border_color(theme.popup_border)
+                .bg(theme.popup_bg)
+                .font_family(theme.mono_font.clone())
+                .text_size(px(font_size))
+                .line_height(px(m.completion_row))
+                .flex()
+                .flex_col()
+                .children(rows.into_iter().map(|(index, label, chosen)| {
+                    div()
+                        .id(ElementId::NamedInteger("repl-name".into(), index as u64))
+                        .h(px(m.completion_row))
+                        .px(px(m.console_pad_right))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .text_color(theme.list_text)
+                        .when(chosen, |d| d.bg(theme.list_bg_focused))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.take_name(index, cx);
+                        }))
+                }))
+        });
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .child(
@@ -937,7 +1149,35 @@ impl ReplView {
                     .children(children),
             )
             .child(input_band)
+            // Last: painted over the output's rows.
+            .children(names)
             .into_any_element()
+    }
+
+    /// The rows of the completion list in view: each name's index, its
+    /// label and whether it is the chosen one.
+    fn completion_list(&self, _cx: &App) -> Option<Vec<(usize, SharedString, bool)>> {
+        let list = self.completion.as_ref()?;
+        let chosen = list.selected();
+        Some(
+            list.window()
+                .map(|ix| {
+                    let label = complete::label(&list.items()[ix]).to_string();
+                    (ix, SharedString::from(label), ix == chosen)
+                })
+                .collect(),
+        )
+    }
+
+    /// A click on a name of the list: it goes into the field.
+    fn take_name(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(mut list) = self.completion.take() else {
+            return;
+        };
+        list.select(index);
+        let taken = list.taken();
+        self.input.update(cx, |i, cx| i.set_text_at_end(&taken, cx));
+        cx.notify();
     }
 
     /// The tui skin: whole rows; an entry's input as `› code` (`  code` on
@@ -1070,6 +1310,47 @@ impl ReplView {
                 this.restart(cx);
             }))
             .into_any_element()];
+        let names = self.completion_list(cx).map(|rows| {
+            // On the grid: whole cells, over the output's last rows,
+            // in the code's column; the chosen name on the selection's
+            // colour, the others on the entries' band's.
+            let width = rows
+                .iter()
+                .map(|(_, label, _)| label.chars().count())
+                .max()
+                .unwrap_or(0)
+                + 2;
+            div()
+                .absolute()
+                .left(cell.cols(2))
+                .bottom(px(cell.h * (2 + pending.len()) as f32))
+                .occlude()
+                // An opaque ground first: the field's colour is a wash.
+                .bg(theme.island_background)
+                .flex()
+                .flex_col()
+                .children(rows.into_iter().map(|(index, label, chosen)| {
+                    div()
+                        .id(ElementId::NamedInteger("repl-name".into(), index as u64))
+                        .h(px(cell.h))
+                        .w(cell.cols(width))
+                        .px(cell.cols(1))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .text_color(theme.list_text)
+                        .bg(if chosen {
+                            theme.list_bg_focused
+                        } else {
+                            theme.background_secondary
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.take_name(index, cx);
+                        }))
+                }))
+        });
         div()
             .size_full()
             .relative()
@@ -1110,6 +1391,8 @@ impl ReplView {
                     )
                     .child(div().flex_1().min_w_0().child(self.input.clone())),
             )
+            // Last: painted over the output's rows.
+            .children(names)
             .into_any_element()
     }
 }

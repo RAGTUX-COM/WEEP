@@ -73,6 +73,26 @@ pub static PACKS: &[Bundled] = &[
         manifest: include_str!("../../../packs/jvm/pack.toml"),
         languages: include_str!("../../../packs/jvm/languages.toml"),
     },
+    Bundled {
+        id: "http",
+        manifest: include_str!("../../../packs/http/pack.toml"),
+        languages: include_str!("../../../packs/http/languages.toml"),
+    },
+    Bundled {
+        id: "yaml",
+        manifest: include_str!("../../../packs/yaml/pack.toml"),
+        languages: include_str!("../../../packs/yaml/languages.toml"),
+    },
+    Bundled {
+        id: "docker",
+        manifest: include_str!("../../../packs/docker/pack.toml"),
+        languages: include_str!("../../../packs/docker/languages.toml"),
+    },
+    Bundled {
+        id: "shell",
+        manifest: include_str!("../../../packs/shell/pack.toml"),
+        languages: include_str!("../../../packs/shell/languages.toml"),
+    },
 ];
 
 /// The bundled table, in its order: the table WEEP had before its rows
@@ -92,4 +112,18 @@ pub static PARTS: &[Part] = &[
     Part::Pack(&PACKS[10]),
     Part::Pack(&PACKS[11]),
     Part::Pack(&PACKS[12]),
+    Part::Pack(&PACKS[13]),
+    Part::Pack(&PACKS[14]),
+    Part::Pack(&PACKS[15]),
+    Part::Pack(&PACKS[16]),
 ];
+
+#[cfg(test)]
+mod tests {
+    /// Two packs added side by side both write the last line of `PARTS`,
+    /// which a merge keeps once: the second would leave the table unseen.
+    #[test]
+    fn every_bundled_pack_is_a_part() {
+        assert_eq!(super::PARTS.len(), super::PACKS.len());
+    }
+}

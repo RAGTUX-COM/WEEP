@@ -33,9 +33,13 @@ members = [
     "crates/weep-maven",
     "crates/weep-cmake",
     "crates/weep-vim",
+    "crates/weep-helix",
     "crates/weep-spell",
     "crates/weep-plugin",
     "crates/weep-pack-index",
+    "crates/weep-http",
+    "crates/weep-jig",
+    "crates/weep-docker",
 ]
 exclude = [
     "crates/tree-sitter-scss",
@@ -47,6 +51,8 @@ exclude = [
     "crates/tree-sitter-go-modules",
     "crates/tree-sitter-kotlin-ng",
     "crates/tree-sitter-groovy",
+    "crates/tree-sitter-http-request",
+    "crates/tree-sitter-fish",
 ]
 
 [workspace.package]
@@ -87,7 +93,11 @@ weep-dotnet = { path = "crates/weep-dotnet" }
 weep-gradle = { path = "crates/weep-gradle" }
 weep-maven = { path = "crates/weep-maven" }
 weep-cmake = { path = "crates/weep-cmake" }
+weep-http = { path = "crates/weep-http" }
+weep-jig = { path = "crates/weep-jig" }
+weep-docker = { path = "crates/weep-docker" }
 weep-vim = { path = "crates/weep-vim" }
+weep-helix = { path = "crates/weep-helix" }
 weep-spell = { path = "crates/weep-spell" }
 weep-plugin = { path = "crates/weep-plugin" }
 weep-pack-index = { path = "crates/weep-pack-index" }
@@ -151,6 +161,23 @@ tree-sitter-properties = "0.3"
 # (go.mod, go.sum, go.work) vendored in crates/tree-sitter-go-modules (its Cargo.toml).
 tree-sitter-go = "0.25"
 tree-sitter-go-modules = { path = "crates/tree-sitter-go-modules" }
+# The HTTP client's request files (`.http`, `.rest`; MIT): WEEP's own grammar, written in
+# crates/tree-sitter-http-request with its generated parser; not on crates.io.
+tree-sitter-http-request = { path = "crates/tree-sitter-http-request" }
+# The YAML pack's grammar (MIT; tree-sitter-grammars/tree-sitter-yaml), as published: 188 KB
+# compiled, its external scanner included, so not vendored.
+tree-sitter-yaml = "0.7.2"
+# The Docker pack's Dockerfiles (MIT; wharflab/tree-sitter-containerfile 1df9124, grown from
+# camdencheek/tree-sitter-dockerfile, whose own crate is a grammar of 2024 with no fix since).
+# Pinned: its parser.c was generated again from the crate's grammar.json and came out the same.
+tree-sitter-containerfile = "=0.9.2"
+# The shell pack's grammars (`docs/shell.md`): tree-sitter/tree-sitter-bash
+# (MIT), wharflab/tree-sitter-powershell (MIT; airbus-cert's own
+# crate, which it grew from, fails on more files) and ram02z/tree-sitter-fish (the Unlicense),
+# vendored in crates/tree-sitter-fish as its published crate is behind (its Cargo.toml).
+tree-sitter-bash = "0.25.1"
+tree-sitter-fish = { path = "crates/tree-sitter-fish" }
+tree-sitter-pwsh = "0.38.1"
 tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).
@@ -161,6 +188,9 @@ globset = "0.4"
 trash = "5"
 # The terminal's PTY, parser and grid (Apache-2.0; what Zed uses too). WEEP paints the grid itself.
 alacritty_terminal = "0.26"
+# Its event loop's poller (MIT/Apache-2.0, the version it uses): named in the PTY traits
+# weep-terminal's `tee` implements round its PTY.
+polling = "3.8"
 # The channel that wakes a terminal view from Alacritty's thread (gpui depends on it already).
 futures = "0.3"
 # The Language Server Protocol's types (MIT), behind Smart Mode (M7). Since 0.96 a URI is
@@ -170,6 +200,7 @@ lsp-types = "0.97"
 # strikethrough, with source offsets; no HTML writer, no command line.
 pulldown-cmark = { version = "0.13", default-features = false }
 # Markdown tables: a cell's width in columns (a wide CJK char takes two), weep-markdown's table.
+unicode-segmentation = "1"
 unicode-width = "0.2"
 # A preview image's pixel size from its header (MIT; gpui depends on it already), so the
 # image is drawn at the zoom like the text round it.
@@ -181,8 +212,9 @@ libc = "0.2"
 windows-sys = "0.61"
 # Cargo's version requirements (MIT/Apache-2.0): the crate cargo itself matches with.
 semver = "1"
-# The crates.io sparse index over HTTPS for weep-crates (MIT/Apache-2.0; rustls with ring and
-# webpki-roots, CDLA-Permissive-2.0). Blocking, small, no async runtime.
+# The crates.io sparse index over HTTPS for weep-crates (MIT/Apache-2.0; rustls with
+# aws-lc-rs since ureq 3.6, whose aws-lc-sys is C, and webpki-roots, CDLA-Permissive-2.0).
+# Blocking, small, no async runtime.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 # npm's own cache read for weep-npm (both MIT/Apache-2.0, both in the tree already through
 # gpui): an entry's file is named by a SHA-256, its content by a base64 hash.

@@ -525,3 +525,168 @@ fn a_missing_interpreter_is_said() {
     let err = Session::start(&s, || {}).err().expect("refused");
     assert!(err.contains("could not start"), "{err}");
 }
+
+/// 2026-12-24: completion from the live namespace, through the driver:
+/// a name defined by an entry, a module's attributes, an object's
+/// methods, a keyword and a builtin without rlcompleter's `(` and space,
+/// private names only once asked for; asked while the code waits for a
+/// line too; and the console runs on after it.
+#[test]
+fn the_driver_completes_from_the_live_namespace() {
+    let Some(python) = python() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let mut p = Probe::start(&python, root.path(), Vec::new());
+    let ask = |p: &mut Probe, text: &str| -> (String, Vec<String>) {
+        p.session.complete(text).unwrap();
+        let got = p.until(|e| matches!(e, Event::Completions { .. }));
+        match got.last() {
+            Some(Event::Completions { word, items }) => (word.clone(), items.clone()),
+            other => panic!("{other:?}"),
+        }
+    };
+    // Nothing of that name yet.
+    assert_eq!(ask(&mut p, "x = weep_va"), ("weep_va".into(), Vec::new()));
+    p.run("import os\nweep_value = 41\nweep_vault = {}\nclass Thing:\n    def greet(self): pass\n    _hidden = 1\nthing = Thing()");
+    assert_eq!(
+        ask(&mut p, "x = weep_va"),
+        (
+            "weep_va".into(),
+            vec!["weep_value".into(), "weep_vault".into()]
+        )
+    );
+    let (word, items) = ask(&mut p, "print(os.pa");
+    assert_eq!(word, "os.pa");
+    assert!(
+        items.contains(&"os.path".to_string()) && items.contains(&"os.pardir".to_string()),
+        "{items:?}"
+    );
+    assert!(items.iter().all(|i| i.starts_with("os.pa")), "{items:?}");
+    // An object's own: the method without its bracket, no private name.
+    let (_, items) = ask(&mut p, "thing.");
+    assert!(items.contains(&"thing.greet".to_string()), "{items:?}");
+    assert!(!items.iter().any(|i| i.contains("._")), "{items:?}");
+    let (_, items) = ask(&mut p, "thing._h");
+    assert_eq!(items, ["thing._hidden"]);
+    // A builtin and a keyword, the names alone.
+    let (_, items) = ask(&mut p, "prin");
+    assert_eq!(items, ["print"]);
+    let (_, items) = ask(&mut p, "    retu");
+    assert_eq!(items, ["return"]);
+    // No word, a number, a name nothing has: nothing, and no error.
+    for text in ["x = ", "12", "no_such_name.at", "(1).real."] {
+        let (_, items) = ask(&mut p, text);
+        assert!(items.is_empty(), "{text}: {items:?}");
+    }
+    // An attribute whose lookup raises says nothing and breaks nothing.
+    p.run("class Bad:\n    def __dir__(self): raise RuntimeError('no')\nbad = Bad()");
+    let (_, _) = ask(&mut p, "bad.x");
+    // While the code waits for a line.
+    p.session.execute("answer = input('? ')").unwrap();
+    p.until(|e| matches!(e, Event::Input(_)));
+    let (_, items) = ask(&mut p, "weep_val");
+    assert_eq!(items, ["weep_value"]);
+    p.session.answer("yes").unwrap();
+    p.until(|e| matches!(e, Event::Done(_)));
+    let (out, err, status) = p.run("answer, weep_value + 1");
+    assert_eq!(
+        (out.as_str(), err.as_str(), status),
+        ("('yes', 42)\n", "", Status::Ok)
+    );
+}
+
+/// Completion runs none of the user's code but a `__dir__`: a property, a
+/// descriptor of theirs and `__getattr__` are not evaluated, and what they
+/// would give is not completed.
+#[test]
+fn completion_evaluates_no_property() {
+    let Some(python) = python() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let mut p = Probe::start(&python, root.path(), Vec::new());
+    p.run(
+        "import functools, time\nran = []\nclass Slow:\n    __slots__ = ('slot', '__dict__')\n    \
+         @property\n    def value(self): ran.append('value'); time.sleep(600)\n    \
+         @functools.cached_property\n    def kept(self): ran.append('kept'); time.sleep(600)\n    \
+         def __getattr__(self, name): ran.append(name); raise AttributeError(name)\n    \
+         @classmethod\n    def make(cls): pass\nslow = Slow()\nslow.slot = 'text'\nslow.plain = [1]",
+    );
+    let ask = |p: &mut Probe, text: &str| -> Vec<String> {
+        p.session.complete(text).unwrap();
+        match p.until(|e| matches!(e, Event::Completions { .. })).pop() {
+            Some(Event::Completions { items, .. }) => items,
+            other => panic!("{other:?}"),
+        }
+    };
+    // Their names are there; their values' are not.
+    assert_eq!(ask(&mut p, "slow.va"), ["slow.value"]);
+    assert_eq!(ask(&mut p, "slow.ke"), ["slow.kept"]);
+    for text in ["slow.value.", "slow.kept.x", "slow.nothing.x"] {
+        assert!(ask(&mut p, text).is_empty(), "{text}");
+    }
+    // An attribute, a slot, a method and a classmethod are read.
+    assert_eq!(ask(&mut p, "slow.plain.app"), ["slow.plain.append"]);
+    assert_eq!(ask(&mut p, "slow.slot.upp"), ["slow.slot.upper"]);
+    assert_eq!(ask(&mut p, "Slow.make.__nam"), ["Slow.make.__name__"]);
+    assert_eq!(p.run("ran").0, "[]\n");
+}
+
+/// Ctrl+C ends a completion that hangs in the user's code, with no names,
+/// and the namespace stays; idle it reaches nothing, as before.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_ends_a_completion() {
+    let Some(python) = python() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let mut p = Probe::start(&python, root.path(), Vec::new());
+    p.run(
+        "import time\nkept = 41\nclass Hung:\n    def __dir__(self):\n        \
+         print('in'); time.sleep(600)\nhung = Hung()",
+    );
+    p.session.complete("hung.x").unwrap();
+    p.until(|e| matches!(e, Event::Output { text, .. } if text.contains("in")));
+    p.session.interrupt().unwrap();
+    let events = p.until(|e| matches!(e, Event::Completions { .. }));
+    assert!(
+        matches!(events.last(), Some(Event::Completions { word, items })
+            if word == "hung.x" && items.is_empty()),
+        "{events:?}"
+    );
+    p.session.interrupt().unwrap();
+    assert_eq!(p.run("kept + 1").0, "42\n");
+}
+
+/// One pass over the file, not one a line: a file of comments, one whole
+/// bracket and a long run of decorators, which each line read again
+/// before.
+#[test]
+fn the_next_statement_of_a_big_file_is_found_in_one_pass() {
+    let n = 40_000;
+    let comments = format!("x = 1\n{}y = 2\n", "# a line of a comment\n".repeat(n));
+    let bracket = format!("x = [\n{}]\ny = 2\n", "    1,\n".repeat(n));
+    let decorated = format!("{}def f(): pass\ny = 2\n", "@d\n".repeat(n));
+    let started = Instant::now();
+    let next = |text: &str| crate::next_statement(text, 1, statement_starts);
+    assert_eq!(next(&comments), Some(n + 1));
+    assert_eq!(next(&bracket), Some(n + 2));
+    assert_eq!(next(&decorated), Some(n + 1));
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+/// 2026-12-24: where the caret goes after a statement was sent.
+#[test]
+fn the_next_statement_after_one_sent() {
+    let text = "import os\n\n# a comment\ndef f(a,\n      b):\n    return a\n\n\nx = f(1,\n      2)\ny = 3\n";
+    let next = |from: usize| crate::next_statement(text, from, statement_starts);
+    // After `import os` (line 0): past the blank line and the comment.
+    assert_eq!(statement_at(text, 0), Some(0..1));
+    assert_eq!(next(1), Some(3));
+    // After the definition (3..6): the call over two lines.
+    assert_eq!(statement_at(text, 3), Some(3..6));
+    assert_eq!(next(6), Some(8));
+    assert_eq!(statement_at(text, 8), Some(8..10));
+    assert_eq!(next(10), Some(10));
+    // After the last: nowhere.
+    assert_eq!(next(11), None);
+    // A line inside a statement that started before `from` is not its start.
+    assert_eq!(next(9), Some(10));
+}

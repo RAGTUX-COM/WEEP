@@ -32,6 +32,7 @@
 //! transaction(&self, &ConnectionId) -> Option<(Transactions, TransactionState)>
 //! connect / disconnect / close_when_done / refresh / test   what the Database tool's actions call
 //! run_kept(&mut self, &ConnectionId, key, sql, limit, cx) -> Option<RequestId>   the rest kept under `key`
+//! ask(&mut self, &ConnectionId, key, Ask, limit, cx) -> Option<RequestId>   run_kept with parameters' values, or a plan
 //! fetch(&mut self, &ConnectionId, key, from, limit, cx) -> Option<RequestId>   answered by `Fetched`
 //! count(&mut self, &ConnectionId, key, cx) -> Option<RequestId>        answered by `Counted`
 //! discard(&mut self, &ConnectionId, key)                              closes a kept result
@@ -109,7 +110,7 @@ use std::time::{Duration, SystemTime};
 use weep_db::secrets::{self, Keep, Keyring, SavePassword, Step};
 use weep_db::session::{Closed, Ended, Event, Open, TransactionState, Worker};
 use weep_db::{
-    Auth, Cached, Catalog, Connection, Connections, Driver, ErrorKind, Files, Local, Notice,
+    Ask, Auth, Cached, Catalog, Connection, Connections, Driver, ErrorKind, Files, Local, Notice,
     Outcome, ResultSet, ServerInfo, ServerTarget, Target, Transactions,
 };
 
@@ -376,7 +377,7 @@ struct Entry {
     /// The SSH host key the user is asked about (`ssh-ed25519 SHA256:...`).
     asking_host: Option<String>,
     /// Statements asked before the connection opened.
-    queued: Vec<(RequestId, String, usize, Option<u64>)>,
+    queued: Vec<(RequestId, Ask, usize, Option<u64>)>,
     /// Definitions asked before the connection opened (Open DDL).
     queued_ddls: Vec<(RequestId, weep_db::ddl::Object)>,
     mode: Transactions,
@@ -1729,10 +1730,10 @@ impl DatabaseStore {
                                     by_hand: false,
                                 },
                             );
-                            for (request, sql, limit, key) in queued {
+                            for (request, ask, limit, key) in queued {
                                 let run = match key {
-                                    Some(key) => live.worker.run_kept(key, &sql, limit),
-                                    None => live.worker.run(&sql, limit),
+                                    Some(key) => live.worker.ask(key, ask, limit),
+                                    None => live.worker.run(&ask.sql, limit),
                                 };
                                 live.runs.insert(run, request);
                             }
@@ -2100,7 +2101,7 @@ impl DatabaseStore {
         limit: usize,
         cx: &mut Context<Self>,
     ) -> Option<RequestId> {
-        self.run_keeping(id, None, sql, limit, cx)
+        self.run_keeping(id, None, Ask::of(sql), limit, cx)
     }
 
     /// Queues one statement as [`DatabaseStore::run`] does, its result kept
@@ -2114,14 +2115,27 @@ impl DatabaseStore {
         limit: usize,
         cx: &mut Context<Self>,
     ) -> Option<RequestId> {
-        self.run_keeping(id, Some(key), sql, limit, cx)
+        self.run_keeping(id, Some(key), Ask::of(sql), limit, cx)
+    }
+
+    /// [`DatabaseStore::run_kept`] for a statement with the values of its
+    /// parameters, or its query plan (`weep_db::Session::ask`).
+    pub fn ask(
+        &mut self,
+        id: &ConnectionId,
+        key: u64,
+        ask: Ask,
+        limit: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<RequestId> {
+        self.run_keeping(id, Some(key), ask, limit, cx)
     }
 
     fn run_keeping(
         &mut self,
         id: &ConnectionId,
         key: Option<u64>,
-        sql: &str,
+        ask: Ask,
         limit: usize,
         cx: &mut Context<Self>,
     ) -> Option<RequestId> {
@@ -2131,15 +2145,15 @@ impl DatabaseStore {
         match &mut entry.live {
             Some(live) if live.opened => {
                 let run = match key {
-                    Some(key) => live.worker.run_kept(key, sql, limit),
-                    None => live.worker.run(sql, limit),
+                    Some(key) => live.worker.ask(key, ask, limit),
+                    None => live.worker.run(&ask.sql, limit),
                 };
                 live.runs.insert(run, request);
                 cx.emit(StoreEvent::Connection(id.clone()));
                 cx.notify();
             }
             _ => {
-                entry.queued.push((request, sql.to_string(), limit, key));
+                entry.queued.push((request, ask, limit, key));
                 self.connect(id, cx);
             }
         }

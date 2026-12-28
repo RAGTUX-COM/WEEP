@@ -1,0 +1,15 @@
+[package]
+name = "weep-helix"
+description = "WEEP's Helix mode without gpui: the Helix editor's selection-first modal editing over weep-text (selections with anchor and head, normal, insert and select modes, the minor modes with their key hints, the command line, the keys remapped from a config.toml), speaking weep-vim's keys and effects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+weep-text.workspace = true
+weep-vim.workspace = true
+regex.workspace = true
+unicode-segmentation.workspace = true
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }

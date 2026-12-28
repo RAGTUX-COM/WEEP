@@ -1,0 +1,28 @@
+Getting diagnostics for Astro files in /w/astro...
+[96msrc/a.ts[0m:[93m1[0m:[93m14[0m - [91merror[0m[90m ts(2322): [0mType 'number' is not assignable to type 'string'.
+
+[7m1[0m export const bad: string = 3;
+[7m [0m [91m             ~~~[0m
+
+[96msrc/components/Card.astro[0m:[93m5[0m:[93m7[0m - [91merror[0m[90m ts(2322): [0mType '(a: { o: { p: number; }; }) => void' is not assignable to type '(a: { o: { p: string; }; }) => void'.
+  Types of parameters 'a' and 'a' are incompatible.
+    Type '{ o: { p: string; }; }' is not assignable to type '{ o: { p: number; }; }'.
+      The types of 'o.p' are incompatible between these types.
+        Type 'string' is not assignable to type 'number'.
+
+[7m5[0m const f: (a: { o: { p: string } }) => void = (a: { o: { p: number } }) => {};
+[7m [0m [91m      ~[0m
+[96msrc/components/Card.astro[0m:[93m4[0m:[93m7[0m - [91merror[0m[90m ts(2322): [0mType 'string' is not assignable to type 'number'.
+
+[7m4[0m const n: number = "x";
+[7m [0m [91m      ~[0m
+
+[96msrc/pages/index.astro[0m:[93m4[0m:[93m7[0m - [91merror[0m[90m ts(2322): [0mType '{ nope: number; }' is not assignable to type 'IntrinsicAttributes & Props'.
+  Property 'nope' does not exist on type 'IntrinsicAttributes & Props'.
+
+[7m4[0m <Card nope={1} />
+[7m [0m [91m      ~~~~[0m
+
+Result (3 files): 
+- 4 errors
+- 0 warnings

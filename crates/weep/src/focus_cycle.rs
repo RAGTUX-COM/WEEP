@@ -114,9 +114,13 @@ pub fn bounds(cell: Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
 
 thread_local! {
     /// The stop [`step`] last moved the focus to, until it is in view.
+    // Clippy's false alarm where thread locals go through a key (windows-gnu): it asks for
+    // the `const` that is there.
+    #[cfg_attr(all(windows, target_env = "gnu"), allow(clippy::missing_const_for_thread_local))]
     static PENDING: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
     /// The scrolled regions being laid out around the element now laid out,
     /// innermost last ([`scrolls`], [`scrolls_end`]).
+    #[cfg_attr(all(windows, target_env = "gnu"), allow(clippy::missing_const_for_thread_local))]
     static SCROLLS: RefCell<Vec<gpui::ScrollHandle>> = const { RefCell::new(Vec::new()) };
 }
 

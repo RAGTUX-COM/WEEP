@@ -21,11 +21,109 @@ pub struct PanelLayout {
     pub size: f32,
 }
 
+/// The tools of one of a panel's halves, by their saved names
+/// (`Tool::saved_name`), in the tab row's order, and the one shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HalfTools {
+    pub tools: Vec<String>,
+    pub active: usize,
+}
+
+/// What a panel held: one half, or two with the first one's share.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelTools {
+    pub halves: Vec<HalfTools>,
+    pub ratio: f32,
+}
+
+/// A panel as it was left, less the tabs a restart cannot bring back: each
+/// half's tabs by saved name (`None`: such a tab) and the active one. The
+/// tab shown is then the one that takes its place in the row, as after a
+/// close; a half left with none goes, so the panel is whole again. The
+/// second value is false when the panel had tabs and has none now: it
+/// opens shut then, not empty.
+pub fn kept_tools(halves: &[(Vec<Option<&str>>, usize)], ratio: f32) -> (PanelTools, bool) {
+    let had = halves.iter().any(|(tabs, _)| !tabs.is_empty());
+    let mut kept: Vec<HalfTools> = halves
+        .iter()
+        .map(|(tabs, active)| {
+            let tools: Vec<String> = tabs.iter().flatten().map(|t| t.to_string()).collect();
+            let before = tabs.iter().take(*active).flatten().count();
+            HalfTools {
+                active: before.min(tools.len().saturating_sub(1)),
+                tools,
+            }
+        })
+        .collect();
+    let any = kept.iter().any(|h| !h.tools.is_empty());
+    if any {
+        // An empty half the user split off stays; one emptied here goes.
+        let mut was = halves.iter();
+        kept.retain(|h| {
+            let emptied = was.next().is_some_and(|(tabs, _)| !tabs.is_empty());
+            !h.tools.is_empty() || !emptied
+        });
+    } else {
+        kept.truncate(1);
+    }
+    (
+        PanelTools {
+            halves: kept,
+            ratio,
+        },
+        any || !had,
+    )
+}
+
+fn panel_tools_json(tools: &PanelTools) -> Value {
+    Value::Array(
+        tools
+            .halves
+            .iter()
+            .map(|h| json!({"tools": h.tools, "active": h.active}))
+            .collect(),
+    )
+}
+
+/// The `halves` and `ratio` of a panel's entry; `None` where an older WEEP
+/// wrote it or it cannot be read, and the panel opens with its own tools.
+fn panel_tools_from_json(panel: &Value) -> Option<PanelTools> {
+    let halves: Vec<HalfTools> = panel
+        .get("halves")?
+        .as_array()?
+        .iter()
+        .take(2)
+        .map(|h| {
+            let tools: Vec<String> = h
+                .get("tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect();
+            let active = h.get("active").and_then(Value::as_u64).unwrap_or(0) as usize;
+            HalfTools {
+                active: active.min(tools.len().saturating_sub(1)),
+                tools,
+            }
+        })
+        .collect();
+    let ratio = panel.get("ratio").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+    (!halves.is_empty()).then_some(PanelTools {
+        halves,
+        ratio: ratio.clamp(0.1, 0.9),
+    })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub left: PanelLayout,
     pub bottom: PanelLayout,
     pub right: PanelLayout,
+    /// The tools the three held, in their order (Fleet keeps an anchor a
+    /// tool: its panel's half and its kind). `None`: not known, the tools
+    /// a new workspace has.
+    pub tools: [Option<PanelTools>; 3],
     /// Most recent first.
     pub recent: Vec<PathBuf>,
     pub goto_preview_hidden: bool,
@@ -301,6 +399,7 @@ impl Layout {
                 open: false,
                 size: RIGHT_PANEL_WIDTH,
             },
+            tools: [None, None, None],
             recent: Vec::new(),
             goto_preview_hidden: false,
             recent_runs: Vec::new(),
@@ -360,6 +459,8 @@ impl Layout {
             left: panel("left", fresh.left),
             bottom: panel("bottom", fresh.bottom),
             right: panel("right", fresh.right),
+            tools: ["left", "bottom", "right"]
+                .map(|name| entry.get(name).and_then(panel_tools_from_json)),
             recent,
             goto_preview_hidden: entry
                 .get("gotoPreviewHidden")
@@ -402,16 +503,26 @@ impl Layout {
     /// struct does not (the breakpoints and exception breakpoints, M8; the
     /// Cargo tool's feature choices, M9).
     fn entry_json(&self, previous: Option<&Value>) -> Value {
-        let panel = |p: PanelLayout| json!({"open": p.open, "size": p.size});
+        let panel = |p: PanelLayout, tools: &Option<PanelTools>| {
+            let mut v = json!({"open": p.open, "size": p.size});
+            if let Some(tools) = tools {
+                v["halves"] = panel_tools_json(tools);
+                if tools.halves.len() > 1 {
+                    // An f32's 0.3 is 0.30000001192092896.
+                    v["ratio"] = json!((tools.ratio * 1000.).round() as f64 / 1000.);
+                }
+            }
+            v
+        };
         let recent: Vec<Value> = self
             .recent
             .iter()
             .map(|p| Value::String(p.display().to_string()))
             .collect();
         let mut entry = json!({
-            "left": panel(self.left),
-            "bottom": panel(self.bottom),
-            "right": panel(self.right),
+            "left": panel(self.left, &self.tools[0]),
+            "bottom": panel(self.bottom, &self.tools[1]),
+            "right": panel(self.right, &self.tools[2]),
             "recent": recent,
             "gotoPreviewHidden": self.goto_preview_hidden,
             "recentRuns": self.recent_runs,
@@ -427,6 +538,7 @@ impl Layout {
             "exceptionBreakpoints",
             "notificationsMuted",
             "sqlConnections",
+            "httpEnvironment",
             "databaseTree",
             "recentLocations",
             "bookmarks",
@@ -489,6 +601,25 @@ impl Layout {
     /// [`Self::save_breakpoints`], beside the other build tools' own.
     pub fn save_build_choices(root: &Path, tool: &str, value: Value) {
         Self::edit_entry(root, |entry| set_tool_build_choices(entry, tool, value));
+    }
+
+    /// The HTTP client: the environment the workspace's request files run
+    /// with (`workspace/http.rs`), its name alone; none for "No Environment".
+    pub fn load_http_environment(root: &Path) -> Option<String> {
+        Self::read_all()
+            .get(&root.display().to_string())
+            .and_then(|e| e.get("httpEnvironment"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+    }
+
+    pub fn save_http_environment(root: &Path, name: Option<&str>) {
+        Self::save_key(
+            root,
+            "httpEnvironment",
+            name.map_or(Value::Null, |n| Value::String(n.to_string())),
+        );
     }
 
     /// M10: "Mute All Notifications" as the workspace was left with it
@@ -846,8 +977,11 @@ mod tests {
             "exceptionBreakpoints": exceptions_to_json(&exceptions()),
             "buildChoices": {"all": false, "enabled": ["serde"]},
             "notificationsMuted": true,
+            "httpEnvironment": "dev",
         });
         let entry = Layout::fresh().entry_json(Some(&previous));
+        // The HTTP client's chosen environment is kept too.
+        assert_eq!(entry.get("httpEnvironment"), Some(&json!("dev")));
         // M9: the build tool's choices are kept as they are.
         assert_eq!(entry.get("buildChoices"), previous.get("buildChoices"));
         // M10: so is the notifications' mute.
@@ -861,6 +995,61 @@ mod tests {
             .entry_json(None)
             .get("breakpoints")
             .is_none());
+    }
+
+    /// The panels' tools come back as they were; an entry without them (an
+    /// older WEEP's) leaves the panel its own.
+    #[test]
+    fn the_panels_tools_round_trip() {
+        let half = |tools: &[&str], active| HalfTools {
+            tools: tools.iter().map(|t| t.to_string()).collect(),
+            active,
+        };
+        let left = PanelTools {
+            halves: vec![half(&["files", "todo"], 1), half(&["tests"], 0)],
+            ratio: 0.3,
+        };
+        let bottom = PanelTools {
+            halves: vec![half(&[], 0)],
+            ratio: 0.5,
+        };
+        let layout = Layout {
+            tools: [Some(left.clone()), Some(bottom.clone()), None],
+            ..Layout::fresh()
+        };
+        let entry = layout.entry_json(None);
+        assert_eq!(entry["left"]["ratio"], json!(0.3));
+        assert_eq!(panel_tools_from_json(&entry["left"]), Some(left));
+        assert_eq!(panel_tools_from_json(&entry["bottom"]), Some(bottom));
+        assert_eq!(panel_tools_from_json(&entry["right"]), None);
+        let odd = json!({"halves": [{"tools": ["files", 3], "active": 9}]});
+        assert_eq!(
+            panel_tools_from_json(&odd).unwrap().halves,
+            vec![half(&["files"], 0)]
+        );
+        assert_eq!(panel_tools_from_json(&json!({"halves": []})), None);
+    }
+
+    #[test]
+    fn a_tab_that_cannot_come_back_leaves_no_hole() {
+        let kept = |halves: &[(Vec<Option<&str>>, usize)]| kept_tools(halves, 0.4);
+        // The run between the two goes, the tab after it is shown.
+        let (tools, open) = kept(&[(vec![Some("terminal"), None, Some("problems")], 1)]);
+        assert_eq!(tools.halves[0].tools, ["terminal", "problems"]);
+        assert_eq!(tools.halves[0].active, 1);
+        assert!(open);
+        // The last one shown gone: the one before it.
+        let (tools, _) = kept(&[(vec![Some("terminal"), None], 1)]);
+        assert_eq!(tools.halves[0].active, 0);
+        // A half with a docked file alone goes; an empty one stays.
+        let (tools, _) = kept(&[(vec![None], 0), (vec![Some("git")], 0)]);
+        assert_eq!(tools.halves.len(), 1);
+        let (tools, _) = kept(&[(vec![], 0), (vec![Some("git")], 0)]);
+        assert_eq!(tools.halves.len(), 2);
+        // Nothing left of what it showed: shut. Empty before: as it was.
+        let (tools, open) = kept(&[(vec![None], 0)]);
+        assert_eq!((tools.halves.len(), open), (1, false));
+        assert!(kept(&[(vec![], 0)]).1);
     }
 
     /// A split's zoom (`zoom.rs`) is kept only away from 100 %.

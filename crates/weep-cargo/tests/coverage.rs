@@ -6,6 +6,7 @@ mod common;
 
 use common::Fixture;
 use std::path::Path;
+use weep_cargo::command::Unwatched;
 use weep_cargo::coverage::{
     detect, parse_lcov, run_blocking, test_args, BarePlan, Count, LineStatus, Lookup, Route,
 };
@@ -100,7 +101,7 @@ fn the_bare_route_runs_end_to_end() {
     let out = plan.test_command().output().unwrap();
     assert!(out.success, "{}", out.stderr);
     assert!(!plan.profile_files().is_empty());
-    let report = plan.finish().unwrap();
+    let report = plan.finish(&Unwatched).unwrap();
     assert_sign_coverage(&report, &root.join("src/lib.rs"));
     // The normal target directory was left alone.
     assert!(!root.join("target/debug").exists());
@@ -108,7 +109,7 @@ fn the_bare_route_runs_end_to_end() {
     // A second run starts from no profiles.
     plan.clear_profiles().unwrap();
     assert!(plan.profile_files().is_empty());
-    let err = plan.finish().unwrap_err();
+    let err = plan.finish(&Unwatched).unwrap_err();
     assert!(err.to_string().contains("no coverage profile"), "{err}");
 }
 
@@ -154,7 +155,7 @@ fn a_run_reports_failed_tests_with_what_ran() {
         .map(String::from)
         .to_vec();
     let args = test_args(&row).unwrap();
-    let outcome = run_blocking(&tools, &root, &root.join("target"), &args).unwrap();
+    let outcome = run_blocking(&tools, &root, &root.join("target"), &args, &Unwatched).unwrap();
     let failed = outcome.tests_failed.unwrap();
     assert!(failed.contains("error"), "{failed}");
     let file = outcome.report.file(&root.join("src/lib.rs")).unwrap();
@@ -164,7 +165,7 @@ fn a_run_reports_failed_tests_with_what_ran() {
 
     // A build that fails says so.
     std::fs::write(root.join("src/lib.rs"), "pub fn x() -> u32 { \"no\" }\n").unwrap();
-    let err = run_blocking(&tools, &root, &root.join("target"), &[]).unwrap_err();
+    let err = run_blocking(&tools, &root, &root.join("target"), &[], &Unwatched).unwrap_err();
     let step = match outcome.route {
         Route::CargoLlvmCov => "cargo llvm-cov failed",
         Route::Bare => "cargo test failed",

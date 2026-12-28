@@ -178,6 +178,14 @@ mod tests {
         assert_eq!(encode("[", None, ctrl, META), Some(vec![0x1b]));
         assert_eq!(encode("space", None, ctrl, META), Some(vec![0]));
         assert_eq!(encode("backspace", None, ctrl, META), Some(vec![0x08]));
+        // xterm's Ctrl+digits: 2 to 8 are the C0 codes no letter has, DEL
+        // the last; 1, 9 and 0 are none.
+        let digits: Vec<_> = ('0'..='9')
+            .map(|d| encode(&d.to_string(), None, ctrl, META))
+            .collect();
+        let sent = [0, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x7f].map(|b| Some(vec![b]));
+        assert_eq!(digits[2..9], sent);
+        assert_eq!([&digits[0], &digits[1], &digits[9]], [&None, &None, &None]);
         let alt = Modifiers {
             alt: true,
             ..Default::default()

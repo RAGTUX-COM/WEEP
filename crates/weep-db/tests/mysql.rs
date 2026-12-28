@@ -254,6 +254,9 @@ fn mysql_sessions() {
     ddl(&server);
     imports(&server);
     join_hints(&server);
+    let own = driver(&server);
+    common::plans::plans(&|options| open(&server, options), &own);
+    common::plans::values(&|options| open(&server, options), &own);
 }
 
 fn join_hints(server: &Server) {

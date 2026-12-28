@@ -29,6 +29,38 @@ pub fn moved(at: usize, edits: &[(Range<usize>, usize)]) -> usize {
     (at as isize + shift).max(0) as usize
 }
 
+/// The ranges of `edits` (sorted by start) made to fit a text `len` chars
+/// long and to lie apart: one that begins inside those before it begins
+/// where they end, so nothing outside the ranges given is replaced and
+/// nothing inside them twice. Callers hand in ranges that lie apart; this
+/// is what keeps a caller's mistake from the text (and from a panic).
+fn apart<'a>(edits: impl Iterator<Item = &'a Range<usize>>, len: usize) -> Vec<Range<usize>> {
+    let mut end = 0;
+    edits
+        .map(|r| {
+            debug_assert!(r.start >= end, "edits overlap: {r:?} begins before {end}");
+            let start = r.start.min(len).max(end);
+            end = r.end.min(len).max(start);
+            start..end
+        })
+        .collect()
+}
+
+/// Ranges in any order as few that lie apart, those that touch or overlap
+/// made one: what deletes at several carets take away.
+pub fn union(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.retain(|r| r.start < r.end);
+    ranges.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match out.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => out.push(range),
+        }
+    }
+    out
+}
+
 /// A selection as char offsets: `anchor` is where it started, `head` is
 /// where the caret is. Equal when nothing is selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1390,9 +1422,9 @@ impl Cursor {
         };
         // Last in the text first, so the earlier offsets hold.
         edits.sort_by_key(|(range, _)| (range.start, range.end));
+        let ranges = apart(edits.iter().map(|(r, _)| r), buffer.len_chars());
         let mut caret = 0usize;
-        for (i, (range, text)) in edits.iter().enumerate().rev() {
-            let range = range.start.min(buffer.len_chars())..range.end.min(buffer.len_chars());
+        for (i, (range, (_, text))) in ranges.into_iter().zip(&edits).enumerate().rev() {
             let new_len = text.chars().count();
             if i + 1 == edits.len() {
                 caret = range.start + new_len;
@@ -1423,11 +1455,11 @@ impl Cursor {
         let len = buffer.len_chars();
         let mut order: Vec<usize> = (0..edits.len()).collect();
         order.sort_by_key(|&i| (edits[i].0.start, edits[i].0.end));
+        let ranges = apart(order.iter().map(|&i| &edits[i].0), len);
         let mut carets = vec![0; edits.len()];
         let mut delta = 0isize;
-        for &i in &order {
-            let (range, text, caret) = &edits[i];
-            let range = range.start.min(len)..range.end.min(len);
+        for (&i, range) in order.iter().zip(&ranges) {
+            let (_, text, caret) = &edits[i];
             let new_len = text.chars().count();
             carets[i] = (range.start as isize + delta) as usize + (*caret).min(new_len);
             delta += new_len as isize - range.len() as isize;
@@ -1436,9 +1468,8 @@ impl Cursor {
             before: self.pairs(),
             ..Default::default()
         };
-        for &i in order.iter().rev() {
-            let (range, text, _) = &edits[i];
-            buffer.replace_in(&mut tx, range.start.min(len)..range.end.min(len), text);
+        for (&i, range) in order.iter().zip(ranges).rev() {
+            buffer.replace_in(&mut tx, range, &edits[i].1);
         }
         let len = buffer.len_chars();
         let primary = primary.min(edits.len() - 1);
@@ -1456,7 +1487,7 @@ impl Cursor {
         self.finish(buffer, tx, false);
     }
 
-    /// The same edits as [`Cursor::replace_ranges`], in one undo step, for
+    /// The same edits as [`Cursor::replace_ranges`] (apart too), in one undo step, for
     /// someone else's edit (a rename, a quick fix, a reformat): every
     /// selection stays where it was in the text, moved by the edits ([`moved`]).
     pub fn replace_ranges_in_place(
@@ -1469,9 +1500,10 @@ impl Cursor {
         }
         let len = buffer.len_chars();
         edits.sort_by_key(|(range, _)| (range.start, range.end));
-        let lens: Vec<(Range<usize>, usize)> = edits
-            .iter()
-            .map(|(r, text)| (r.start.min(len)..r.end.min(len), text.chars().count()))
+        let lens: Vec<(Range<usize>, usize)> = apart(edits.iter().map(|(r, _)| r), len)
+            .into_iter()
+            .zip(&edits)
+            .map(|(r, (_, text))| (r, text.chars().count()))
             .collect();
         let map = |s: Selection| Selection {
             anchor: moved(s.anchor, &lens),
@@ -1589,17 +1621,9 @@ impl Cursor {
             .iter()
             .map(|item| at_caret(buffer, item.selection.head))
             .collect();
-        let mut gone: Vec<Range<usize>> = Vec::new();
-        let mut sorted: Vec<_> = ranges.iter().filter(|r| !r.is_empty()).cloned().collect();
-        if sorted.is_empty() {
+        let gone = union(ranges.clone());
+        if gone.is_empty() {
             return;
-        }
-        sorted.sort_by_key(|r| r.start);
-        for range in sorted {
-            match gone.last_mut() {
-                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-                _ => gone.push(range),
-            }
         }
         let lens: Vec<(Range<usize>, usize)> = gone.iter().map(|r| (r.clone(), 0)).collect();
         let mut tx = Transaction {
@@ -1671,6 +1695,14 @@ impl Cursor {
                 let indent = match indenter.then(|| step(&before)) {
                     Some(LineStep::Deeper) => format!("{indent}{unit}"),
                     Some(LineStep::Shallower) => outdented(&indent, &unit).to_string(),
+                    Some(LineStep::Under {
+                        columns,
+                        deeper,
+                        text,
+                    }) => {
+                        let more = if deeper { unit.as_str() } else { "" };
+                        format!("{indent}{}{more}{text}", " ".repeat(columns))
+                    }
                     _ => indent,
                 };
                 let text = format!("\n{indent}");
@@ -2209,6 +2241,14 @@ pub enum LineStep {
     Deeper,
     /// One level out: the line ends its body.
     Shallower,
+    /// `columns` spaces past the line's own indentation, a level deeper
+    /// still with `deeper`, and `text` written there (YAML's lists: a key
+    /// under an item's first, the next item's `- `).
+    Under {
+        columns: usize,
+        deeper: bool,
+        text: &'static str,
+    },
 }
 
 /// `indent` one level out: a `unit` or a tab off its end, else as many
@@ -2227,6 +2267,52 @@ fn outdented<'a>(indent: &'a str, unit: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranges_that_overlap_are_made_one() {
+        assert_eq!(union(vec![5..9, 0..2, 3..6, 2..2]), [0..2, 3..9]);
+        // Those that touch too, and one inside another.
+        assert_eq!(union(vec![0..4, 4..5, 1..2, 8..9]), [0..5, 8..9]);
+        assert!(union(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn edits_stay_apart_and_in_the_text() {
+        let fit = |r: &[Range<usize>], len| apart(r.iter(), len);
+        // Inserts at one place, and edits that touch, are as they were.
+        assert_eq!(fit(&[1..1, 1..1, 1..3, 3..4], 9), [1..1, 1..1, 1..3, 3..4]);
+        assert_eq!(fit(&[2..5, 7..12], 4), [2..4, 4..4]);
+    }
+
+    /// What a build without the assertion does with a caller's mistake.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn edits_that_overlap_take_no_other_text() {
+        assert_eq!(apart([0..4, 2..6, 3..5].iter(), 9), [0..4, 4..6, 6..6]);
+        for (edits, want) in [
+            (vec![0..4, 2..6], "ghi"),
+            (vec![0..9, 1..9, 2..9], ""),
+            (vec![5..99, 7..99], "abcde"),
+        ] {
+            let with = |e: &[Range<usize>]| e.iter().map(|r| (r.clone(), String::new())).collect();
+            let mut b = Buffer::new("abcdefghi");
+            Cursor::new(&b).replace_ranges_in_place(&mut b, with(&edits));
+            assert_eq!(b.text(), want);
+            let mut b = Buffer::new("abcdefghi");
+            let mut c = Cursor::new(&b);
+            c.replace_ranges(&mut b, with(&edits));
+            assert_eq!(b.text(), want);
+            c.undo(&mut b);
+            assert_eq!(b.text(), "abcdefghi");
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "edits overlap")]
+    fn edits_that_overlap_are_a_callers_mistake() {
+        apart([0..4, 2..6].iter(), 9);
+    }
 
     #[test]
     fn two_cursors_on_one_buffer_follow_each_others_edits() {
@@ -2313,6 +2399,18 @@ mod tests {
                 LineStep::Deeper
             } else if line.trim() == "return" {
                 LineStep::Shallower
+            } else if line.trim() == "- a" {
+                LineStep::Under {
+                    columns: 0,
+                    deeper: false,
+                    text: "- ",
+                }
+            } else if line.trim() == "- b:x" {
+                LineStep::Under {
+                    columns: 2,
+                    deeper: true,
+                    text: "",
+                }
             } else {
                 LineStep::Same
             }
@@ -2326,6 +2424,9 @@ mod tests {
             ("    x = 1", 9, true, "    x = 1\n    "),
             // Off, the line's own indentation, as before.
             ("if x:", 5, false, "if x:\n"),
+            // The YAML pack's: a list's next item, and under an item's key.
+            ("  - a", 5, true, "  - a\n  - "),
+            ("  - b:x", 7, true, "  - b:x\n        "),
             // The brackets' rule first.
             ("f(", 2, true, "f(\n    "),
         ] {
@@ -2638,7 +2739,7 @@ mod tests {
     fn a_caret_added_to_a_row_goes_by_the_views_columns() {
         // The view draws 3 columns before every other row's text.
         let buffer = Buffer::new("abcdef\nabcdef\nx\nabcdef");
-        let drawn = |row: usize| if row % 2 == 0 { 3 } else { 0 };
+        let drawn = |row: usize| if row.is_multiple_of(2) { 3 } else { 0 };
         let mut cursor = Cursor::new(&buffer);
         cursor.set_cursor(&buffer, 2);
         for _ in 0..3 {

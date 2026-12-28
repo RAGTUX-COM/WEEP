@@ -340,6 +340,10 @@ mod tests {
                 "dotnet",
                 "go",
                 "jvm",
+                "http",
+                "yaml",
+                "docker",
+                "shell",
                 "zig",
                 "gone"
             ]

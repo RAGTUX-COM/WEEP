@@ -471,6 +471,20 @@ impl Project for GoProject {
             .any(|m| same(manifest, &m.dir.join("go.mod")))
     }
 
+    /// A `go.work`'s folder is no module: the `go` command there takes
+    /// every used module's packages at once (`./...`), so the module a
+    /// file is in, the deepest one above it, is its part. A module read on
+    /// its own is one part.
+    fn part_of(&self, file: &Path) -> Option<PathBuf> {
+        self.work.as_ref()?;
+        self.modules
+            .iter()
+            .map(|m| m.dir.as_path())
+            .filter(|dir| file.starts_with(dir))
+            .max_by_key(|dir| dir.components().count())
+            .map(Path::to_path_buf)
+    }
+
     fn tree(&self, _: &Choices) -> Vec<Node> {
         let modules: Vec<Node> = self.modules.iter().map(|m| self.module_node(m)).collect();
         let Some(work) = &self.work else {

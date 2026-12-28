@@ -197,7 +197,8 @@ file. A save or a close in the meantime sends `{uri}` (read the disk) and cancel
 - **A directive's prefix in a colour of its own**: one node; needs a grammar that splits it.
 - **Closing a tag while typing** (`html/tag`) and linked editing: the hook on typed text that
   HTML's server waits on too.
-- **The project checker** (`svelte-check`): decision 10, out of step 7.
+- **The project checker** (`svelte-check`): decision 10, out of step 7; built since
+  (`docs/web/checkers.md`).
 - **The script file's edits as ranges** rather than the whole text after a pause: the server
   applies a batch's ranges against the old text's line offsets and drops every change for a file
   it holds no snapshot of, so ranges would need WEEP to know what the server holds; the whole

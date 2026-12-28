@@ -348,3 +348,171 @@ fn a_preset_and_a_folder_the_user_configured_are_used() {
     assert_eq!(tree[0].children[1].label, "Build Presets");
     assert_eq!(tree[0].children[2].label, "hello");
 }
+
+/// A covered call run as the Coverage tool does; its output.
+fn covered(covering: &weep_cmake::cover::Covering) -> Output {
+    covering.clear();
+    Command::new(LAUNCHER)
+        .args(covering.call.to_args())
+        .envs(covering.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(&covering.call.source)
+        .output()
+        .unwrap()
+}
+
+const SUMS: &[(&str, &str)] = &[
+    (
+        "CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.20)\nproject(sums C CXX)\noption(WITH_EXTRA \"\" OFF)\nadd_library(sums src/sums.c)\nadd_executable(check check.cpp)\ntarget_link_libraries(check PRIVATE sums)\nif(WITH_EXTRA)\n  target_compile_definitions(check PRIVATE EXTRA)\nendif()\nadd_executable(other other.cpp)\nenable_testing()\nadd_test(NAME check COMMAND check)\nadd_test(NAME other COMMAND other)\n",
+    ),
+    (
+        "src/sums.c",
+        "int sign(int a) {\n  if (a < 0)\n    return -1;\n  return 1;\n}\nint never(int a) {\n  return a * 2;\n}\n",
+    ),
+    (
+        "check.cpp",
+        "extern \"C\" int sign(int);\nint main() {\n#ifdef EXTRA\n  sign(-1);\n#endif\n  return sign(2) == 1 ? 0 : 1;\n}\n",
+    ),
+    ("other.cpp", "int main() {\n  return 0;\n}\n"),
+];
+
+/// The hits of the 1-based line `line` in the file ending in `name`.
+fn hits(m: &weep_cmake::cover::Measured, name: &str, line: usize) -> Option<(u64, bool)> {
+    let file = m.files.iter().find(|f| f.path.ends_with(name))?;
+    let line = file.lines.iter().find(|l| l.line == line - 1)?;
+    Some((line.hits, line.partial))
+}
+
+/// Everything under `dir`, with each file's time and size.
+fn state(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime, u64)> {
+    let mut out = Vec::new();
+    let mut next = vec![dir.to_path_buf()];
+    while let Some(dir) = next.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                next.push(entry.path());
+            } else {
+                out.push((entry.path(), meta.modified().unwrap(), meta.len()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn tests_are_covered_in_a_folder_beside_the_users() {
+    use weep_cmake::cover::Covering;
+    if !tools() {
+        return;
+    }
+    if cfg!(windows) {
+        eprintln!("skipped: coverage is not measured with MSVC");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, SUMS);
+    // The user's own folder, with an option of theirs.
+    let mine = root.join("mine");
+    let out = Command::new("cmake")
+        .args(["-S", ".", "-B", "mine", "-DWITH_EXTRA=ON"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let before = state(&mine);
+
+    // CTest's tests: every program's lines, the option carried over.
+    let call = Call::new(Action::Ctest, root.to_path_buf(), mine.clone());
+    let covering = Covering::new(&call);
+    let out = covered(&covering);
+    assert!(out.status.success(), "{}", text(&out));
+    let all = covering
+        .read()
+        .unwrap_or_else(|e| panic!("{e}\n{}", text(&out)));
+    eprintln!("measured through {}", all.through);
+    assert_eq!(hits(&all, "src/sums.c", 4), Some((1, false)), "{all:?}");
+    assert!(
+        hits(&all, "src/sums.c", 3).is_some_and(|(n, _)| n == 1),
+        "{all:?}"
+    );
+    assert_eq!(hits(&all, "src/sums.c", 7), Some((0, false)), "{all:?}");
+    assert!(hits(&all, "other.cpp", 2).is_some_and(|(n, _)| n == 1));
+    assert!(all.files.iter().all(|f| f.path.starts_with(root)));
+    // The user's folder is as it was, and stays the project's.
+    assert_eq!(state(&mine), before);
+    assert_eq!(folder::decide_at(root, None).path, mine);
+    let build = root.join("mine-weep-coverage");
+    assert_eq!(covering.call.build, build);
+    assert!(build.join(".gitignore").is_file());
+
+    // One target: its own and its library's, counted afresh.
+    let mut call = Call::new(Action::Run, root.to_path_buf(), mine.clone());
+    call.target = Some("check".into());
+    let covering = Covering::new(&call);
+    let out = covered(&covering);
+    assert!(out.status.success(), "{}", text(&out));
+    let one = covering.read().unwrap();
+    assert_eq!(hits(&one, "src/sums.c", 7), Some((0, false)));
+    assert!(
+        hits(&one, "src/sums.c", 4).is_some_and(|(n, _)| n == 1),
+        "{one:?}"
+    );
+    assert_eq!(hits(&one, "other.cpp", 2), None, "{one:?}");
+
+    // The option turned off in the user's folder: line 3 no longer runs, and
+    // the branch before it goes one way.
+    let out = Command::new("cmake")
+        .args(["-S", ".", "-B", "mine", "-DWITH_EXTRA=OFF"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let out = covered(&covering);
+    let off = covering
+        .read()
+        .unwrap_or_else(|e| panic!("{e}\n{}", text(&out)));
+    assert!(
+        hits(&off, "src/sums.c", 3).is_none_or(|(n, _)| n == 0),
+        "{off:?}"
+    );
+    assert_eq!(hits(&off, "src/sums.c", 2), Some((1, true)), "{off:?}");
+
+    // Through a preset, whose own folder is not made.
+    write(
+        root,
+        &[(
+            "CMakePresets.json",
+            r#"{"version": 3, "configurePresets": [
+                {"name": "dev", "binaryDir": "${sourceDir}/out/${presetName}",
+                 "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "WITH_EXTRA": "ON"}}],
+               "buildPresets": [{"name": "dev-build", "configurePreset": "dev"}]}"#,
+        )],
+    );
+    let decided = folder::decide_at(root, None);
+    let mut call = Call::new(Action::Ctest, root.to_path_buf(), decided.path.clone());
+    call.preset = Some("dev".into());
+    call.build_preset = Some("dev-build".into());
+    call.args = vec!["-R".into(), "^check$".into()];
+    let covering = Covering::new(&call);
+    let out = covered(&covering);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("--preset dev"), "{}", text(&out));
+    let preset = covering.read().unwrap();
+    assert!(
+        hits(&preset, "src/sums.c", 3).is_some_and(|(n, _)| n == 1),
+        "{preset:?}"
+    );
+    // A program that did not run: gcov counts none, llvm-cov leaves its
+    // `main` out (it goes by the name, and another `main` ran).
+    let other = hits(&preset, "other.cpp", 2);
+    if preset.through == "gcov" {
+        assert_eq!(other, Some((0, false)), "{preset:?}");
+    } else {
+        assert!(other.is_none_or(|(n, _)| n == 0), "{preset:?}");
+    }
+    assert!(!root.join("out/dev").exists());
+    assert!(root.join("out/dev-weep-coverage").is_dir());
+}

@@ -140,15 +140,30 @@ pub fn kinds() -> &'static [Kind] {
 /// is the .NET SDK's ([`dotnet::environment`]), `go` Go's
 /// ([`go::environment`]: no toolchain or module downloaded), `jvm` a
 /// JVM's kept off the network ([`jvm::environment`]) and `jvm.online` the
-/// same let onto it ([`jvm::online_environment`]).
+/// same let onto it ([`jvm::online_environment`]); `node.confined` keeps a
+/// Node.js server's reads to its workspace ([`node::confined`]), so to
+/// nothing here, where none is named; `path.only` keeps a server from
+/// starting a program of the workspace's by its bare name ([`path_only`]).
 pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
     match name {
         "dotnet" => dotnet::environment(),
         "go" => go::environment(),
         "jvm" => jvm::environment(),
         "jvm.online" => jvm::online_environment(),
+        "node.confined" => node::confined::environment(&[]),
+        "path.only" => path_only(),
         _ => Vec::new(),
     }
+}
+
+/// Windows looks for a program named without a folder in the working
+/// folder first, which for a language server is the workspace: a cloned
+/// repository's `shellcheck.exe` would run in place of the user's. This
+/// variable takes the folder out of the search, for Windows' own and for
+/// Node.js' (libuv's); it means nothing on another system.
+fn path_only() -> Vec<(String, Option<String>)> {
+    let name = "NoDefaultCurrentDirectoryInExePath";
+    vec![(name.to_string(), Some("1".to_string()))]
 }
 
 /// [`environment_of`] for a process started in `dir`: the toolchain
@@ -166,6 +181,8 @@ pub fn environment_of_at(name: &str, dir: &Path) -> Vec<(String, Option<String>)
             env.extend(jdk::server::environment(dir));
             env
         }
+        "node.confined" => node::confined::environment(&[dir.to_path_buf()]),
+        "path.only" => path_only(),
         _ => Vec::new(),
     }
 }

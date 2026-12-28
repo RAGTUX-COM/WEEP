@@ -8,7 +8,8 @@
 //!
 //! M12: `weep/type-hierarchy` asks about the type at the caret
 //! (`textDocument/prepareTypeHierarchy`) and shows its subtypes in the
-//! same tool, whose button switches to the supertypes; asked of the first
+//! same tool (its supertypes where it has no subtype), whose button
+//! switches between the two; asked of the first
 //! server of the file that says it has a type hierarchy
 //! (`Workspace::answering`), and where none does the action says so in a
 //! notification and the tool is not shown.
@@ -45,14 +46,17 @@ impl Workspace {
                     let generation = tool.read(cx).generation;
                     this.load_calls(tool, generation, *node, (**item).clone(), *direction, cx);
                 }
-                HierarchyEvent::Open(path, range) => {
-                    let enc = this
-                        .hierarchy_server()
-                        .map(|ix| this.encoding_of(ix))
-                        .unwrap_or_default();
-                    let (chars, _) = this.target_range(path, *range, enc, cx);
-                    this.record_history(cx);
-                    this.goto_position(path.clone(), chars, cx);
+                HierarchyEvent::Open(uri, range) => {
+                    let target = vec![(uri.clone(), *range)];
+                    match this.hierarchy_server() {
+                        // A library's type may be a document of the
+                        // server's, asked for.
+                        Some(ix) => {
+                            let enc = this.encoding_of(ix);
+                            this.open_server_targets(ix, "Hierarchy", target, enc, cx);
+                        }
+                        None => this.open_targets("Hierarchy", target, Encoding::default(), cx),
+                    }
                 }
             },
         )
@@ -141,7 +145,7 @@ impl Workspace {
                 // Its supertypes and subtypes are asked of the same server.
                 this.smart.hierarchy = Some(key);
                 let tool = this.rust_tools.hierarchy.clone();
-                tool.update(cx, |t, cx| t.show(item, Direction::Subtypes, cx));
+                tool.update(cx, |t, cx| t.show_types(item, cx));
                 this.jump_to_tool_later(Tool::CallHierarchy, cx);
             },
         );

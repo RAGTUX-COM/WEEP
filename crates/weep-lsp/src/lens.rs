@@ -18,10 +18,16 @@ pub fn is_runnable(command: &Command) -> bool {
         || command.title.starts_with('▶')
 }
 
+/// yaml-language-server's lens over a file: its schema's title, whose click
+/// has the client open the schema, which WEEP does not do.
+const SCHEMA: &str = "jumpToSchema";
+
 /// Whether a lens is a code-vision row's: a resolved one is unless it
-/// runs; an unresolved one (no command yet) is kept until it resolves.
+/// runs or would do nothing ([`SCHEMA`]); an unresolved one (no command yet) is kept until it resolves.
 pub fn shows(lens: &CodeLens) -> bool {
-    lens.command.as_ref().is_none_or(|c| !is_runnable(c))
+    lens.command
+        .as_ref()
+        .is_none_or(|c| !is_runnable(c) && c.command != SCHEMA)
 }
 
 /// The locations a lens's command lists: the `showReferences` shape most

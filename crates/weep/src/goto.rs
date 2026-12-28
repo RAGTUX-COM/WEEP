@@ -2180,7 +2180,11 @@ impl Render for GotoPanel {
         let idle = self.search_idle(cx);
         let nothing = self.search_nothing(cx);
         let list_top = self.list_top(&m, idle || nothing);
-        let rows_height = self.rows_height(&m);
+        // A list as tall as its rows keeps one row for "Nothing found".
+        let rows_height = match self.rows_height(&m) {
+            0. if !idle => m.goto_row_pitch,
+            rows => rows,
+        };
         let full = self.mode.full_height() && !idle && !nothing;
         let height = if nothing {
             px(list_top + m.search_nothing_height + 2.).min(max_height)
@@ -2596,7 +2600,7 @@ impl GotoPanel {
                     .cursor_pointer()
                     .map(|d| {
                         if on {
-                            d.bg(theme.tab_bg_selected_focused)
+                            d.bg(skin::over_line(theme.tab_bg_selected_focused, bg))
                                 .text_color(theme.tab_text_selected)
                                 .font_weight(FontWeight::BOLD)
                         } else {

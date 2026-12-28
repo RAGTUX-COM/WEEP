@@ -102,6 +102,16 @@ impl FileIndex {
         }
     }
 
+    /// An index of `entries` (relative, `/` between parts), nothing read.
+    pub fn of<'a>(root: &Path, entries: impl IntoIterator<Item = &'a str>) -> FileIndex {
+        let mut entries: Vec<String> = entries.into_iter().map(String::from).collect();
+        entries.sort();
+        FileIndex {
+            root: root.to_path_buf(),
+            entries,
+        }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

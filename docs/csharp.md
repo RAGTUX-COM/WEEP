@@ -439,24 +439,30 @@ re-read when a rung is built.
 ### D. Waiting on a decision or a check
 
 1. Razor and Blazor beyond rung 0 (decision 10).
-2. The "..." refactorings with options (Extract Interface's members, Extract Base Class, Pull
+2. ~~The "..." refactorings with options (Extract Interface's members, Extract Base Class, Pull
    Members Up, Move to Namespace): whether roslyn-ls lets a client answer the options;
-   meanwhile what it does with its defaults, or nothing.
-3. Hot Reload while debugging through `dotnet watch` with netcoredbg attached: whether the
-   runtime applies the deltas with a debugger attached is not determined. Rung 4 refuses a
-   `weep.dotnet-watch` row's Debug in words.
+   meanwhile what it does with its defaults, or nothing.~~ Settled 2026-12-24 on roslyn-ls
+   5.7.0: "Extract interface..." resolves straight to an edit made with Roslyn's defaults
+   (every public member, `IShape` for `Shape`) and no option is asked of the client. WEEP
+   applies it as any fix; a dialog of options stays in A.
+3. ~~Hot Reload while debugging through `dotnet watch` with netcoredbg attached: whether the
+   runtime applies the deltas with a debugger attached is not determined.~~ Settled 2026-12-24
+   (SDK 10.0.404, netcoredbg 3.1.3-1062): `dotnet watch` says "Assembly updates cannot be
+   applied while a debugger is attached" and stops applying to that process. Rung 4's refusal
+   of a `weep.dotnet-watch` row's Debug stands.
 4. C# Interactive: no REPL in the SDK; `dotnet-script` (MIT) or `csharprepl` (MPL-2.0) where
    the user has one, if the owner wants the row.
 5. Blazor WebAssembly debugging through Microsoft's debug proxy under js-debug: unverified.
 6. Completion and checks in project files (MSBuild properties, items, targets): a community
    MSBuild server exists (recalled, unchecked); package versions come from decision 8.
-7. Roslyn's syntax tree view: roslyn-ls's syntax-tree request (recalled) to check.
+7. ~~Roslyn's syntax tree view: roslyn-ls's syntax-tree request (recalled) to check.~~ Settled
+   2026-12-24: 5.7.0-1.26220.12's assemblies name no such request, so there is nothing to ask.
 8. ~~The debugger on macOS Apple silicon: no netcoredbg release for it.~~ Settled 2026-12-22:
    3.2.0-1092 has one, installed on the click as the other systems' are.
 9. ~~Debugging a test from its icon: rides on decision 4's protocol.~~ Settled at rung 4:
    `VSTEST_HOST_DEBUG=1` and netcoredbg's attach, from the icon and the Tests tool.
-10. Microsoft.Testing.Platform projects (TUnit; xUnit v3 and MSTest in that mode): their output
-    and TRX to check before rung 3.
+10. ~~Microsoft.Testing.Platform projects (TUnit; xUnit v3 and MSTest in that mode): their output
+    and TRX to check before rung 3.~~ Settled at rung 3 ("Rung 3: tests").
 11. ~~Coverage: coverlet's collector writes Cobertura (a reader to write; whether the SDK 10 test
     templates reference it is not determined), `coverlet.msbuild` writes lcov (a package the
     project must have); `dotnet-coverage` is closed and not used.~~ Settled at rung 5: the
@@ -612,7 +618,7 @@ not seen in Fleet (a probe of a `.razor` file would settle them); C#'s `#region`
 `#endregion` do not fold as a pair (each is a line of its own in the grammar); the symbol kinds
 and `complete-statement` unprobed in Fleet; F#'s grammar misreads some valid code (its errors
 are unsaid, but its colours there may be off until the grammar grows); the inheritance marks
-(`relations.rs`) wait for rung 1's type hierarchy, as do test calls (rung 3). Rung 1 next:
+came on 2026-12-24 ("The inheritance marks" below); test calls wait for rung 3. Rung 1 next:
 roslyn-ls (else csharp-ls) and FsAutoComplete on a file of theirs with Smart Mode on.
 
 ### Rung 1: the shared .NET plumbing
@@ -1058,8 +1064,9 @@ click), no choice among several solutions but WEEP's plainest rule.
 
 **Left after C#'s rung 1**: the Restore offer on the notice (rung 5); workspace diagnostics
 into the Problems tool; code lens counts, call and type hierarchy reach the common tools as any
-server's and were not looked at one by one; roslyn-ls' `_vs_onAutoInsert` (`///` doc stubs) and
-its `"..."` refactorings' options (D.2); Razor (decision 10); the install on a click not run
+server's and were not looked at one by one (the type hierarchy since tested against both servers and
+seen in the app, 2026-12-24, "The inheritance marks"); roslyn-ls' `_vs_onAutoInsert` (`///` doc stubs);
+Razor (decision 10); the install on a click not run
 against nuget.org by WEEP (rule 4; the package was installed by hand once).
 
 ### Rung 2: run
@@ -1439,8 +1446,8 @@ Not seen: an MSTest or NUnit run on screen (tested), the platform's refusal on s
 the offered test rows in the Run & Debug popup (tested). A probe artefact met on the way: WEEP
 started from a `nix-shell --run` kept that shell's `TMPDIR`, removed when it exited, and F#'s
 build then failed in MSBuild ("MSB1025 ... FileNotFoundException"); started with a lasting
-`TMPDIR` it ran (WEEP's .NET environment replaces a `TMPDIR` only when it is too long, not when
-it is gone: left).
+`TMPDIR` it ran (WEEP's .NET environment replaced a `TMPDIR` only when it was too long; since
+2026-12-24 also when it is gone, "What was left, taken up").
 
 **Left after rung 3**: Debug of a test (rung 4: `VSTEST_HOST_DEBUG=1` and netcoredbg's attach,
 decision 4; built, "Rung 4: debug"); Microsoft.Testing.Platform's runs (above); a test's place before it runs (TRX has
@@ -1641,9 +1648,8 @@ system's `dotnet` on `PATH` in both runs, a scratch `HOME`, git's global and sys
 | Shots | 90 a build: 82 the same to the pixel. The 8 others: the caret's blink (a 4 px box in `debug-rest` `quick-evaluate`, `debug` `ended` and `floating-panel-hover`, `panels` `left-hidden`, `smart` `parameter-info`), the attach dialog's process ids (`debug` `attach`), and the moment rust-analyzer and `cargo check` answered (`debug-rest` `file`: inlay hints and "cargo check" in one build's shot and not the other's; `run` `run-json`: the status bar's check) |
 
 **Left after rung 4**: the Breakpoints tool's extras (the owner's choice, above); a test host
-attached to outlives WEEP's end while stopped (seen once: the probe's window closed during a
-debugged test left `testhost.dll` waiting; the `dotnet test` WEEP started is killed with the
-session, its test host is not of netcoredbg's group nor killed with it); F# scripts
+left waiting when WEEP itself is killed during a debugged test (seen once, the probe's window
+closed under it; Stop and a normal quit end it, seen 2026-12-24); F# scripts
 under the debugger; attach to a process started outside WEEP with another `TMPDIR`
 (netcoredbg cannot reach its pipes; not said in WEEP's words); `justMyCode` on attach seems not
 to apply (the Release-build warnings came with it false; not checked further); netcoredbg's
@@ -1807,8 +1813,7 @@ other manifest helps place theirs after the version's text); a project file's la
 - No MSBuild evaluation: a property set by a condition, an import or `Directory.Build.targets`
   is not seen (the first written value counts); a project a solution names through a property
   is not found; `.vbproj` and other project types are listed and built, not read.
-- Package help in `Directory.Packages.props` and `Directory.Build.props` (they have no row;
-  the reader takes `PackageVersion` already); a `packageSourceMapping` is not read (any other
+- A `packageSourceMapping` is not read (any other
   source refuses the lookups whole); vulnerabilities (rung 6's list); floating versions and
   ranges are not judged; a `globalPackagesFolder` of a `NuGet.Config` is not read.
 - The registration's older pages are not fetched: a deprecation or an unlisted mark is known
@@ -2150,7 +2155,7 @@ workspace edit applies text only; Roslyn's "Move type to file" needs it); F# Int
 reading standard input (`stdin` is the entries' pipe; refused), an entry left inside an open
 string or comment that swallows the sentinel (Restart frees it), the version line names
 `dotnet` bare (the toolchain's path is not resolved for the line), project references sent
-(Rider's "Send References"), debugging in FSI, the history kept between runs; EF: EF6,
+(Rider's "Send References"), debugging in FSI; EF: EF6,
 `dbcontext scaffold`, the commands as run.json rows (a run tab's rerun repeats one), a
 `--framework` for a multi-targeted project; packages: a vulnerable package's row in the
 Problems tool while its project file is open (the document's own problems win there), the
@@ -2247,8 +2252,8 @@ the join").
   at every read); **Ctrl+click on the second row of a wrapped link in a run tab did nothing**
   (6a's links in the run tool: both rows' elements had one id; the row's start is in it now).
   Each of the four seen fixed on a second build, in both skins where both had it.
-- Found and left (in "Left" below): the tui Tests tool's "passed" over a run of no test, stale
-  diagnostics after a restore, the default button of Drop Database's dialog.
+- Found and left (the first two taken up on 2026-12-24, "What was left, taken up"): the tui
+  Tests tool's "passed" over a run of no test, stale diagnostics after a restore, the default button of Drop Database's dialog.
 
 #### What was tested, and against what
 
@@ -2329,23 +2334,17 @@ change no start and add no tool.
 #### Left
 
 - Everything in the lanes' own "Left" lists that the join did not take up: no MSBuild
-  evaluation; package help in `Directory.Packages.props`; `packageSourceMapping`; Fleet's
+  evaluation; `packageSourceMapping`; Fleet's
   dependency and new-project ids; an IL grammar; a view following the caret; EF6 and
   `dbcontext scaffold`; EF's commands as run.json rows; the check per framework; a file
   operation in a fix.
 - The IL view's build is not rung 5's (above). The Restore link restores the project the
   notice names, not the solution.
 - `.slnf` has no "Check Packages" (`dotnet list package` takes no filter file).
-- The packages' check reads the user's `NuGet.Config` where the help does (`~/.nuget/NuGet`,
-  else the XDG folder); a `DOTNET_CLI_HOME` that moves it is not followed, so the refusal and
-  `dotnet` could disagree about the user's sources.
 - `dotnet-ef` installed on the click is nuget.org's newest (11.0.1 on the day, against EF Core
   10.0.2: it worked); no version is pinned for either tool.
-- Seen and not fixed, none of them the join's: the tui Tests tool's rule says "passed" over a
-  run in which no test ran; a file's diagnostics stay stale for at least 45 seconds after a
-  restore (roslyn-ls falls back to its own file watcher); a run tab's long command line is clipped under the Rerun
-  button; MSBuild's `file(line,col)` in a run tab is no link (the Problems tool has it); the
-  deprecated package's problem has no code; a failed IL build of a project never restored
+- Seen and not fixed, none of them the join's: a run tab's long command line is clipped under
+  the Rerun button; the deprecated package's problem has no code; a failed IL build of a project never restored
   leaves `bin/` and `obj/` folders in it; the Fleet skin's cards cut any other long message at
   three lines without an ellipsis.
 - macOS and Windows: nothing run; `docs/platform-checks.md`, "C# and F#, rungs 5 and 6".
@@ -2411,6 +2410,230 @@ The owner on 2026-12-22, on the join's points: 1 (the NuGet Packages tool from a
 alone), 2 (the check refused for another source) and 4 (the active solution before the active
 file's project) stand as built.
 
+### What was left, taken up (2026-12-24, `lane/dotnet-left`)
+
+A pass over the "Left" lists above; each list says what remains. Linux only: SDK 10.0.404 (runtime 10.0.15), netcoredbg 3.1.3-1062, roslyn-ls 5.7.0-1.26220.12,
+FsAutoComplete 0.83.0, F# Interactive 15.2.404.0, xunit 2.9.3 under Microsoft.NET.Test.Sdk
+18.13.0. Nothing was fetched from nuget.org.
+
+#### Built
+
+- **A restore the server learns of.** roslyn-ls keeps a project's old errors after a restore: in
+  the experiments they were still there after 24 s and 90 s, also when `project/open` was sent
+  again. Told of `obj/project.assets.json` through a registered `didChangeWatchedFiles` it was
+  right in 4 s, but WEEP does not tell servers of files other programs change. So a server that
+  said a project is not restored is started again when a restore run from WEEP ends with exit 0
+  (`weep_run::dotnet::restores` reads the run's line; `servers_after_restore`,
+  `workspace/smart/projects.rs`), and only when the project it named is the one restored:
+  the command names that project, or its `project.assets.json` (in its `obj`, or in the SDK's
+  `artifacts/obj`) is there now, new or written since it was said (`restored_since`). A restore of
+  another project restarts nothing. A server that said nothing keeps running. A restore typed in
+  a terminal is not noticed. (Since `lane/csharp-watch`, the same day, roslyn-ls is told and is not
+  started again: "The files roslyn-ls watches".)
+- **F#'s not-restored notice.** FsAutoComplete says nothing of an unrestored project; its
+  `fsharp/notifyWorkspace` names the project and its package references, and
+  its `RestoreSuccess` is `true` either way. The row's `project_said` reads the notification:
+  no `obj/project.assets.json` beside the project and no package reference in the message is a
+  project not restored, said once with the Restore link. The package list keeps a project
+  restored elsewhere (`UseArtifactsOutput`) from being said.
+- **MSBuild's `file(line,col)` is a link** in run, debug and Tests output and the terminal: the
+  second of the C# and F# rows' `output_links`.
+- **Package help in `Directory.Packages.props`, `Directory.Build.props` and
+  `Directory.Build.targets`** (`manifests_beside` of the row `msbuild`), only while a project or
+  solution file is there too.
+- **`DOTNET_CLI_HOME`** is read before `HOME` for the user's `NuGet.Config` (`nuget.rs`) and the
+  packages folder (`sdks.rs`), as `dotnet nuget config paths` and `dotnet nuget locals` do. Not
+  on Windows, where it was not checked.
+- **A `TMPDIR` that is gone** is replaced by WEEP's short one: `dotnet build` of an F# project
+  dies in MSBuild under it.
+- **The tui Tests tool says "no tests"** over a run that ended well and ran none.
+
+#### Tested
+
+`weep-dap/tests/dotnet.rs` (9, against netcoredbg): stopping a debugged `dotnet test` ends the
+run and its test host, and closing an attached session leaves the program running.
+`weep-lsp`'s `a_project_loaded_without_its_restore_is_said` against FsAutoComplete. Unit tests
+beside each of the rest.
+
+#### Seen
+
+- **Stop** on a debugged test, both skins: `dotnet test`, the VSTest console, the test host,
+  netcoredbg and its watcher were there at the breakpoint and gone 4 s after Stop (the debug
+  toolbar's in the Fleet skin, the run tab's in the tui one). A quit at the breakpoint ends them
+  too. Attach by pid to a program started outside WEEP, then Stop (tui): netcoredbg gone, the
+  program still printing.
+- **The notices' Restore link**: Roslyn's in the Fleet skin, FsAutoComplete's in both. After
+  the click FsAutoComplete was right within 15 s; Roslyn took between 48 s and 2 min to load
+  the five-project folder again on a loaded machine.
+- **F# Interactive in the tui skin**: a send moves the caret to the next declaration; Tab puts
+  spaces and asks nothing; Up recalls, in a second console too, from
+  `console-history/fsharp/<workspace>-<hash>.txt`. What is typed while an entry runs (an
+  answer to `Console.ReadLine`, which WEEP cannot tell from code) is in no history, as in
+  Python's console (`docs/python.md`, "The history kept between runs").
+- The MSBuild link in both skins (Ctrl+click tried in the tui one); a completion of a
+  `PackageVersion` in both; "no tests"; an F# program run from a WEEP whose `TMPDIR` was
+  deleted.
+
+#### Left after it
+
+- ~~A restore run in a terminal or by another program; roslyn-ls told of changed files instead of
+  started again.~~ Built: "The files roslyn-ls watches". Left for FsAutoComplete.
+- An offered F# row's icon is C#'s (rung 2's: the views get the run type alone).
+- `globalPackagesFolder` and `packageSourceMapping` of a `NuGet.Config`.
+- The owner's: Razor (D.1) and C# Interactive (D.4). Not checked: Blazor WebAssembly (D.5) and
+  an MSBuild server (D.6; it needs a fetch).
+
+### The inheritance marks (2026-12-24, `lane/csharp-marks`)
+
+The gutter's marks (implemented, overridden, implements, overrides) and Fleet's `go-to-sub` and
+`go-to-super` on a C# file, through the common code of M12; `weep_syntax`'s `dotnetrelations.rs`
+says which declarations are asked about. F# has none: FsAutoComplete answers no type hierarchy
+(decision 2).
+
+**What the servers answer** (asked first, one name at a time, then kept as the live test
+`csharp_servers_answer_the_marks` in `weep-lsp`; roslyn-ls 5.7.0, csharp-ls 0.24.0):
+
+| Asked | roslyn-ls | csharp-ls |
+|---|---|---|
+| Implementation on an interface | every class, struct and record that has it, through every level, a partial type once a part; not an interface that extends it | the same |
+| On an interface's method, property, indexer, event, `static abstract` method, a default body | what implements it, explicit implementations and a record's parameter among them, an abstract one left out for those below it | the same, but for the overrides below the first |
+| On a class, an abstract or virtual member | the classes below it, the overrides, each overload its own | nothing |
+| On a name with nothing below | the name itself (a partial type: all its parts) | nothing |
+| The hierarchy, from a type's name | supertypes and subtypes, one item a partial type (the part with the base list); no type of the runtime | the same, an item a part, and the runtime's types as `csharp:` documents |
+
+So under csharp-ls a class and its members get no mark downwards; upwards both give the same.
+
+**The rules**, where C# says more than a name (`Reach`): a member written `override` is looked
+for in the classes above only, `double IShape.Area()` in the interface it names only, any other
+only when public and in the interfaces only, and not past a base class that already has it (a
+record's parameter repeated from its base record is none); overloads by their count of
+parameters. A `sealed` or `static` member and a member of a `sealed` class or a struct has
+nothing below it; a `static` class and an enum take no part; a `new` member stands for no
+other. A part of a `partial` type without a base list is asked about as the one with it. A
+partial type's own other part is no subtype of it (`Declaration::parts`).
+
+**Tested**: the declarations and the rules (`weep-syntax`, `tests/dotnet.rs`: file-scoped and
+braced namespaces, nested, generic, partial, sealed, static, `#if`), the marks both ways
+against both servers.
+
+**Seen** (`xprobe.py`, a scratch project of two files): with roslyn-ls in both skins the marks
+both ways, the tooltips ("Has 5 implementations. Click to list them", "Overrides public virtual
+string Label => "base""), a click to one target and to five, an upward click, the marks coming
+by themselves once the project is loaded, the Hierarchy tool on an interface, a class and a
+struct, opened, switched, and a row opened. With csharp-ls in the fleet skin the marks, the list
+and the hierarchy with `IDisposable` in it. Mended by this look: a row of the Hierarchy tool,
+and `go-to-super` on a type, that is a document of the server's own (`csharp:`) did nothing; it
+opens as a declaration there does, and its tooltip gives the document's name in place of the
+whole address.
+
+**Left.** A member that implements the runtime's or a package's interface (`Dispose`) gets no
+mark, neither server giving a file. Under roslyn-ls a member of a class whose base is partial is
+not found when it stands in the part without the base list. Two overloads of one count of
+parameters: the upward mark goes to the first. A line with a mark each way shows the downward
+one, as every language's. Not looked at: C# in a `.razor` file (no marks), a large solution.
+
+**Found on the way: roslyn-ls watches the whole file system.** Mended the same day: the next
+section.
+
+### The files roslyn-ls watches (2026-12-24, `lane/csharp-watch`)
+
+**Why.** For a client that does not declare `workspace/didChangeWatchedFiles`, roslyn-ls
+5.7.0 says "We are unable to use LSP file watching; falling back to our in-process watcher", and
+that watcher asks for the root of the disk with everything below it: its first
+`inotify_add_watch` is on `/` (seen under `strace`). The project load waits for it. What it
+wants is small. Offered the capability it registers, for each project, the sources under the
+project's folder (`**/*{.cs,.razor,.cshtml}`, twice), the project file,
+`obj/project.assets.json` and `obj/Debug/net10.0/<project>.GeneratedMSBuildEditorConfig.editorconfig`;
+and outside the workspace the SDK's `packs`, two `/usr` folders and `~/.nuget/packages`
+(`**/*.dll`), an SDK `.globalconfig`, analyzers and each package's assembly. All are patterns
+relative to a folder, whether or not the client says it reads those.
+
+**Measured** the same way before and after: a solution of two small projects, restored, a scratch
+`HOME`, no network, the machine otherwise at a load of 10 to 20 of its 128 threads; one run each.
+
+| | Before (its own watcher) | After (WEEP's) |
+|---|---|---|
+| inotify watches (`/proc/<pid>/fdinfo`) | 3,582,033 | 0 |
+| The projects loaded | 83.9 s | 2.8 s |
+| The first hover that knows the other project's type | 85.6 s | 4.3 s |
+| Processor time by that hover | 133 s | 7 s |
+
+The watches count against the user's one limit (4,194,304 here). A second roslyn-ls started
+beside the first got `ENOSPC` on its first watch, and so would any other program of the user's
+that watches files. In the app the solution was loaded 3.3 s after the server started, with no
+inotify watch in WEEP or any process below it.
+
+**Built.** `watched_files = true` on the row `roslyn`. What a server registers is compiled in
+`workspace/smart/watched.rs` (moved from `frameworks.rs`), and what WEEP tells comes from:
+
+- the index's difference: files created, deleted, renamed (now read off the main thread);
+- a save or a reload in WEEP, at once;
+- a look on the disk poll, off the main thread (`weep_search::followed`): a `stat` of every file
+  of the index a watcher names, so that a closed file another program wrote is told; and of each
+  file a server names exactly though the index leaves it out, there or not yet
+  (`obj/project.assets.json`). In that file's folder, where the index does not walk it (`obj`),
+  the files the watchers name are followed too: a source file a build generates there is
+  compiled and only a pattern names it. A folder of more than 2,000 entries
+  (`MAX_WALKED`) is not walked. The next look waits fifty times what the last took, a
+  second at least: 2,000 files take 4 ms, 20,000 take 44 ms (a look every 2.2 s), 100,000 take
+  0.23 s (every 11.5 s), measured in a release build.
+
+After a change is told, the open files' diagnostics are asked again of a server that answers for
+them, and what it had published by itself is dropped: csharp-ls publishes an open file again when
+another is deleted and not when it is back.
+
+**Restore.** roslyn-ls takes up a restore by itself now, one run in a terminal too: told of
+`project.assets.json` it loads that project again in 1.2 to 1.6 s. So a restore run from WEEP no
+longer starts it again; where it had named other projects that are still not restored, the next
+one is said with its Restore link (the start-again used to bring that). `servers_after_restore`
+still starts a server again where it does not hear of the restore: **FsAutoComplete**, which
+registers nothing, and roslyn-ls for a project whose `obj` lies outside the workspace or at a
+place set by `BaseIntermediateOutputPath`.
+
+**Not followed**, and dropped when a server asks: every folder and file outside the workspace.
+So an SDK or a package changed in place under a running server, and a `Directory.Build.props`
+above the workspace, are seen at the next start (a restore that brings another version of a
+package is seen: the assets file changes). Inside it: a git-ignored folder in which no file is
+named exactly (a source folder that git ignores), and what lies behind a link.
+
+**The other servers**, each run with and without the capability on a small project:
+
+| Server | Registers when offered | Watches by itself otherwise | WEEP |
+|---|---|---|---|
+| roslyn-ls 5.7.0 | as above | the whole file system | on |
+| csharp-ls 0.24.0 | `**/*.{cs,cshtml,csproj,sln,slnx}` | nothing: a file another program changed was not seen in 40 s | on (the same row): seen in under a second, a project file in 7 s |
+| basedpyright 1.39.3 | everything (`**`), the interpreter's library | nothing: a module created outside was not found in 12 s | on: 0.2 s (`docs/python.md`) |
+| Ruff 0.15.14 | `ruff.toml`, `.ruff.toml`, `pyproject.toml` | nothing: a changed line length was not read in 12 s | on: at once |
+| Tailwind's 0.14.29 | its globs | its own watcher | on before; hears of closed files changed too now |
+| FsAutoComplete 0.83.0 | nothing | 2 watches | off |
+| Svelte's 0.17.31 | sources, `json` | 7 watches, both changes tried seen | off: no gain |
+| jdtls 1.58.0 | 10 (sources, Gradle's and Maven's files, folders of its own) | nothing | on since `lane/jdt-go-watch`: 0.6 s, a Gradle file 5 s (`docs/java.md`) |
+| gopls 0.22.0 | `**/*.{go,mod,sum,work}` | nothing | on since `lane/jdt-go-watch`: 1.1 s (`docs/go.md`) |
+| rust-analyzer 2026-12-07 | sources, `Cargo.toml` and `Cargo.lock`, `rust-analyzer.toml` | its sources' folders (20 to 40 watches on a small project, 261 on WEEP's own tree) | off: no gain, a file or a `Cargo.toml` changed outside seen in 0.6 s either way |
+| harper-ls 2.3.0 | deletions of any file, offered or not | nothing | off |
+| vtsls 0.3.0 | nothing | 8 watches | off |
+| clangd 21.1.8, the HTML, CSS, JSON and ESLint servers | nothing | nothing | off |
+
+Vue's and Astro's
+servers did not start in the probe, and kotlin-lsp and Jig's were not at hand: not known.
+
+**Tested.** `csharp_servers_follow_the_files_they_are_told_of` (`weep-lsp`, against roslyn-ls
+and csharp-ls): created, changed, deleted, no inotify watch, and for roslyn-ls a restore; by a
+script against both servers also a rename, a project file edited, a restore with a package from
+a local folder. Unit tests in `followed.rs` and `watched.rs`.
+
+**Seen** in the app, each change made by another program with only `Program.cs` open: with
+roslyn-ls (Fleet's skin) `Helper.cs` deleted, created, changed and renamed, `App.csproj` edited,
+a restore outside, a generated `obj/gen/Gen.cs` changed, and WEEP's own Restore for two projects
+in turn with the one server; with csharp-ls (tui skin) deleted, created and changed. The
+notification went out 0.1 to 1 s after the change.
+
+**Left.** csharp-ls takes some 7 s to load a changed project file again and says nothing when
+done, so an open file's errors follow at its next edit or save, and it names no
+`project.assets.json`: after a restore it needs the project file touched, or Smart Mode turned
+off and on. Not checked: Windows and macOS (roslyn-ls' own watcher there), a large solution, a
+gRPC project itself (the generated file above stood for one), roslyn-ls 5.8 and 5.13.
+
 ## What makes the tools show
 
 **Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
@@ -2422,6 +2645,7 @@ CMake's and no clangd), while a configuration file with no build tool brings not
 | Thing | Shows or runs when (recommended) |
 |---|---|
 | The .NET build tool's tool, `weep/build/*` and Fleet's `dotnet/solution/*` in Goto and the keymap; reading the solution and project files | A `.sln`, `.slnx`, `.slnf`, `.csproj` or `.fsproj` in the index or root folder, never under what git ignores |
+| Package help in `Directory.Packages.props`, `Directory.Build.props` and `.targets` (the row's `manifests_beside`) | One of the files above is there too: alone they bring nothing |
 | The tool "NuGet Packages" and `weep/dotnet/packages/*` (rung 6, as joined) | The same files, or a C# or F# file: the packages' check is the build tool's "Check Packages". It runs nothing until Check Packages is pressed, and then only with `weep.nuget.registryLookups` on |
 | `weep/dotnet/restore` | A solution or project file (the build tool's own) |
 | IL and decompiled C# (`weep/dotnet/show-*`), EF Core's commands (`weep/dotnet/ef/*`) | A C# or F# file in the index |
@@ -2535,7 +2759,8 @@ To settle before the rung that needs it:
 - How many of the ~620 C# inspections outside the compiler's warnings and Unity's have a `CA`,
   `IDE` or analyzer-package twin, and how many of the ~356 context actions a Roslyn one (an
   id-by-id mapping of the probe's `raw/static/inspections-csharp.tsv`; a fixture per action).
-- Whether roslyn-ls lets a client answer its "..." refactorings' options (D.2).
+- ~~Whether roslyn-ls lets a client answer its "..." refactorings' options (D.2).~~ It does not:
+  its defaults are applied (2026-12-24).
 - ~~roslyn-ls's settings sections, its restore request, its metadata URIs, its choice among
   several solutions under `--autoLoadProjects`~~ (settled at rung 1, "Rung 1: C#'s server");
   its workspace diagnostics (seen offered, not asked).

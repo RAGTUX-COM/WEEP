@@ -975,6 +975,7 @@ macro_rules! runner {
                 )
             }),
             debug_one: |origin, test| debug_one($kind, origin, test),
+            debug_ask: None,
             claims_source: |file| claims_source($kind, file),
             from_source: |file, dir, tests| from_source($kind, file, dir, tests),
         };
@@ -1029,8 +1030,7 @@ pub fn covered(source: &Command, out: &Path) -> Result<Covered, String> {
     let at = entry_at(kind, &source.args).ok_or("no runner")?;
     let dir = out.to_string_lossy();
     let mut command = source.clone();
-    let through;
-    match kind {
+    let through = match kind {
         Kind::Vitest => {
             let flags = [
                 "--coverage.enabled".to_string(),
@@ -1038,7 +1038,7 @@ pub fn covered(source: &Command, out: &Path) -> Result<Covered, String> {
                 format!("--coverage.reportsDirectory={dir}"),
             ];
             command.args.splice(at + 1..at + 1, flags);
-            through = "vitest --coverage";
+            "vitest --coverage"
         }
         Kind::Jest => {
             let flags = [
@@ -1047,7 +1047,7 @@ pub fn covered(source: &Command, out: &Path) -> Result<Covered, String> {
                 format!("--coverageDirectory={dir}"),
             ];
             command.args.splice(at + 1..at + 1, flags);
-            through = "jest --coverage";
+            "jest --coverage"
         }
         Kind::Node => {
             let flags = [
@@ -1059,7 +1059,7 @@ pub fn covered(source: &Command, out: &Path) -> Result<Covered, String> {
                 ),
             ];
             command.args.splice(at + 1..at + 1, flags);
-            through = "node --experimental-test-coverage";
+            "node --experimental-test-coverage"
         }
         Kind::Mocha => {
             let tools = [
@@ -1089,13 +1089,13 @@ pub fn covered(source: &Command, out: &Path) -> Result<Covered, String> {
             ];
             args.append(&mut command.args);
             command.args = args;
-            through = if package == "c8" {
+            if package == "c8" {
                 "c8 mocha"
             } else {
                 "nyc mocha"
-            };
+            }
         }
-    }
+    };
     command.display = std::iter::once(command.program.as_str())
         .chain(command.args.iter().map(String::as_str))
         .collect::<Vec<_>>()

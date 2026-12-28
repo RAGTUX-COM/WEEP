@@ -542,7 +542,9 @@ files say: `python_version` and `python_full_version` from the environment's `py
 (`version` or `version_info`), else its `lib/pythonX.Y`; `sys_platform`, `platform_system`,
 `os_name` from the build; `extra`, `implementation_name`, `platform_machine` and the like are
 unknown, and a marker they decide says nothing. One that is false gets "not for Python 3.13:
-its marker" in its hint, and no installed or locked version is held against it.
+its marker" in its hint, and no installed or locked version is held against it. Since 2026-12-24
+the words name the part that left it out ("not for Linux: its marker" for a platform's;
+`spec::marker_left_out`, below).
 
 **Coverage.** Nothing built: its leftovers are `py-env`'s (`python.extraPaths`, `uv run`'s
 environment) but Windows' entry point launcher (an `.exe` with the script zipped in, which the
@@ -663,7 +665,10 @@ Decisions:
    spaces) deeper after a `:`. The lines typed so far stand above the field, coloured.
 4. **History**: Up and Down walk the entries run (a whole entry, several lines included), the
    text being typed coming back at the end of the walk; the same entry twice in a row is kept
-   once; 1000 entries a console; not kept between runs of WEEP.
+   once; 1000 entries a console. Since 2026-12-24 it is kept between runs of WEEP, a file per
+   language and workspace root (below, "2026-12-24"), unless `weep.console.keepHistory` is
+   `false`. **What is typed while an entry runs is in no history**, neither Up's nor the
+   file's (below, the same place).
 5. **Ctrl+C** with nothing selected in the field sends SIGINT to the process group: the running
    entry ends in `KeyboardInterrupt`, and what it started (`subprocess`) is interrupted too.
    Between entries the driver ignores it, and Ctrl+C drops the lines being typed. **Restart**
@@ -692,10 +697,9 @@ Decisions:
    "Python: the console").
 
 Not done: interrupting on Windows (no SIGINT for a process without a console; the console
-says so and Restart remains), completion in the field (the language server knows nothing of
-the console's namespace; a `rlcompleter` request to the driver would be the way), the
-history kept between runs, a variables view (PyCharm's), matplotlib's windows (the
-interpreter's own, untried).
+says so and Restart remains), a variables view (PyCharm's), matplotlib's windows (the
+interpreter's own, untried). Completion in the field, the history kept between runs, the
+caret's move after a send and `python.extraPaths` on Restart came on 2026-12-24 (below).
 
 ## 2026-12-22: the three passes joined (`py-int`)
 
@@ -745,6 +749,137 @@ Fleet 1.48's Breakpoints tool lists line breakpoints only and shows nothing for 
 (`rest7-fleet-bp-tool.png`), so the owner chose to hide WEEP's exception group and properties;
 the code stays compiled and tested so they can come back. `py-proj`'s filters per adapter live
 in the store and the protocol, and reach the session either way.
+
+## 2026-12-24: the leftovers and the console (`py-left`)
+
+A pass over "Left". The console's parts are common code: `repl_tool.rs` and `weep-repl`'s
+`complete`, `history` and `next_statement` name no language, and F# Interactive got the
+history and the caret's move with them.
+
+**The console.**
+
+- **Completion in the field.** Tab asks the running interpreter when the caret is at the
+  field's end, nothing runs and the text ends in a dotted name that starts with a letter or
+  `_` (`pri`, `os.pa`, `os.`; `weep_repl::complete::asks`). Anywhere else Tab indents, as
+  before. After a call or an index (`f(a).`, `d[0].`) nothing is asked: the value would have
+  to be computed, which the interpreter's own Tab does not do either. The request is a new
+  frame to the driver (`t <length>\n<text>`), answered by the frame `c` (the word, then a name
+  a line): the keywords, builtins and the live `__main__`'s names, or a value's attributes,
+  private names left out until a `_` is typed, sorted, 500 at most. **No property is
+  evaluated**: a dotted name is followed by a static look-up (`inspect.getattr_static`), which
+  runs no property, no descriptor of the user's and no `__getattr__`; so after a property
+  (`df.columns.`) no name is offered. A `__dir__` of the user's is still called. Ctrl+C ends a
+  completion that hangs there with an empty answer, the namespace kept, and until it is
+  answered the console counts as busy (not on Windows, where Restart remains). It is
+  answered while `input()` waits too. One name goes into the field at once. Several are a list
+  above the field, the text first taken as far as they all agree: typing narrows it, Up and
+  Down choose, Enter or Tab takes the chosen name, Escape closes it. Eight rows show
+  (`complete::ROWS`, an estimate). The form is the editor's completion popup's (its row height,
+  radius and colours; no new size) in the Fleet skin, rows of cells over the rule in the tui
+  skin. A console with no driver completes nothing (`Session::completes`: F# Interactive),
+  and Tab indents there.
+- **The history kept between runs**: a text file,
+  `<WEEP's config folder>/console-history/<language's id>/<the root's last folder>-<hash>.txt`, the hash the first 16
+  hexadecimal digits of the SHA-256 of the root's whole path and the folder's name flattened and
+  cut to 64 bytes, so two roots never share a file and no path is too long for a name
+  (`weep_repl::history::file`; the config folder, where the databases' `db-history/` lies: a
+  cache may be emptied, a history is the user's). An entry a line (`\n` and `\\` escaped),
+  appended as it is run, the last 1000 read when a console's tab is made; a file past 2000 lines
+  is written again with its last 1000. An entry over 16 KiB is not kept (a file's worth of code
+  sent from the editor), an answer to `input()` never (it may be a password). **The rule for what
+  is typed: a text any of which was typed, or which was entered, while an entry runs or asks is
+  never kept**, neither in the file nor for Up, whatever becomes of it (`history::Typed`). A
+  password meant for a child process (`subprocess`, `getpass` on a terminal, F#'s
+  `Console.ReadLine`) cannot be told from code typed ahead, and what the child does not read
+  runs as a failing entry later. Code typed ahead is therefore not recalled either; code sent
+  from the editor is, since it is a file's text. "rerun" of a block that was not kept does not
+  keep it. The file is made
+  with mode 0600 on Unix. WEEP's own setting `weep.console.keepHistory` (default `true`) turns
+  it off: `false` in the user's own settings or in the workspace's reads and writes no file.
+  The key has no Settings row (it works from `settings.json`): a choice for the owner.
+- **A send moves the caret** to the next statement's first line when nothing was selected
+  (`weep_repl::next_statement`: the first line after the statement sent that is not blank and
+  not a comment; `Editor::move_caret_to_line_start`), so sending again and again walks the file.
+  A selection's send leaves the caret and the selection alone.
+- **`python.extraPaths` on Restart**: the console's environment is read at every start of its
+  process (`ReplEnv`, a function, where it was a value), so Restart and the Enter after an exit
+  see a change, not only a new tab.
+- **A variables view: left out.** It does not fall out cheaply: the debugger's variable rows
+  are bound to a DAP session's `variablesReference`s (`debug_tool.rs`), and the console has no
+  such session. It would need a protocol of its own for children, paging and reprs, and a tool.
+  `dir()` and completion on the live namespace are what there is.
+
+**The marker hint's words.** `weep_pyproject::spec::marker_left_out` says which part of a
+false marker left the requirement out (`MarkerPart::Python`: the `python_*` and
+`implementation_*` variables; `Platform`: `sys_platform`, `os_name`, `platform_*`; through
+`and`, `or` and brackets, only the sides that are false). The hint reads "not for Linux: its
+marker" (`sys_platform == "win32"`), "not for Python 3.13: its marker" (`python_version <
+"3.11"`), "not for Python 3.13 on Linux: its marker" (both).
+
+**A Hatch matrix** is expanded into its environments, by Hatch's names
+(`weep_pyproject::project::matrix_names`): the `python` (or `py`) variable first with `py` in
+front, the other values through `matrix-name-format` (default `{value}`), joined with `-`,
+`<env>.` in front unless the environment is `default`, the last variable fastest, each
+`[[matrix]]` table in turn. A project shows 100 environments of its matrices at most
+(`MATRIX_LIMIT`; the product is counted, not built), and the tool's note says how many
+combinations are not shown. Each carries the table's dependencies and scripts. A script's run
+icon in the text still runs `hatch run <env>:<script>`, which Hatch runs in every one.
+Matrix `overrides` are not read (an environment's dependencies are the table's).
+
+**Another project's environment** is no longer taken for the root's:
+`weep_toolchain::python::managers::is_project` (a tool's marker, `setup.py`, `setup.cfg`,
+`requirements.txt`, a lock file, or a `pyproject.toml` with a `[project]` table; one holding
+tool configuration alone is none) keeps `detect` from looking one folder down when the root
+is itself a project. A root that is no project (a folder of scripts over `api/.venv`) still
+gets the one below.
+
+**Coverage in a uv project with no environment**: said in words. With pytest-cov or coverage
+missing, the message is "the uv project <root> has no environment yet: `uv sync` there makes
+it (WEEP makes none unasked)"; when the run goes through another interpreter that has them,
+the result's line ends "not in a uv environment (none yet: uv sync)" (`cover::
+uv_project_without_environment`). WEEP runs no `uv run` or `uv sync` of its own.
+
+**A member's install in a pip project** was already built (`py-proj`: every project of the
+workspace has its own Install row; `each_pip_project_of_a_workspace_installs_itself`). The
+line in "Left" was stale.
+
+Tests, on Linux (NixOS), all with a scratch `HOME` and XDG folders: `weep-pyproject` 58 and its
+`tests/installers.rs` 4 against Hatch 1.16.5, Poetry 2.4.1, PDM 2.27.0 and uv 0.11.21 under
+Python 3.13.18 (`nix-shell -p 'python3.withPackages(ps: [ps.pytest ps.debugpy ps.pytest-cov
+ps.coverage])' poetry pdm hatch uv basedpyright ruff pipenv`); the new one compares the tree's
+environments with the real `hatch env show --json` offline, creates `test.py<version>-4.2` and
+runs its script. `weep-toolchain` 100 there. `weep-repl` 46: completion against the real
+`python3` (names of a module, of the live namespace, private names, a name made by an earlier
+entry, while `input()` waits), the history file (kept, bounded, off), and F# Interactive against
+the real `dotnet fsi` (.NET SDK 10.0.404, offline, a scratch `DOTNET_CLI_HOME`), which now also
+checks that it is asked for no completion.
+
+Seen (`xprobe.py`, displays 320 to 323, the release build, Python 3.13.18): in the Fleet skin
+the list over the field for `os.pa`, narrowed by typing, a name taken; three sends walking
+`import os`, `def add`, `total = add(1,` (two lines) to line 10; the history of an earlier run
+on Up in a new WEEP (a two-line entry whole); after `python.extraPaths: ["vendor"]` was written
+and Restart clicked, `import vendored_mod` found. In the tui skin the list as rows of cells
+over the rule (a first draw let the transcript show through its rows: fixed, an opaque ground).
+F# Interactive on a `.fsx` file: Tab indents, two sends moved the caret from `let add` over
+`let total =` (three lines) to `printfn`, its history file written under
+`console-history/fsharp/`, Restart. The marker hints and the matrix's four environments
+(`test.py3.12-4.2` to `test.py3.13-5.0`) in `pyproject.toml` and the Python tool, both skins.
+Not seen: the coverage words (a test's), the history off by the setting (a test's), the
+tui skin's history and Restart (the same code as the Fleet skin's).
+
+## 2026-12-24: files other programs change (`lane/csharp-watch`)
+
+Neither Pyright nor Ruff's server watches files by itself, so a module another program wrote (a
+terminal, a code generator, git) was not known until the server started again. Both register
+watchers when offered `workspace/didChangeWatchedFiles`, and their rows now have
+`watched_files`: WEEP tells them of what they name in the workspace (`docs/csharp.md`, "The files
+roslyn-ls watches", has the way it is done and its cost). Against basedpyright 1.39.3 a missing import was
+right 0.2 s after its module was created, a changed module's attribute at once; Ruff 0.15.14 read
+a `pyproject.toml` again at once; without it neither was seen in 12 s. Seen in the app (Fleet's
+skin) for all three. basedpyright kept a changed `[tool.basedpyright]` table of
+`pyproject.toml` unread in one try (a rule turned on): not looked into. Not
+followed: the interpreter's own library and an environment git ignores, so a package installed
+from a terminal is seen as before, at the server's next start.
 
 ## What makes the tools show
 
@@ -874,7 +1009,9 @@ In `docs/weep-ids.md`, "The Python pack": the settings prefixes `weep.basedpyrig
 `weep.python-attach` (2026-12-22). The console (2026-12-22) adds the
 actions `weep/python/console/send`, `weep/python/console/interrupt` and
 `weep/python/console/restart` (Fleet's own `python/console/new-tool` and
-`python/console/jump-to-tool` beside them) and the console's protocol with its driver. The
+`python/console/jump-to-tool` beside them) and the console's protocol with its driver;
+2026-12-24 adds the setting `weep.console.keepHistory`, the folder `console-history/` and the
+protocol's `t` and `c` frames (those three under no language's name). The
 common tools' `layout.json` keys `buildChoicesByTool` and `exceptionBreakpoints[].adapter`
 (2026-12-22) are listed under "The common tools (M12)" there: they name no language.
 
@@ -933,6 +1070,9 @@ the run's settings while WEEP ran:
 | `exit(3)`: "Process finished with exit code 3", the hint "Enter starts a new process"; Enter: a new interpreter, a new namespace | Seen | Not seen |
 | Restart: "Restarted", a new version line | Seen | The link in the rule seen, not clicked |
 | A second console: two "Python REPL" tabs, each its own process | Seen | Seen |
+| 2026-12-24 (`pack-fixes`): `hunter2secret` typed while a `subprocess` slept: it ran as an entry (`NameError`), Up gave the entry before it, the history file does not hold it | Seen | Not seen |
+| 2026-12-24: Tab on an object whose `__dir__` sleeps 600 s, then Ctrl+C: the console goes on and `kept` still has its value | Seen | Not seen |
+| 2026-12-24: a Hatch matrix of 10,000,000 combinations: 100 rows and "9999900 more combinations of Hatch's matrix not shown" | Seen | Not seen |
 | `PYTHONPATH` from `python.extraPaths`, a chosen `.venv`, a large selection, the queue of entries sent while one runs, Windows' interrupt | Tested (library), not seen | Not seen |
 
 Found on screen and fixed the same day: Up and Down did nothing (the field takes the arrows
@@ -1032,6 +1172,9 @@ Hatch, basedpyright and Ruff on `PATH`:
 | Hatch's tree: "Install hatch env create", `default` "2 packages", `docs` "1 package, extras docs" | Seen | Seen |
 | Run icons on `[tool.pdm.scripts]` and `[tool.hatch.envs.*.scripts]` entries in `pyproject.toml` | Seen | Seen |
 | The marker hints: "not for Python 3.13: its marker" after `tomli`'s (`python_version < "3.11"`) and `colorama`'s (`sys_platform == "win32"`) | Seen | Not looked at |
+| 2026-12-24 (`py-left`): the hints by their part, "not for Linux: its marker" after `colorama`'s and "not for Python 3.13…" after `tomli`'s; a Hatch matrix's four environments in the Python tool | Seen | Seen |
+| 2026-12-24: the console's completion list (opened, narrowed, a name taken) | Seen | Seen |
+| 2026-12-24: sends walking the file's statements; the history of an earlier run on Up; `python.extraPaths` after Restart | Seen | Not looked at (the Fleet skin's code) |
 | A script added to `pyproject.toml` from the terminal (the tree unchanged, the corner's Reload Projects shown), then the requirements file's install run from its row: when it ended the tree held the new script | Seen | Seen |
 | `poetry install` run from its row with `poetry.executable` set; PDM's and Hatch's installs run from the tree | Tested (the row's program; the installers against the real tools), not seen | Not seen |
 
@@ -1051,7 +1194,7 @@ basedpyright or Ruff.
 
 ## Left
 
-What truly remains of the pack, as of 2026-12-22:
+What truly remains of the pack, as of 2026-12-24:
 
 - **Windows and macOS**: nothing of the pack has run on either (the layouts `Scripts`,
   `Lib/site-packages` and `.exe` are in the code). For Windows it compiles and its gpui-free
@@ -1062,34 +1205,26 @@ What truly remains of the pack, as of 2026-12-22:
   `~/.virtualenvs`, the terminal's `PATH`, debugpy's install into WEEP's folder (uv's
   `Scripts`, a `.exe` interpreter), the console's interrupt (no SIGINT for a process without a
   console there: the console says so and Restart remains), an entry point's `.exe` launcher
-  run as a zip under Coverage.
+  run as a zip under Coverage, and (item 14, 2026-12-24) the console's history file
+  and its completion there.
 
 The small leftovers, each named by the pass that left it:
 
 - Rung 5's manifest help: the five items listed in its part (above) stay out, the owner's
-  decision of 2026-12-22. The marker hint says "not for Python 3.13" for a platform marker too (`sys_platform ==
-  "win32"`): its words name the interpreter whatever part of the marker left it out
-  (`py-int`, seen).
+  decision of 2026-12-22.
 - The project (`py-proj`): Poetry's, PDM's and Hatch's installs with packages to fetch were not
   run (the tests' groups are empty: no network); PDM's `--without` leaving a group out is read
-  from its help, not seen; a Hatch matrix (`[[tool.hatch.envs.<env>.matrix]]`) is not
-  expanded (its environment shows once, by its own name); PDM's and Hatch's scripts are run,
-  not debugged (they are command lines of their tools); a member's install in a pip project.
-- Coverage (`py-env`): a uv project with no environment at all (`uv run` would make one; WEEP
-  runs the detected interpreter).
-- The console (`py-repl`): Fleet's own console was not seen (it needs Fleet's IntelliJ backend:
-  a machine with it, or the network for its download, and a probe there); completion in the
-  field; the history kept between runs; a variables view; a send that moves the caret to the
-  next statement. Its `PYTHONPATH` (`python.extraPaths`) is read when the tab is made: a change
-  reaches a new console, not a Restart (`py-int`).
+  from its help, not seen; a Hatch matrix's `overrides` are not read (`py-left`); PDM's and
+  Hatch's scripts are run, not debugged (they are command lines of their tools).
+- The console: Fleet's own console was not seen (it needs Fleet's IntelliJ backend: a machine
+  with it, or the network for its download, and a probe there); a variables view (`py-left`
+  says why above); completion after a call or an index and inside a string or a path; a
+  Settings row for `weep.console.keepHistory`.
 - Environments (`py-env`): Hatch's environments only through the probe (none from files); the
   terminal's plain activation leaves the prompt's `(name)`, `deactivate` and conda's
   `activate.d` scripts out (decision 5 of "Environments and paths"); Fleet's own forms for the
   Settings rows of `python.extraPaths`, `python.useCommonExtraPaths` and the three executable
-  keys were not seen, so the keys work from `settings.json` alone and have no row. With the
-  root's Poetry environment gone, discovery took the `api` folder's pipenv environment (one
-  folder down) for the root (`py-int`, seen): by the detection's order, but a project's own
-  environment for another project's files.
+  keys were not seen, so the keys work from `settings.json` alone and have no row.
 - The Breakpoints tool's exception group stays hidden (`SHOW_BREAKPOINT_EXTRAS`, the owner's
   choice of the twenty-fourth pass: "2026-12-22: the three passes joined"), so each adapter's
   own filter rows are built and tested, not seen.

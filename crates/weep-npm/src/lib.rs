@@ -19,6 +19,9 @@
 //!   (the package, its scripts, its workspaces' packages nested), and the
 //!   places in its text that start a script (the gutter's run icons).
 //!
+//! - [`check`]: what the project's own checker prints (`tsc`, `vue-tsc`,
+//!   `svelte-check`, `astro check`) as findings for the Problems tool.
+//!
 //! The package manager of a package and the `npm` row a script starts
 //! are `weep_run::node`'s; npm's version ranges are
 //! `weep_toolchain::node::range`'s.
@@ -27,6 +30,7 @@
 //! the name the language table gives (`npm`), beside
 //! `weep_cargo::build_tool` and `weep_crates::help`.
 
+pub mod check;
 pub mod cover;
 pub mod help;
 pub mod installed;

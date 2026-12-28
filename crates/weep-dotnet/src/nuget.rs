@@ -184,11 +184,20 @@ pub fn config_files(dir: &Path, user: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
-/// The user's own NuGet configuration file.
+/// The user's own NuGet configuration file. `dotnet` takes
+/// `DOTNET_CLI_HOME` for its home before `HOME` (`dotnet nuget config
+/// paths` of SDK 10.0.404 names the file under it).
 pub fn user_config() -> Option<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    user_config_from(|name| std::env::var_os(name))
+}
+
+fn user_config_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let var = |name: &str| var(name).filter(|v| !v.is_empty());
     if cfg!(windows) {
         return var("APPDATA").map(|d| PathBuf::from(d).join("NuGet").join("NuGet.Config"));
+    }
+    if let Some(home) = var("DOTNET_CLI_HOME").map(PathBuf::from) {
+        return Some(home.join(".nuget").join("NuGet").join("NuGet.Config"));
     }
     let home = var("HOME").map(PathBuf::from)?;
     let classic = home.join(".nuget").join("NuGet").join("NuGet.Config");
@@ -464,6 +473,25 @@ mod tests {
             ["xunit", "xunit.core"]
         );
         assert!(cached_versions(&root.join("pk"), "../etc").is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_user_config_follows_dotnets_own_home() {
+        let at = |vars: &[(&str, &str)]| {
+            user_config_from(|name| {
+                vars.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            })
+        };
+        let file = |home: &str| Some(PathBuf::from(home).join("NuGet/NuGet.Config"));
+        assert_eq!(at(&[("HOME", "/no/such/h")]), file("/no/such/h/.config"));
+        let both = [("HOME", "/no/such/h"), ("DOTNET_CLI_HOME", "/no/such/c")];
+        assert_eq!(at(&both), file("/no/such/c/.nuget"));
+        let empty = [("HOME", "/no/such/h"), ("DOTNET_CLI_HOME", "")];
+        assert_eq!(at(&empty), file("/no/such/h/.config"));
+        assert_eq!(at(&[]), None);
     }
 
     /// Windows: the user's file is `%APPDATA%\NuGet\NuGet.Config`, as

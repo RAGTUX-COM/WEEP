@@ -296,15 +296,31 @@ impl Workspace {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        let title = title.into();
+        if !self.offer_restore(level, title.clone(), &text, cx) {
+            self.notify(level, title, Some(text), cx);
+        }
+    }
+
+    /// [`Workspace::notify_restorable`]'s card with its Restore link,
+    /// where `text` names a project to restore and its build tool is
+    /// here; `false`, and nothing shown, for any other words.
+    pub(super) fn offer_restore(
+        &mut self,
+        level: Level,
+        title: SharedString,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let here = self
             .present
             .build_tools()
             .iter()
             .any(|t| t.id == weep_dotnet::DOTNET.id);
-        let Some(target) = weep_run::dotnet::restore_target(&text).filter(|_| here) else {
-            self.notify(level, title, Some(text), cx);
-            return;
+        let Some(target) = weep_run::dotnet::restore_target(text).filter(|_| here) else {
+            return false;
         };
+        let text = text.to_string();
         let ws = cx.entity().downgrade();
         let restore: crate::notifications::LinkFn = std::rc::Rc::new(move |_, cx| {
             let target = target.clone();
@@ -318,6 +334,7 @@ impl Workspace {
             let id = n.push_linked(level, title, Some(text), ("Restore".into(), restore), cx);
             n.show_whole(id);
         });
+        true
     }
 
     /// Fleet's two build keys laid on a `weep.dotnet-build` row's command:

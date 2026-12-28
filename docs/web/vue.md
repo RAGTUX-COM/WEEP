@@ -125,9 +125,20 @@ did not notice.
 **Merging.** The base lane asked hover and declaration in turn and gathered completion. The plan
 wanted references as a union; with 3.4.1 the Vue server answers none, so vtsls' list is the
 union, but find usages now asks every server that says it answers and lays the answers together
-(general: nothing of Vue in it), so a server that does answer is not lost. Rename stays with the
-first server that answers (two servers' edits are not merged); here that is vtsls, which renames
-across both kinds of file.
+(general: nothing of Vue in it), so a server that does answer is not lost. Rename is one
+server's: vtsls', which renames across both kinds of file, and the Vue server's where vtsls
+refuses (an element's tag, a custom property). Inlay hints are both servers' laid together
+(2026-12-27, `frameworks.md`, "Several servers on one file").
+
+**A tag's completion.** This record said the names beside the components at `<My`
+(`vModelDynamic`) were vtsls'. They are not: vtsls answers nothing at a tag's name. The Vue
+server asks vtsls for every export that could be imported (`_vue:getAutoImportSuggestions`) and
+offers them all, a component already imported once more. It marks each in the item's data
+(`__vue__autoImport`), and the `vue` row names the mark (`Server::tag_imports`): at a tag's name
+a marked item stays only when it could name a component (a capital first, or a hyphen) and no
+other item has its name (`weep_lsp::tags`). A class such as `VueElement` passes that rule. The
+rest stays as the server gives it: `summary` is an HTML element, and the script's own names
+(`count`, `ref`) carry no mark.
 
 **Diagnostics laid together.** On screen (`web-vue.json`) the component shows 2 problems for its
 2 faults (`v-else`, `nope`) and 3 once ` v-` is typed: the compiler's `v-else` error reached the
@@ -164,7 +175,7 @@ lane, scratch `HOME`, XDG cache and npm cache; vtsls 0.3.0 from nixpkgs and
 | The component's colours, the same as Fleet's (above) | Seen (displays 240 and 242, `fleet-vue` scene in the lane's scratch folder) | Seen |
 | The template's problems inline (`v-else` from the compiler) and counted (`nope`) | Seen | Seen |
 | Show Documentation on `count` in `{{ }}`: `(property) count: number` | Seen | Not seen |
-| The template's completion of `<My`: `MyButton` first, then vtsls' names | Seen | Seen |
+| The template's completion of `<My`: `MyButton` first, then exports to import (gone since 2026-12-27) | Seen | Seen |
 | A directive's completion of ` v-` | Seen | Not seen |
 | Find usages of `useCount` from the component: "5 in 3 files" (`App.vue`, `main.ts`, `store.ts`) | Seen | Not seen |
 | Vue's server without vtsls: said once | Seen | Not seen |
@@ -232,8 +243,7 @@ Nothing was written to the scratch homes.
 ## Left, and out
 
 - Left: the `v-bind` green and the template's entities (above); `<template lang="pug">` (no
-  layer, no grammar); the vtsls names among the template's completion of a tag (`vModelDynamic`,
-  `summary`…): vtsls answers at a tag's place too and the base lane's gathering shows both
-  servers' items; the components of a Vue 2 `components` option.
+  layer, no grammar); the script's own names among the completion of a tag (above); the
+  components of a Vue 2 `components` option.
 - Out: Vue 2.6 and older; Nuxt's auto-imports beyond what the servers do; `vue-tsc`
-  (decision 10).
+  (decision 10; built since, `docs/web/checkers.md`).

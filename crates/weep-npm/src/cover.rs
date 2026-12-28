@@ -14,6 +14,7 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use weep_cargo::build::{Coverage, Coverer};
+use weep_cargo::command::{Output, Processes, Show};
 use weep_cargo::{coverage, project};
 use weep_run::testing::web;
 use weep_run::RunConfig;
@@ -51,12 +52,8 @@ fn scratch() -> PathBuf {
 
 /// The last lines a run printed that say something: what a failed run
 /// is told by.
-fn last_words(stdout: &[u8], stderr: &[u8]) -> String {
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(stdout),
-        String::from_utf8_lossy(stderr)
-    );
+fn last_words(output: &Output) -> String {
+    let text = format!("{}\n{}", output.stdout, output.stderr);
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim_end)
@@ -68,7 +65,12 @@ fn last_words(stdout: &[u8], stderr: &[u8]) -> String {
 
 /// Runs the row `args` holds (else every test of the project at `root`)
 /// under coverage. Blocking.
-fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Coverage, String> {
+fn cover(
+    root: &Path,
+    _output: Option<&Path>,
+    args: &[String],
+    processes: &dyn Processes,
+) -> Result<Coverage, String> {
     let config = match args.first() {
         Some(row) => serde_json::from_str::<RunConfig>(row).map_err(|e| e.to_string())?,
         None => web::whole_project(root, root)
@@ -77,29 +79,20 @@ fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Coverag
     let source = config.command(root, None)?;
     let out = scratch();
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let result = run(&source, &out);
+    let result = run(&source, &out, processes);
     let _ = std::fs::remove_dir_all(&out);
     result
 }
 
-fn run(source: &weep_run::Command, out: &Path) -> Result<Coverage, String> {
+fn run(
+    source: &weep_run::Command,
+    out: &Path,
+    processes: &dyn Processes,
+) -> Result<Coverage, String> {
     let covered = web::covered(source, out)?;
     let command = &covered.command;
-    let mut process = weep_toolchain::command(&command.program, &command.args, &command.cwd);
-    process
-        .current_dir(&command.cwd)
-        .envs(command.env.iter().map(|(k, v)| (k, v)))
-        .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW
-        process.creation_flags(0x0800_0000);
-    }
-    let output = process
-        .output()
-        .map_err(|e| format!("{}: {e}", command.program))?;
-    let said = last_words(&output.stdout, &output.stderr);
+    let output = processes.run(&command.into(), Show::All)?;
+    let said = last_words(&output);
     let Ok(text) = std::fs::read_to_string(&covered.lcov) else {
         // No report: the runner's own words say why (a coverage package
         // that is not installed, a project that does not load).
@@ -118,7 +111,7 @@ fn run(source: &weep_run::Command, out: &Path) -> Result<Coverage, String> {
     Ok(Coverage {
         files: project::file_hits(&report),
         through: covered.through,
-        tests_failed: (!output.status.success()).then_some(said),
+        tests_failed: (!output.success).then_some(said),
     })
 }
 
@@ -128,6 +121,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::sync::OnceLock;
+    use weep_cargo::command::Unwatched;
 
     #[test]
     fn only_test_rows_are_covered() {
@@ -161,12 +155,12 @@ mod tests {
             r#"{"devDependencies":{"mocha":"*"}}"#,
         )
         .unwrap();
-        let error = (COVERER.run)(root, None, &[]).unwrap_err();
+        let error = (COVERER.run)(root, None, &[], &Unwatched).unwrap_err();
         assert!(error.contains("needs c8 or nyc"), "{error}");
         assert!(!root.join("node_modules/c8").exists());
         // A project that names no runner.
         let bare = tempfile::tempdir().unwrap();
-        let error = (COVERER.run)(bare.path(), None, &[]).unwrap_err();
+        let error = (COVERER.run)(bare.path(), None, &[], &Unwatched).unwrap_err();
         assert!(error.starts_with("No test runner is named in"), "{error}");
     }
 
@@ -356,7 +350,7 @@ mod tests {
         row["environment"] = json!(fixture.env);
         row["name"] = json!("cover");
         let args = (COVERER.args)(&row).expect("a test row");
-        let coverage = (COVERER.run)(&fixture.root, None, &args)?;
+        let coverage = (COVERER.run)(&fixture.root, None, &args, &Unwatched)?;
         let file = fixture.root.join(folder).join("sign.js");
         let lines = coverage
             .files

@@ -329,3 +329,50 @@ fn search_match_objects() {
         vec![Effect::Error("E35: No previous regular expression".into())]
     );
 }
+
+/// `gU`, `gu` and `g~` as Vim 9.2 and Neovim 0.12 do them: a char for a
+/// char, so what Unicode writes as several stays (`ß` has a capital).
+#[test]
+fn a_case_is_one_char_for_one() {
+    for (text, upper, lower, toggled) in [
+        ("straße", "STRAẞE", "straße", "STRAẞE"),
+        ("STRAẞE", "STRAẞE", "straße", "straße"),
+        ("ﬁn ŉ", "ﬁN ŉ", "ﬁn ŉ", "ﬁN ŉ"),
+        ("İı", "İI", "iı", "iI"),
+        ("ᾳᾀᾼ", "ᾼᾈᾼ", "ᾳᾀᾳ", "ᾼᾈᾳ"),
+        ("ÿΣ", "ŸΣ", "ÿσ", "Ÿσ"),
+    ] {
+        for (keys, want) in [("gUU", upper), ("guu", lower), ("g~~", toggled)] {
+            let mut run = Run::new(&format!("|{text}"));
+            run.keys(keys);
+            assert_eq!(run.editor.buffer.text(), want, "{text} {keys}");
+        }
+    }
+    // `:s` has no capital for `ß`.
+    let mut run = Run::new("|straße ﬁ");
+    run.keys(":s/.*/\\U&/<cr>");
+    assert_eq!(run.editor.buffer.text(), "STRAßE ﬁ");
+}
+
+/// Several carets whose commands reach the same text do it once.
+#[test]
+fn carets_that_share_text_change_it_once() {
+    for (text, keys, want) in [
+        ("ab c|d|e| fg\n", "i<C-w><esc>", "ab  fg\n"),
+        ("ab c|d|e fg\n", "i<C-u><esc>", "e fg\n"),
+        ("|a| b|\nc\n", ">>", "    a b\nc\n"),
+        ("    |a| b|\nc\n", "<<", "a b\nc\n"),
+        ("|a|\nb\nc\n", ">j", "    a\n    b\nc\n"),
+        ("|a  b| c\n", "gqq", "a b c\n"),
+        ("|a  b| c\nd\n|e\nf\n", "gqj", "a b c d\ne f\n"),
+        ("|a  b| c\n", "Vrx", "xxxxxx\n"),
+        ("|1 b| 2\n", "V<C-a>", "2 b 2\n"),
+    ] {
+        let mut run = Run::new(text);
+        let before = run.editor.buffer.text();
+        run.keys(keys);
+        assert_eq!(run.editor.buffer.text(), want, "{text:?} {keys}");
+        run.keys("u");
+        assert_eq!(run.editor.buffer.text(), before, "{text:?} {keys}u");
+    }
+}

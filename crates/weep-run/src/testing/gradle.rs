@@ -1061,6 +1061,7 @@ pub const GRADLE_TEST: Runner = Runner {
         Some(Box::new(GradlePlan::new(command, script.as_deref())) as Box<dyn Plan>)
     }),
     debug_one,
+    debug_ask: None,
     claims_source,
     from_source,
 };

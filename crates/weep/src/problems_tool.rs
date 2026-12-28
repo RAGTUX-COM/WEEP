@@ -44,14 +44,15 @@
 use crate::assets::{file_icon, icon};
 use crate::document::Severity;
 use crate::editor::corner::kind_icon;
-use crate::editor::problems::{one_line, problem_sort, severity_glyph_text};
+use crate::editor::problems::{one_line, problem_sort, severity_glyph_text, text_width};
 use crate::editor::EditorView;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
+use crate::label::fitted;
 use crate::problem_store::{
     file_label, rows, show_rows, Counts, Entry, FileProblems, Filter, Kind, Row, Shown,
 };
-use crate::rust_tools::ToolShell;
+use crate::rust_tools::{header_form, measure_width, HeaderForm, ToolShell};
 use crate::scrollbar::scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
@@ -105,6 +106,8 @@ pub struct ProblemsTool {
     sort_anchor: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The same for the Show button.
     show_anchor: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The fleet skin's width as last laid out, for the header's form.
+    width: Rc<std::cell::Cell<f32>>,
     /// Editor Preview is on.
     previewing: bool,
     /// The preview: the file it shows and its read-only view.
@@ -134,6 +137,41 @@ fn tui_preview_cols(cols: usize) -> Option<(usize, usize)> {
     let list = cols.saturating_sub(1) / 2;
     let preview = cols.saturating_sub(1 + list);
     (list >= LEAST && preview >= LEAST).then_some((list, preview))
+}
+
+/// The header's three buttons in the tui skin: the word, the glyph.
+const TUI_WORDS: [&str; 3] = ["[Show]", "[Preview]", "[Sort]"];
+const TUI_GLYPHS: [&str; 3] = ["[◉]", "[◫]", "[≡]"];
+const TUI_BARE: [&str; 3] = ["◉", "◫", "≡"];
+
+/// The tui header's form in `cols` cells, whichever is the widest that
+/// fits: whether the counts keep their words (else `✗ 2`), and the
+/// buttons. `words` and `short` are the counts' cells, the two after each
+/// included; a blank cell stands at the row's ends and before each button.
+fn tui_header_form(cols: usize, words: usize, short: usize) -> (bool, &'static [&'static str; 3]) {
+    let fits = |counts: usize, buttons: &[&str; 3]| {
+        let buttons: usize = buttons.iter().map(|b| 1 + Cell::text_cols(b)).sum();
+        1 + counts + buttons < cols
+    };
+    // Before the first layout nothing is known: the ordinary form.
+    if cols == 0 || fits(words, &TUI_WORDS) {
+        (true, &TUI_WORDS)
+    } else if fits(words, &TUI_GLYPHS) {
+        (true, &TUI_GLYPHS)
+    } else if fits(short, &TUI_GLYPHS) {
+        (false, &TUI_GLYPHS)
+    } else {
+        (false, &TUI_BARE)
+    }
+}
+
+/// A kind's glyph in the tui header's short counts.
+fn kind_glyph(kind: Kind) -> &'static str {
+    severity_glyph_text(match kind {
+        Kind::Error => Severity::Error,
+        Kind::Warning => Severity::Warning,
+        Kind::Other => Severity::Weak,
+    })
 }
 
 impl EventEmitter<ProblemsEvent> for ProblemsTool {}
@@ -202,6 +240,7 @@ impl ProblemsTool {
             reveal: false,
             sort_anchor: Default::default(),
             show_anchor: Default::default(),
+            width: Default::default(),
             previewing: false,
             preview: None,
             preview_place: None,
@@ -586,18 +625,22 @@ fn fleet_row(ix: usize, row: &Row, c: &RowContext) -> AnyElement {
                         )
                         .child(icon(file_icon(&name), m.icon_size, theme.icon_primary))
                         .child(
+                            // The folder's box is what is left of the row
+                            // (its basis is nothing), so the name is cut
+                            // only once the folder is gone.
                             div()
-                                .flex_shrink_0()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .text_color(theme.list_text)
-                                .child(SharedString::from(name)),
+                                .child(fitted(name)),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .truncate()
+                                .overflow_hidden()
                                 .text_color(theme.list_text_secondary)
-                                .child(SharedString::from(folder)),
+                                .child(fitted(folder).vanishing()),
                         )
                         .child(secondary(count.to_string())),
                 )
@@ -614,14 +657,33 @@ fn fleet_row(ix: usize, row: &Row, c: &RowContext) -> AnyElement {
                         .pl(px(m.debug_row_pad + m.debug_indent))
                         .child(kind_icon(e.shown_kind(), theme, m))
                         .child(
+                            // The place always; who reports it while the
+                            // message keeps half of what is left, as the
+                            // grid's rows.
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .truncate()
-                                .text_color(theme.list_text)
-                                .child(SharedString::from(one_line(&e.message))),
+                                .flex()
+                                .gap(px(m.debug_chevron_gap))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_color(theme.list_text)
+                                        .child(SharedString::from(one_line(&e.message))),
+                                )
+                                .when(!origin.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .max_w(gpui::relative(0.5))
+                                            .overflow_hidden()
+                                            .text_color(theme.list_text_secondary)
+                                            .child(fitted(origin).vanishing()),
+                                    )
+                                }),
                         )
-                        .when(!origin.is_empty(), |d| d.child(secondary(origin)))
                         .child(secondary(e.place())),
                 )
                 .into_any_element()
@@ -644,6 +706,29 @@ impl ProblemsTool {
             self.scroll
                 .scroll_to_item(self.selected, gpui::ScrollStrategy::Nearest);
         }
+        let numbers = {
+            let tag = |text: &str| {
+                let weight = gpui::FontWeight::NORMAL;
+                let text = f32::from(text_width(text, weight, m.ui_font_size, &theme, window));
+                (text + 2. * m.file_status_tag_pad_x).max(m.file_status_size) + m.problems_tag_gap
+            };
+            let (mut words, mut numbers) = (0., 0.);
+            for kind in Kind::ALL {
+                let n = self.counts.get(kind);
+                if n > 0 {
+                    words += tag(&kind.counted(n));
+                    numbers += tag(&n.to_string());
+                }
+            }
+            let room = match self.width.get() {
+                w if w > 0. => (w - 2. * (m.panel_pad_x + m.debug_section_pad_x)).max(1.),
+                _ => 0.,
+            };
+            let buttons = 3. * m.file_status_size + 2. * m.problems_tag_gap;
+            // The spacer between the tags and the buttons has a gap too.
+            let gap = m.problems_tag_gap;
+            header_form(room, words, numbers, gap, buttons) != HeaderForm::Words
+        };
         // The widget's tags (its `box_20`), one per kind that has a
         // problem; a kind the filter leaves out keeps its words without
         // the fill.
@@ -653,6 +738,18 @@ impl ProblemsTool {
             .map(|kind| {
                 let (bg, hovered, text) = tag_colors(kind, &theme);
                 let shown = self.filter.shows(kind);
+                let counted = kind.counted(self.counts.get(kind));
+                // Folded to its number, the tag's words are its tooltip's.
+                let tip = match (kind, shown) {
+                    (Kind::Error, _) => String::new(),
+                    (_, true) => "Hide".to_string(),
+                    (_, false) => "Show".to_string(),
+                };
+                let tip = match (numbers, tip.is_empty()) {
+                    (false, _) => tip,
+                    (true, true) => counted.clone(),
+                    (true, false) => format!("{tip} {counted}"),
+                };
                 let toggle = entity.clone();
                 div()
                     .id(ElementId::NamedInteger("problems-kind".into(), kind as u64))
@@ -674,14 +771,17 @@ impl ProblemsTool {
                                 .text_color(theme.text_tertiary)
                         }
                     })
+                    .when(!tip.is_empty(), |d| d.tooltip(Tooltip::text(tip)))
                     .when(kind != Kind::Error, |d| {
-                        d.cursor_pointer()
-                            .tooltip(Tooltip::text(if shown { "Hide" } else { "Show" }))
-                            .on_click(move |_, _, cx| {
-                                toggle.update(cx, |this, cx| this.toggle_kind(kind, cx));
-                            })
+                        d.cursor_pointer().on_click(move |_, _, cx| {
+                            toggle.update(cx, |this, cx| this.toggle_kind(kind, cx));
+                        })
                     })
-                    .child(SharedString::from(kind.counted(self.counts.get(kind))))
+                    .child(SharedString::from(if numbers {
+                        self.counts.get(kind).to_string()
+                    } else {
+                        counted
+                    }))
             });
         // A header button: the widget's sliders button's box, filled while
         // `on`, where it is laid out kept in `anchor` for its menu.
@@ -820,8 +920,10 @@ impl ProblemsTool {
         let bounds = self.body_bounds.clone();
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
+            .child(measure_width(&self.width))
             .child(header)
             .child(
                 div()
@@ -872,6 +974,15 @@ impl ProblemsTool {
         }
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
+        let present = || Kind::ALL.into_iter().filter(|k| self.counts.get(*k) > 0);
+        let short = |kind: Kind| format!("{} {}", kind_glyph(kind), self.counts.get(kind));
+        let (words, buttons) = tui_header_form(
+            all_cols,
+            present()
+                .map(|k| Cell::text_cols(&k.counted(self.counts.get(k))) + 2)
+                .sum(),
+            present().map(|k| Cell::text_cols(&short(k)) + 2).sum(),
+        );
         let tags = Kind::ALL
             .into_iter()
             .filter(|kind| self.counts.get(*kind) > 0)
@@ -897,10 +1008,15 @@ impl ProblemsTool {
                                 toggle.update(cx, |this, cx| this.toggle_kind(kind, cx));
                             })
                     })
-                    .child(SharedString::from(kind.counted(self.counts.get(kind))))
+                    .child(SharedString::from(if words {
+                        kind.counted(self.counts.get(kind))
+                    } else {
+                        short(kind)
+                    }))
             });
         let word = |id: &'static str,
                     text: &'static str,
+                    title: &'static str,
                     on: bool,
                     anchor: Option<Rc<std::cell::Cell<Bounds<Pixels>>>>| {
             div()
@@ -915,6 +1031,7 @@ impl ProblemsTool {
                 })
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.list_bg_hovered))
+                .when(buttons != &TUI_WORDS, |d| d.tooltip(Tooltip::text(title)))
                 .children(anchor.map(|anchor| {
                     canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
                         .absolute()
@@ -931,26 +1048,39 @@ impl ProblemsTool {
             .whitespace_nowrap()
             .overflow_hidden()
             .child(div().w(px(cell.w)).flex_shrink_0())
-            .children(tags)
-            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .overflow_hidden()
+                    .children(tags),
+            )
             .child(
                 word(
                     "problems-show",
-                    "[Show]",
+                    buttons[0],
+                    "Show",
                     false,
                     Some(self.show_anchor.clone()),
                 )
                 .on_click(move |_, _, cx| show.update(cx, |this, cx| this.show_menu(cx))),
             )
             .child(
-                word("problems-preview", "[Preview]", self.previewing, None).on_click(
-                    move |_, _, cx| preview.update(cx, |this, cx| this.toggle_preview(cx)),
-                ),
+                word(
+                    "problems-preview",
+                    buttons[1],
+                    "Editor Preview",
+                    self.previewing,
+                    None,
+                )
+                .on_click(move |_, _, cx| preview.update(cx, |this, cx| this.toggle_preview(cx))),
             )
             .child(
                 word(
                     "problems-sort",
-                    "[Sort]",
+                    buttons[2],
+                    "Sort by",
                     false,
                     Some(self.sort_anchor.clone()),
                 )
@@ -1094,5 +1224,19 @@ mod tests {
         assert_eq!(tui_preview_cols(101), Some((50, 50)));
         assert_eq!(tui_preview_cols(100), Some((49, 50)));
         assert_eq!(tui_preview_cols(40), None);
+    }
+
+    #[test]
+    fn a_narrow_grids_header_folds_its_buttons_then_its_counts() {
+        // "2 errors  1 warning  3 weak warnings  " and `✗ 2  ▲ 1  △ 3  `.
+        let form = |cols| tui_header_form(cols, 38, 15);
+        assert_eq!(form(0), (true, &TUI_WORDS));
+        assert_eq!(form(64), (true, &TUI_WORDS));
+        assert_eq!(form(63), (true, &TUI_GLYPHS));
+        assert_eq!(form(52), (true, &TUI_GLYPHS));
+        assert_eq!(form(42), (false, &TUI_GLYPHS));
+        assert_eq!(form(29), (false, &TUI_GLYPHS));
+        // The least panel.
+        assert_eq!(form(22), (false, &TUI_BARE));
     }
 }

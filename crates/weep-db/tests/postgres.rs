@@ -183,6 +183,8 @@ fn postgres_sessions() {
     kept_results(&server);
     ddl(&server);
     join_hints(&server);
+    common::plans::plans(&|options| open(&server, options), &Driver::Postgresql);
+    common::plans::values(&|options| open(&server, options), &Driver::Postgresql);
 }
 
 fn join_hints(server: &Server) {

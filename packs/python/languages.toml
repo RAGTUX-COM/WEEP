@@ -45,6 +45,9 @@ programs = [
 ]
 root_markers = ["pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg"]
 roots = "workspace"
+# It watches nothing itself: a module another program writes is found only
+# when WEEP tells it (`docs/python.md`, "Files other programs change").
+watched_files = true
 settings = "weep.basedpyright"
 section = "basedpyright"
 more_sections = [
@@ -83,6 +86,8 @@ name = "Ruff"
 programs = [{ name = "ruff", args = ["server"] }]
 root_markers = ["pyproject.toml", "ruff.toml", ".ruff.toml"]
 roots = "workspace"
+# `ruff.toml` and `pyproject.toml` read again when they change.
+watched_files = true
 settings = "weep.ruff"
 section = ""
 init_settings_at = "settings"

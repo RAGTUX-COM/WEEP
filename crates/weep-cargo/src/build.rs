@@ -18,6 +18,7 @@
 //! [`discover`] and [`uncovered`] say which manifests of a workspace are
 //! read: every one a project read before does not already cover.
 
+use crate::command::Processes;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -184,6 +185,16 @@ pub trait Project: Send + Sync + std::fmt::Debug {
     /// member's), so that it is not read again as a project of its own.
     fn covers(&self, manifest: &Path) -> bool;
 
+    /// The folder of the project's own part that `file` lies in, where
+    /// the project is several parts the tool's commands run in one at a
+    /// time (a workspace file over its members): a run of everything that
+    /// no row gives a folder starts there for the active file, not at the
+    /// root, where it would take every part at once and fail with any one
+    /// of them. `None`: the project is one part, or the file is in none.
+    fn part_of(&self, _file: &Path) -> Option<PathBuf> {
+        None
+    }
+
     /// Where the build tool builds (cargo's target directory).
     fn output_dir(&self) -> Option<PathBuf> {
         None
@@ -316,8 +327,10 @@ pub struct Coverage {
     pub tests_failed: Option<String>,
 }
 
-/// A coverage run: the project's root, where it builds, the arguments.
-pub type CoverageRun = fn(&Path, Option<&Path>, &[String]) -> Result<Coverage, String>;
+/// A coverage run: the project's root, where it builds, the arguments,
+/// and what starts its processes (every one that may take long).
+pub type CoverageRun =
+    fn(&Path, Option<&Path>, &[String], &dyn Processes) -> Result<Coverage, String>;
 
 /// A build tool whose compiler and checkers print their findings as text
 /// lines `<file>:<line>[:<column>]: <message>`, the file relative to the

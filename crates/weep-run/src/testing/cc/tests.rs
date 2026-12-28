@@ -237,11 +237,12 @@ fn a_plan_asks_the_launcher_for_markers_and_rewrites_the_programs_arguments() {
         Call::parse(&rerun.source().args).unwrap().args,
         ["-j", "8", "-R", r"^(d\.Math\.Subs|gt)$"]
     );
-    // The listing asks ctest itself, which needs no build.
+    // The listing asks ctest through the launcher, which builds nothing.
     let list = plan.list().unwrap();
-    assert_eq!(list.command().program, "ctest");
+    let asked = Call::parse(&list.command().args).unwrap();
+    assert_eq!(asked.action, Action::CtestList);
     assert_eq!(
-        list.command().args,
+        asked.args,
         ["--show-only=json-v1", "--test-dir", "/w/build"]
     );
     // A binary started directly: its own arguments, no markers.
@@ -478,6 +479,7 @@ fn one_test_is_debugged_as_a_row_of_its_runs_kind() {
         working_dir: Some("/w".into()),
         environment: vec![("B".into(), "2".into())],
         disabled: false,
+        own: None,
         location: None,
     }];
     let row = ctest_row(&listed, "passes", Path::new("/w/build"), &origin).unwrap();
@@ -620,6 +622,18 @@ fn run(plan: &dyn Plan, tree: &mut TestTree, rerun: Rerun) -> Vec<String> {
         }
     };
     tree.begin_run(rerun);
+    let listing = Call::parse(&plan.command().args).filter(|c| c.action == Action::CtestList);
+    if let Some(call) = listing {
+        // The launcher's own listing.
+        let text = weep_cmake::discovered::list(Path::new("ctest"), &call.args).unwrap();
+        for line in text.lines() {
+            let events = reader.feed(Stream::Stdout, line);
+            take(events, tree, &mut console);
+        }
+        take(reader.finish(), tree, &mut console);
+        tree.finish_run(true);
+        return console;
+    }
     let through = Call::parse(&plan.command().args).is_some();
     let command = if through {
         let call = Call::parse(&plan.command().args).unwrap();
@@ -909,6 +923,9 @@ fn catch2_runs_lists_and_reruns_through_the_launchers_call() {
         ("adds", State::Passed),
         ("subs, with comma [x]", State::Failed),
         ("sections", State::Failed),
+        ("sections › one", State::Passed),
+        ("sections › two", State::Failed),
+        ("sections › two › deep", State::Failed),
         ("Scenario: vectors", State::Passed),
         ("skipped", State::Ignored),
         ("tmpl - int", State::Passed),
@@ -918,7 +935,23 @@ fn catch2_runs_lists_and_reruns_through_the_launchers_call() {
     for (name, want) in expect {
         assert_eq!(state(&tree, name), want, "{name}: {:#?}", rows(&tree));
     }
-    assert_eq!(tree.counts().total(), 8, "{:#?}", rows(&tree));
+    // Eight cases; six sections, each inside the one around it.
+    let shown = rows(&tree);
+    assert_eq!(tree.counts().total(), 14, "{shown:#?}");
+    let at = shown
+        .iter()
+        .position(|r| r == "  sections Failed")
+        .unwrap_or_else(|| panic!("{shown:#?}"));
+    assert_eq!(
+        shown[at + 1..at + 4],
+        ["    one Passed", "    two Failed", "      deep Failed"]
+    );
+    let deep = by_name(&tree, "sections › two › deep");
+    assert_eq!(tree.jump(deep).unwrap().1, 13);
+    assert_eq!(tree.jump(by_name(&tree, "sections › one")).unwrap().1, 11);
+    // Debugging it: its case and the way to it.
+    let row = (TEST_BINARY.debug_one)(&source, &tree.test_id(deep).unwrap()).unwrap();
+    assert_eq!(row.args, ["sections", "-c", "two", "-c", "deep"]);
     // The suite is the executable's.
     assert!(rows(&tree).contains(&"ca Failed".to_string()));
     let adds = by_name(&tree, "adds");
@@ -961,7 +994,8 @@ fn catch2_runs_lists_and_reruns_through_the_launchers_call() {
 
     // Rerun the failed, a name with a comma and brackets among them.
     let failed = tree.failed();
-    assert_eq!(failed.len(), 3);
+    // With the two failed sections, whose case runs once.
+    assert_eq!(failed.len(), 5);
     let again = plan.rerun_failed(&failed).unwrap();
     let mut seen = TestTree::new(again.dialect());
     run(again.boxed().as_ref(), &mut seen, Rerun::All);
@@ -969,6 +1003,7 @@ fn catch2_runs_lists_and_reruns_through_the_launchers_call() {
         .tests()
         .into_iter()
         .map(|id| seen.node(id).test.as_ref().unwrap().full_name.clone())
+        .filter(|name| catch2::case_of(name).1.is_empty())
         .collect();
     names.sort();
     assert_eq!(names, ["sections", "subs, with comma [x]", "throws"]);
@@ -1013,7 +1048,11 @@ fn catch2_runs_lists_and_reruns_through_the_launchers_call() {
         let plan = (TEST_BINARY.plan)(&launcher(&one, p.root()), &prepared).unwrap();
         let mut tree = TestTree::new(plan.dialect());
         run(plan.as_ref(), &mut tree, Rerun::All);
-        assert_eq!(tree.tests().len(), 1, "{:#?}", rows(&tree));
+        let cases = tree.tests().into_iter().filter(|id| {
+            let name = &tree.node(*id).test.as_ref().unwrap().full_name;
+            catch2::case_of(name).1.is_empty()
+        });
+        assert_eq!(cases.count(), 1, "{:#?}", rows(&tree));
         // Section `one` passes where the case as a whole fails.
         assert_eq!(state(&tree, case), State::Passed, "{:#?}", rows(&tree));
     }
@@ -1080,11 +1119,13 @@ fn ctest_runs_lists_reruns_and_debugs_one_test() {
     );
     assert_eq!(std::fs::read_dir(&reports).unwrap().count(), 0);
 
-    // The listing: `ctest --show-only`, with the `add_test` lines.
+    // The listing: `ctest --show-only`, a test of the program's own at its
+    // place, another at its `add_test`.
     let list = plan.list().unwrap();
-    assert!(Path::new(&list.command().program)
-        .file_stem()
-        .is_some_and(|s| s == "ctest"));
+    assert_eq!(
+        Call::parse(&list.command().args).map(|c| c.action),
+        Some(Action::CtestList)
+    );
     let mut listed = TestTree::new(list.dialect());
     run(list.as_ref(), &mut listed, Rerun::Partial);
     assert_eq!(
@@ -1093,8 +1134,18 @@ fn ctest_runs_lists_reruns_and_debugs_one_test() {
         "{:#?}",
         rows(&listed)
     );
-    let (file, line, _) = listed.jump(by_name(&listed, "passes")).unwrap();
-    assert_eq!((file, line), (p.root().join("CMakeLists.txt"), 9));
+    let (file, line, _) = listed.jump(by_name(&listed, "gt")).unwrap();
+    assert_eq!((file, line), (p.root().join("CMakeLists.txt"), 8));
+    for (name, line) in [
+        ("passes", 4),
+        ("d.Math.Subs", 5),
+        // By its value and by its type, not the program's own name.
+        ("d.Nums/P.Even/3", 14),
+        ("d.Ty.Zero<long>", 19),
+    ] {
+        let at = listed.jump(by_name(&listed, name)).unwrap();
+        assert_eq!((at.0, at.1), (p.root().join("gt.cpp"), line), "{name}");
+    }
 
     // Rerun the failed: an anchored regular expression of their names.
     let failed = tree.failed();
@@ -1110,7 +1161,14 @@ fn ctest_runs_lists_reruns_and_debugs_one_test() {
     }
 
     // Debugging one test: its own command, folder and environment.
-    let row = (CTEST.debug_one)(&source, &tree.test_id(by_name(&tree, "passes")).unwrap()).unwrap();
+    let test = tree.test_id(by_name(&tree, "passes")).unwrap();
+    assert!(
+        (CTEST.debug_one)(&source, &test).is_none(),
+        "drawing the button starts no ctest"
+    );
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    let ask = CTEST.debug_ask.unwrap();
+    let row = ask(&source, &test, &asked).unwrap();
     assert_eq!(row.kind, "command");
     // `build/gt`, or `build\Debug\gt.exe` in a multi-configuration folder.
     let reply = Reply::read(&p.build).unwrap();
@@ -1124,4 +1182,18 @@ fn ctest_runs_lists_reruns_and_debugs_one_test() {
     assert_eq!(row.args, ["--gtest_filter=Math.Adds"]);
     assert_eq!(row.working_dir.as_deref().map(Path::new), Some(p.root()));
     assert_eq!(row.environment.get("WEEP_A").map(String::as_str), Some("1"));
+    // A test the folder no longer has, and a question given up.
+    let gone = TestId {
+        name: "gone".into(),
+        ..test.clone()
+    };
+    let e = ask(&source, &gone, &asked).unwrap_err();
+    assert!(e.contains("no command for 'gone'"), "{e}");
+    let late = ctest_debug_within(&source, &test, &asked, Duration::ZERO);
+    assert!(
+        late.is_ok() || late.unwrap_err().contains("did not answer"),
+        "a limit is said"
+    );
+    asked.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(ask(&source, &test, &asked).is_err());
 }

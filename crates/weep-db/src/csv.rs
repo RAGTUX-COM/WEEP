@@ -420,7 +420,7 @@ impl Csv {
     fn add(&mut self, offset: u64, record: &Record) {
         let ix = self.records;
         self.records += 1;
-        if ix % PAGE_ROWS == 0 {
+        if ix.is_multiple_of(PAGE_ROWS) {
             self.offsets[0].push(offset);
         }
         if ix % PAGE_ROWS == 1 {

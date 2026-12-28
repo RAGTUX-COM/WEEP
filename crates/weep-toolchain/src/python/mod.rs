@@ -35,7 +35,9 @@
 //! [`Kind::follows_pin`]), in this order, [`Discovery::reason`] saying
 //! which: the workspace's environment (`UV_PROJECT_ENVIRONMENT`, `.venv`,
 //! `venv`, `env`, `.env`, then the one environment one folder down when
-//! there is exactly one: two are two projects', neither the workspace's;
+//! there is exactly one: two are two projects', neither the workspace's,
+//! and none where the root is a project of its own
+//! ([`managers::is_project`]): that environment is another project's;
 //! the environment wins as it does for `uv run` and the IDEs); then the
 //! `.python-version` from the workspace's folder up (pyenv's and uv's: the
 //! first line that is no comment, a version whole or in part, which is
@@ -1512,8 +1514,16 @@ fn detect(out: &mut Discovery, root: &Path, path_keys: &[(String, &'static str)]
             below.push((project.clone(), t));
         }
     }
+    // And only for a root that is no project of its own: a root with its
+    // own `pyproject.toml` or `Pipfile` whose environment is not made yet
+    // (or went) is not run in another project's, whose packages are that
+    // project's (`managers::is_project`).
     let one_below = match below.first() {
-        Some((project, t)) if below.iter().all(|(p, _)| p == project) => Some(*t),
+        Some((project, t))
+            if below.iter().all(|(p, _)| p == project) && !managers::is_project(root) =>
+        {
+            Some(*t)
+        }
         _ => None,
     };
     if let Some(t) = at_root.copied().or(one_below) {

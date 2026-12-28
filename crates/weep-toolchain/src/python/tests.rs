@@ -442,7 +442,7 @@ fn pyenv_wins_batch_shims_stand_for_its_global_version() {
     // Without the shims, python.org's install on PATH is the one, found
     // by its folder.
     let env = Env {
-        path: path_of(&[org.clone()]),
+        path: path_of(std::slice::from_ref(&org)),
         ..env
     };
     let found = discover_in(&root, &env);
@@ -1123,6 +1123,63 @@ fn pipenvs_environment_is_found_by_the_pipfiles_hash() {
     let named = m.venv(".local/share/virtualenvs/custom", "3.12.4");
     fs::write(api.join(".venv"), "custom\n").unwrap();
     assert_eq!(discover_in(&root, &env).detected, Some(key(&named)));
+}
+
+/// 2026-12-24: a root that is a project of its own is not given the
+/// environment of the project one folder down (seen on 2026-12-22: the
+/// root's Poetry environment deleted, the `api` folder's pipenv one
+/// applied to the root). It stays in the list to be chosen.
+#[test]
+fn another_projects_environment_is_not_the_roots() {
+    let m = Machine::new();
+    let root = m.workspace();
+    let api = root.join("api");
+    fs::create_dir_all(&api).unwrap();
+    fs::write(api.join("Pipfile"), "[packages]\n").unwrap();
+    let hash = tool_hash(&api.join("Pipfile").display().to_string(), 6);
+    let kept = m.venv(&format!(".local/share/virtualenvs/api-{hash}"), "3.11.9");
+    let env = m.env(None);
+    // The root no project: the one below is the workspace's, as before.
+    assert_eq!(discover_in(&root, &env).detected, Some(key(&kept)));
+    // A `pyproject.toml` that only configures a tool makes no project.
+    fs::write(
+        root.join("pyproject.toml"),
+        "[tool.ruff]\nline-length = 100\n",
+    )
+    .unwrap();
+    assert_eq!(discover_in(&root, &env).detected, Some(key(&kept)));
+    // The root a Poetry project whose environment is gone: not the
+    // `api` folder's.
+    fs::write(
+        root.join("pyproject.toml"),
+        "[tool.poetry]\nname = \"work\"\n",
+    )
+    .unwrap();
+    let found = discover_in(&root, &env);
+    assert_eq!(keys(&found), [key(&kept)], "still offered");
+    assert_eq!(found.detected, None);
+    // The same for each way a root is a project, and for an in-project
+    // environment below.
+    fs::remove_file(root.join("pyproject.toml")).unwrap();
+    let below = m.venv("work/api/.venv", "3.12.4");
+    for (file, text) in [
+        ("pyproject.toml", "[project]\nname = \"work\"\n"),
+        ("requirements.txt", "requests\n"),
+        ("setup.py", ""),
+        ("Pipfile", "[packages]\n"),
+        ("uv.lock", ""),
+    ] {
+        assert!(discover_in(&root, &env).detected.is_some(), "before {file}");
+        fs::write(root.join(file), text).unwrap();
+        let found = discover_in(&root, &env);
+        assert_eq!(found.detected, None, "{file}");
+        assert!(found.find(&key(&below)).is_some(), "{file}");
+        fs::remove_file(root.join(file)).unwrap();
+    }
+    // The root's own environment is the root's whatever lies below.
+    fs::write(root.join("pyproject.toml"), "[project]\nname = \"work\"\n").unwrap();
+    let own = m.venv("work/.venv", "3.13.1");
+    assert_eq!(discover_in(&root, &env).detected, Some(key(&own)));
 }
 
 /// PDM's `.pdm-python` names its environment; a uv workspace's member

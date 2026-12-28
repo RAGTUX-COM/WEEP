@@ -182,15 +182,22 @@ fn in_packages(packages: Option<&Path>, name: &str, version: Option<&str>) -> bo
 }
 
 /// The global packages folder: `NUGET_PACKAGES`, else `.nuget/packages`
-/// in the home folder (on Windows `%USERPROFILE%`, as NuGet takes it,
+/// in `DOTNET_CLI_HOME`, else in the home folder (on Windows `%USERPROFILE%`, as NuGet takes it,
 /// whatever a `HOME` that Git's shell sets says). A
 /// `globalPackagesFolder` of a `NuGet.Config` is not read.
 pub fn packages_folder() -> Option<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    packages_folder_from(|name| std::env::var_os(name))
+}
+
+fn packages_folder_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let var = |name: &str| var(name).filter(|v| !v.is_empty());
     let home = if cfg!(windows) {
         var("USERPROFILE")
     } else {
-        var("HOME").or_else(|| var("USERPROFILE"))
+        // `dotnet nuget locals global-packages -l` of SDK 10.0.404.
+        var("DOTNET_CLI_HOME")
+            .or_else(|| var("HOME"))
+            .or_else(|| var("USERPROFILE"))
     };
     var("NUGET_PACKAGES")
         .map(PathBuf::from)
@@ -550,5 +557,22 @@ mod tests {
             packages_folder(),
             Some(PathBuf::from(profile).join(".nuget").join("packages"))
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_packages_folder_follows_dotnets_own_home() {
+        let at = |vars: &[(&str, &str)]| {
+            packages_folder_from(|name| {
+                vars.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            })
+        };
+        let own = ("NUGET_PACKAGES", "/p");
+        let (cli, home) = (("DOTNET_CLI_HOME", "/c"), ("HOME", "/h"));
+        assert_eq!(at(&[own, cli, home]), Some("/p".into()));
+        assert_eq!(at(&[cli, home]), Some("/c/.nuget/packages".into()));
+        assert_eq!(at(&[home]), Some("/h/.nuget/packages".into()));
     }
 }

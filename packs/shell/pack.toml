@@ -1,0 +1,7 @@
+# A bundled pack (`docs/plugins.md`, `docs/shell.md`): the shells' scripts, in
+# the format a third party writes. A pack of its own: scripts sit in
+# projects of every language.
+id = "shell"
+name = "Shell"
+version = "0.1.0"
+description = "Shell scripts: Bash, fish and PowerShell, their grammars and comments, with the Bash language server"

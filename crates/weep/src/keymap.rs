@@ -42,6 +42,8 @@ const DATA_GRID: Option<&str> = Some("DataGrid");
 /// The Files tree (`file_tree.rs`): its Alt+Left and Alt+Right step through
 /// a compact folder's names there, and are `back` and `forward` elsewhere.
 const FILE_TREE: Option<&str> = Some("FileTree");
+/// The Docker tool's tree (`docker_tool.rs`).
+const DOCKER_TOOL: Option<&str> = Some("DockerTool");
 /// A list's element (`list.rs`): every tool's rows.
 const LIST: Option<&str> = Some(crate::list::CONTEXT);
 /// A button, chip or check box that takes the focus (`focus_cycle.rs`).
@@ -474,6 +476,10 @@ action_table! {
     "weep/fsharp/interactive/send" => FsharpInteractiveSend, EDITOR;
     "weep/fsharp/interactive/interrupt" => FsharpInteractiveInterrupt, WORKSPACE;
     "weep/fsharp/interactive/restart" => FsharpInteractiveRestart, WORKSPACE;
+    // Docker (`docs/docker.md`): Fleet's three ids.
+    "docker/jump-to-tool" => DockerJumpToTool, WORKSPACE;
+    "docker/new-tool" => DockerNewTool, WORKSPACE;
+    "docker/item-context-menu/delete" => DockerDelete, DOCKER_TOOL;
     // The C# and F# pack's rung 6: the packages' check, EF Core's commands.
     "weep/dotnet/packages/jump-to-tool" => DotnetPackagesJumpToTool, WORKSPACE;
     "weep/dotnet/packages/check" => DotnetPackagesCheck, WORKSPACE;
@@ -560,6 +566,9 @@ action_table! {
     // workspace lets the chord fall through to it.
     "weep/database/run" => DatabaseRun, EDITOR;
     "weep/database/run-file" => DatabaseRunFile, WORKSPACE;
+    // Step 18: the query plan of the statement at the caret.
+    "weep/database/explain" => DatabaseExplain, WORKSPACE;
+    "weep/database/explain-analyze" => DatabaseExplainAnalyze, WORKSPACE;
     "weep/database/attach" => DatabaseAttach, WORKSPACE;
     "weep/database/commit" => DatabaseCommit, WORKSPACE;
     "weep/database/rollback" => DatabaseRollback, WORKSPACE;
@@ -577,6 +586,9 @@ action_table! {
     // The Java and Kotlin pack: Fleet's own id, unbound in Fleet's keymaps;
     // offered where a Java or Kotlin file is (`pack::LANGUAGE_ACTIONS`).
     "choose-jdk" => ChooseJdk, WORKSPACE;
+    // The HTTP client, WEEP's own (Fleet has none): offered where a request
+    // file is (`pack::LANGUAGE_ACTIONS`).
+    "weep/http/select-environment" => SelectHttpEnvironment, WORKSPACE;
     // The databases pack, step 6: the data grid's own (`data_grid.rs`,
     // which binds their default chords in its context) and a CSV file's
     // table (`workspace/tables.rs`), WEEP's own: Fleet has no grid.
@@ -621,6 +633,11 @@ action_table! {
     // Vim mode's vimrc (`vim_rc.rs`), WEEP's own; no chord.
     "weep/vim/edit-rc" => EditVimRc, WORKSPACE;
     "weep/vim/reload-rc" => ReloadVimRc, WORKSPACE;
+    // Helix mode's config (`helix.rs`), WEEP's own; no chord.
+    "weep/helix/edit-config" => EditHelixConfig, WORKSPACE;
+    "weep/helix/reload-config" => ReloadHelixConfig, WORKSPACE;
+    // Helix's `:lsp-restart`: every language server started again.
+    "weep/smart/restart-servers" => RestartLanguageServers, WORKSPACE;
     "jump-to-gallery-tool" => GalleryJumpToTool, WORKSPACE;
     "new-gallery-tool" => NewGalleryTool, WORKSPACE;
     // M12, the structure lane: Fleet's ids, no chord in Fleet's keymap.
@@ -653,6 +670,32 @@ action_table! {
     "weep/next-bookmark" => NextBookmark, WORKSPACE;
     "weep/previous-bookmark" => PreviousBookmark, WORKSPACE;
     "weep/bookmarks/jump-to-tool" => BookmarksJumpToTool, WORKSPACE;
+    // The leftovers (2026-12-24): the mnemonic chooser, a list made, and a
+    // digit's toggle and jump each an id (the IDEs' Ctrl+Shift+digit and
+    // Ctrl+digit, bound in `default.json` where Fleet's keymap leaves the
+    // chord free: not Ctrl+Shift+0 and 7, Ctrl+0 and 9).
+    "weep/bookmarks/toggle-with-mnemonic" => ToggleBookmarkWithMnemonic, WORKSPACE;
+    "weep/bookmarks/new-list" => NewBookmarkList, WORKSPACE;
+    "weep/bookmarks/toggle-1" => ToggleBookmark1, EDITOR;
+    "weep/bookmarks/toggle-2" => ToggleBookmark2, EDITOR;
+    "weep/bookmarks/toggle-3" => ToggleBookmark3, EDITOR;
+    "weep/bookmarks/toggle-4" => ToggleBookmark4, EDITOR;
+    "weep/bookmarks/toggle-5" => ToggleBookmark5, EDITOR;
+    "weep/bookmarks/toggle-6" => ToggleBookmark6, EDITOR;
+    "weep/bookmarks/toggle-7" => ToggleBookmark7, EDITOR;
+    "weep/bookmarks/toggle-8" => ToggleBookmark8, EDITOR;
+    "weep/bookmarks/toggle-9" => ToggleBookmark9, EDITOR;
+    "weep/bookmarks/toggle-0" => ToggleBookmark0, EDITOR;
+    "weep/bookmarks/goto-1" => GotoBookmark1, WORKSPACE;
+    "weep/bookmarks/goto-2" => GotoBookmark2, WORKSPACE;
+    "weep/bookmarks/goto-3" => GotoBookmark3, WORKSPACE;
+    "weep/bookmarks/goto-4" => GotoBookmark4, WORKSPACE;
+    "weep/bookmarks/goto-5" => GotoBookmark5, WORKSPACE;
+    "weep/bookmarks/goto-6" => GotoBookmark6, WORKSPACE;
+    "weep/bookmarks/goto-7" => GotoBookmark7, WORKSPACE;
+    "weep/bookmarks/goto-8" => GotoBookmark8, WORKSPACE;
+    "weep/bookmarks/goto-9" => GotoBookmark9, WORKSPACE;
+    "weep/bookmarks/goto-0" => GotoBookmark0, WORKSPACE;
     "editor/next-placeholder" => NextPlaceholder, EDITOR;
     "editor/previous-placeholder" => PreviousPlaceholder, EDITOR;
     "editor/drop-placeholder" => DropPlaceholder, EDITOR;
@@ -904,6 +947,8 @@ pub fn action_title(id: &str) -> String {
         "debug/reload-changed-classes" => Some("Reload Changed Classes"),
         // Fleet's status item's words for it (observed, `docs/java.md`).
         "choose-jdk" => Some("Select JDK"),
+        // WEEP's own words (estimate).
+        "weep/http/select-environment" => Some("Select HTTP Environment"),
         "debug/quick-evaluate-expression" => Some("Quick Evaluate Expression"),
         "debug/jump-to-tool" => Some("Jump to Debug Tool"),
         "debug/new-tool" => Some("New Debug Tool"),
@@ -915,6 +960,12 @@ pub fn action_title(id: &str) -> String {
         // Fleet 1.48's Actions list (seen 2026-12-22, `docs/fleet-probe.md`).
         "python/console/jump-to-tool" => Some("Jump to Python REPL Tool"),
         "python/console/new-tool" => Some("New Python REPL Tool"),
+        // Fleet's descriptions are "Opens a new Docker tool" and "Opens the
+        // Docker tool if hidden and moves the application focus there"; the
+        // titles in the form of its other tools' (estimates).
+        "docker/jump-to-tool" => Some("Jump to Docker Tool"),
+        "docker/new-tool" => Some("New Docker Tool"),
+        "docker/item-context-menu/delete" => Some("Delete Docker Item"),
         // The C# and F# pack's rung 5: Fleet's ids, whose titles were not
         // seen (Fleet's .NET plugin does not load in the probe): WEEP's
         // words, estimates.
@@ -988,6 +1039,9 @@ pub fn action_title(id: &str) -> String {
         "weep/toggle-frame-rate" => Some("Toggle Frame Rate Counter"),
         "weep/vim/edit-rc" => Some("Edit Vim RC File"),
         "weep/vim/reload-rc" => Some("Reload Vim RC File"),
+        "weep/helix/edit-config" => Some("Edit Helix Config File"),
+        "weep/helix/reload-config" => Some("Reload Helix Config File"),
+        "weep/smart/restart-servers" => Some("Restart Language Servers"),
         "weep/run/apply-fix" => Some("Apply Suggested Fix"),
         // M12: WEEP's words (estimate, Fleet has no bookmarks), the tool's
         // row in the form "Jump to X Tool".
@@ -995,6 +1049,28 @@ pub fn action_title(id: &str) -> String {
         "weep/next-bookmark" => Some("Next Bookmark"),
         "weep/previous-bookmark" => Some("Previous Bookmark"),
         "weep/bookmarks/jump-to-tool" => Some("Jump to Bookmarks Tool"),
+        "weep/bookmarks/toggle-with-mnemonic" => Some("Toggle Bookmark with Mnemonic..."),
+        "weep/bookmarks/new-list" => Some("New Bookmark List"),
+        "weep/bookmarks/toggle-1" => Some("Toggle Bookmark 1"),
+        "weep/bookmarks/toggle-2" => Some("Toggle Bookmark 2"),
+        "weep/bookmarks/toggle-3" => Some("Toggle Bookmark 3"),
+        "weep/bookmarks/toggle-4" => Some("Toggle Bookmark 4"),
+        "weep/bookmarks/toggle-5" => Some("Toggle Bookmark 5"),
+        "weep/bookmarks/toggle-6" => Some("Toggle Bookmark 6"),
+        "weep/bookmarks/toggle-7" => Some("Toggle Bookmark 7"),
+        "weep/bookmarks/toggle-8" => Some("Toggle Bookmark 8"),
+        "weep/bookmarks/toggle-9" => Some("Toggle Bookmark 9"),
+        "weep/bookmarks/toggle-0" => Some("Toggle Bookmark 0"),
+        "weep/bookmarks/goto-1" => Some("Go to Bookmark 1"),
+        "weep/bookmarks/goto-2" => Some("Go to Bookmark 2"),
+        "weep/bookmarks/goto-3" => Some("Go to Bookmark 3"),
+        "weep/bookmarks/goto-4" => Some("Go to Bookmark 4"),
+        "weep/bookmarks/goto-5" => Some("Go to Bookmark 5"),
+        "weep/bookmarks/goto-6" => Some("Go to Bookmark 6"),
+        "weep/bookmarks/goto-7" => Some("Go to Bookmark 7"),
+        "weep/bookmarks/goto-8" => Some("Go to Bookmark 8"),
+        "weep/bookmarks/goto-9" => Some("Go to Bookmark 9"),
+        "weep/bookmarks/goto-0" => Some("Go to Bookmark 0"),
         "weep/database/jump-to-tool" => Some("Jump to Database Tool"),
         "weep/database/connect" => Some("Connect to Database"),
         "weep/database/disconnect" => Some("Disconnect from Database"),
@@ -1014,6 +1090,8 @@ pub fn action_title(id: &str) -> String {
         "weep/database/import-data" => Some("Import Data from File..."),
         "weep/database/run" => Some("Run Statement"),
         "weep/database/run-file" => Some("Run SQL File"),
+        "weep/database/explain" => Some("Explain Plan"),
+        "weep/database/explain-analyze" => Some("Explain Plan with Run"),
         "weep/database/attach" => Some("Choose Connection for SQL File"),
         "weep/database/commit" => Some("Commit Transaction"),
         "weep/database/rollback" => Some("Roll Back Transaction"),
@@ -1165,6 +1243,24 @@ impl Global for Loaded {}
 /// popups', those a tool binds when first opened) where it was.
 const KEYMAP_META: gpui::KeyBindingMetaIndex = gpui::KeyBindingMetaIndex(0x7EE9);
 
+/// The mark of the ones the user's own `keymap.json` gives. gpui lets a
+/// `NoAction` silence only the bindings whose mark is as high as its own or
+/// higher, so what a component keeps for itself with [`COMPONENT_META`]
+/// (`terminal::bind_keys`' Ctrl+digits) goes before the bundled keymap and
+/// a preset, and what the user bound goes before the component.
+const USER_META: gpui::KeyBindingMetaIndex = gpui::KeyBindingMetaIndex(0x7EE7);
+pub const COMPONENT_META: gpui::KeyBindingMetaIndex = gpui::KeyBindingMetaIndex(0x7EE8);
+/// A component's `NoAction` that goes before every binding, the user's too
+/// (the terminal's Escape), as one without a mark.
+pub const EVERY_META: gpui::KeyBindingMetaIndex = gpui::KeyBindingMetaIndex(0);
+
+fn meta_of(source: weep_keymap::Source) -> gpui::KeyBindingMetaIndex {
+    match source {
+        weep_keymap::Source::User => USER_META,
+        _ => KEYMAP_META,
+    }
+}
+
 fn keymap_stamp() -> Option<std::time::SystemTime> {
     crate::settings::keymap_file()
         .and_then(|p| std::fs::metadata(p).ok())
@@ -1220,7 +1316,7 @@ fn rebind(force: bool, cx: &mut App) {
     let preset_changed = loaded.preset != preset;
     let (keymap, missing) = load_reporting(&preset);
     let old: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
-    let ours = |b: &KeyBinding| b.meta() == Some(KEYMAP_META);
+    let ours = |b: &KeyBinding| matches!(b.meta(), Some(KEYMAP_META | USER_META));
     let at = old.iter().position(ours).unwrap_or(old.len());
     let mut all: Vec<KeyBinding> = old[..at].iter().filter(|b| !ours(b)).cloned().collect();
     all.extend(bindings_of(&keymap, cx));
@@ -1569,7 +1665,7 @@ fn bindings_of(keymap: &Keymap, cx: &App) -> Vec<KeyBinding> {
         for (action, context) in bound_for(&r.action, r.when.as_deref()) {
             // gpui's parser refuses a few spellings; a bad chord must not take the app down.
             match key_binding(&r.keystroke, action, context.as_deref(), cx) {
-                Some(binding) => bindings.push(binding.with_meta(KEYMAP_META)),
+                Some(binding) => bindings.push(binding.with_meta(meta_of(r.source))),
                 None => {
                     eprintln!(
                         "weep: cannot bind {:?} ({}{})",
@@ -1689,7 +1785,14 @@ mod tests {
         // The C# and F# pack's rung 6: IL, decompiled C#, JSON's two and
         // the test jump; F# Interactive's 5, the packages' check and
         // tool, EF Core's 8 (`weep/dotnet/ef/`).
-        assert_eq!(own.len(), 158);
+        // The bookmarks' leftovers: the chooser, the new list, and ten
+        // digits' toggles and jumps.
+        // The HTTP client's `weep/http/select-environment`.
+        // Helix mode's config file, edited and reloaded.
+        // Helix mode's second pass: `weep/smart/restart-servers`.
+        // The databases' step 18: `weep/database/explain` and
+        // `explain-analyze`.
+        assert_eq!(own.len(), 186);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
@@ -1730,15 +1833,18 @@ mod tests {
 
     /// What WEEP's own actions are bound to in the `intellij` preset, on
     /// each platform: the list before M12's two mechanisms became one.
-    fn intellij_own_expected() -> Vec<(Platform, String, String)> {
+    /// `breakpoint_moved`: the preset takes `debug/toggle-breakpoint` off
+    /// Ctrl+9, as Fleet's own file does, which frees it for bookmark 9.
+    fn intellij_own_expected(breakpoint_moved: bool) -> Vec<(Platform, String, String)> {
         let mut out = Vec::new();
-        for (platform, ret, recent, toggle, tool) in [
+        for (platform, ret, recent, toggle, tool, chooser) in [
             (
                 Platform::Linux,
                 "ctrl-return",
                 "ctrl-shift-e",
                 "f11",
                 "shift-f11",
+                "ctrl-f11",
             ),
             (
                 Platform::Windows,
@@ -1746,17 +1852,50 @@ mod tests {
                 "ctrl-shift-e",
                 "f11",
                 "shift-f11",
+                "ctrl-f11",
             ),
-            (Platform::Mac, "cmd-return", "cmd-shift-e", "f3", "cmd-f3"),
+            (
+                Platform::Mac,
+                "cmd-return",
+                "cmd-shift-e",
+                "f3",
+                "cmd-f3",
+                "alt-f3",
+            ),
         ] {
+            let mut push = |chord: String, action: String| out.push((platform, chord, action));
+            // Fleet's own keymap's, in a SQL file's editor: every preset.
+            push(ret.to_string(), "weep/database/run".to_string());
+            // The bookmarks' digits, in the bundled keymap where Fleet's
+            // leaves the chord free: not Ctrl+Shift+7 (`comment-line`) and
+            // 0 (`zoom-in`), Ctrl+0 (`reset-zoom`) and 9 (the breakpoint's
+            // toggle, which this part of the preset does not move); on
+            // macOS, whose chords for those are Cmd's, not Ctrl+Shift+1
+            // and 2 (the splits' focus).
+            let (toggles, gotos) = if platform == Platform::Mac {
+                ("34567890", "1234567890")
+            } else {
+                ("12345689", "12345678")
+            };
+            for d in toggles.chars() {
+                push(
+                    format!("ctrl-shift-digit{d}"),
+                    format!("weep/bookmarks/toggle-{d}"),
+                );
+            }
+            for d in gotos.chars() {
+                push(format!("ctrl-digit{d}"), format!("weep/bookmarks/goto-{d}"));
+            }
             for (chord, action) in [
-                // Fleet's own keymap's, in a SQL file's editor: every preset.
-                (ret, "weep/database/run"),
                 (recent, "weep/recent-locations"),
                 (toggle, "weep/toggle-bookmark"),
                 (tool, "weep/bookmarks/jump-to-tool"),
+                (chooser, "weep/bookmarks/toggle-with-mnemonic"),
             ] {
-                out.push((platform, chord.to_string(), action.to_string()));
+                push(chord.to_string(), action.to_string());
+            }
+            if breakpoint_moved && platform != Platform::Mac {
+                push("ctrl-digit9".into(), "weep/bookmarks/goto-9".into());
             }
         }
         out
@@ -1775,7 +1914,7 @@ mod tests {
             {"key": "shift-f8", "action": "debug/step-out"},
             {"mac": "cmd-return", "key": "ctrl-return", "action": "split-line"}
         ]}"#;
-        assert_eq!(intellij_own_bindings(preset), intellij_own_expected());
+        assert_eq!(intellij_own_bindings(preset), intellij_own_expected(false));
         for platform in [Platform::Linux, Platform::Mac] {
             let mut keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
             merge_preset(
@@ -1809,6 +1948,99 @@ mod tests {
         assert_eq!(fleet.bindings.len(), before);
     }
 
+    /// The first action a chord runs where the context stack is `contexts`,
+    /// with `user` as the user's keymap over `preset` as the `intellij` one,
+    /// beside the terminal's own bindings, as the app binds them.
+    fn heard(
+        platform: Platform,
+        preset: Option<&str>,
+        user: &str,
+        chord: &str,
+        contexts: &[&str],
+    ) -> Option<String> {
+        let mut keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        if let Some(preset) = preset {
+            let preset = Keymap::parse(preset).unwrap();
+            merge_preset(&mut keymap, "intellij", preset, platform);
+        }
+        let user = Keymap::parse(user).unwrap();
+        keymap.merge(user.with_source(weep_keymap::Source::User));
+        // Bound here without an app: gpui's `KeyBinding::new` wants a
+        // literal, and one action type stands for them all by its id.
+        let chord: &'static str = chord.to_string().leak();
+        let mut all: Vec<KeyBinding> = crate::terminal::own_chords()
+            .into_iter()
+            .filter(|(own, _)| own == chord)
+            .map(|(_, meta)| {
+                KeyBinding::new(chord, gpui::NoAction, Some("Terminal")).with_meta(meta)
+            })
+            .collect();
+        for r in keymap.resolved(platform) {
+            if r.keystroke != chord {
+                continue;
+            }
+            for (_, context) in bound_for(&r.action, r.when.as_deref()) {
+                let id = r.action.clone();
+                let action = crate::pack_host::RunPackAction { id };
+                let binding = KeyBinding::new(chord, action, context.as_deref());
+                all.push(binding.with_meta(meta_of(r.source)));
+            }
+        }
+        let stack: Vec<gpui::KeyContext> = contexts
+            .iter()
+            .map(|c| gpui::KeyContext::parse(c).unwrap())
+            .collect();
+        let typed = [gpui::Keystroke::parse(chord).unwrap()];
+        let (found, _) = gpui::Keymap::new(all).bindings_for_input(&typed, &stack);
+        let first = found.first()?.action().as_any();
+        let first = first.downcast_ref::<crate::pack_host::RunPackAction>()?;
+        Some(first.id.clone())
+    }
+
+    /// A focused terminal's program gets every Ctrl+digit the terminal
+    /// encodes: the bookmarks' jumps, bound in the whole workspace, are
+    /// heard everywhere else.
+    #[test]
+    fn a_terminal_keeps_the_ctrl_digits_it_sends() {
+        const NONE: &str = r#"{"keymap": []}"#;
+        let terminal = ["Workspace", "Terminal"];
+        let editor = ["Workspace", "Editor"];
+        let goto = |d: char| Some(format!("weep/bookmarks/goto-{d}"));
+        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
+            for d in '1'..='8' {
+                let chord = format!("ctrl-{d}");
+                let on = |contexts: &[&str]| heard(platform, None, NONE, &chord, contexts);
+                assert_eq!(on(&editor), goto(d), "{platform:?} {chord}");
+                let sent = ('2'..='8').contains(&d);
+                let expected = if sent { None } else { goto(d) };
+                assert_eq!(on(&terminal), expected, "{platform:?} {chord}");
+            }
+        }
+        // A preset's chord is no more the user's word than the bundled one's.
+        let preset = r#"{"keymap": [
+            {"key": "ctrl-digit4", "action": "goto/file"},
+            {"key": "ctrl-f8", "action": "debug/toggle-breakpoint"}
+        ]}"#;
+        let linux = |user: &str, chord: &str, contexts: &[&str]| {
+            heard(Platform::Linux, Some(preset), user, chord, contexts)
+        };
+        assert!(linux(NONE, "ctrl-4", &editor).is_some());
+        assert_eq!(linux(NONE, "ctrl-4", &terminal), None);
+        assert_eq!(linux(NONE, "ctrl-9", &terminal), goto('9'));
+        // What the user's own keymap binds is meant, in the terminal too; a
+        // `weep.when` and a removal say where not.
+        let user = r#"{"keymap": [
+            {"key": "ctrl-digit3", "action": "weep/bookmarks/goto-3"},
+            {"key": "ctrl-digit5", "action": "weep/bookmarks/goto-1",
+             "weep.when": "Workspace && !Terminal"},
+            {"key": "ctrl-digit6", "action": "-weep/bookmarks/goto-6"}
+        ]}"#;
+        assert_eq!(linux(user, "ctrl-3", &terminal), goto('3'));
+        assert_eq!(linux(user, "ctrl-2", &terminal), None);
+        assert_eq!(linux(user, "ctrl-6", &terminal), None);
+        assert_eq!(linux(user, "ctrl-6", &editor), None);
+    }
+
     /// The same list against Fleet's own `intellij.json`, which is not in
     /// the repository: `WEEP_FLEET_KEYMAPS` names its folder, else
     /// `tools/fleet-probe/out/keymaps` (the inventory script's output).
@@ -1824,7 +2056,7 @@ mod tests {
             eprintln!("skipped: no intellij.json in {}", dir.display());
             return;
         };
-        assert_eq!(intellij_own_bindings(&text), intellij_own_expected());
+        assert_eq!(intellij_own_bindings(&text), intellij_own_expected(true));
     }
 
     #[test]

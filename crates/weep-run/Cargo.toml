@@ -13,6 +13,9 @@ weep-toolchain.workspace = true
 # C and C++: the launcher a `weep.cmake` or `weep.ctest` row starts, the build folder, the
 # file API's targets (which test framework a binary is of).
 weep-cmake.workspace = true
+# The HTTP client's `weep.http` rows and their launcher (`http`).
+weep-http.workspace = true
+weep-jig.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The Go pack's rung 3: Go's coverage profile as the Coverage tool's neutral shape

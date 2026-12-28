@@ -2444,8 +2444,8 @@ pub(crate) fn expand(rep: &str, caps: &regex::Captures) -> String {
             let case = if *one != Case::None { *one } else { all };
             *one = Case::None;
             match case {
-                Case::Upper => out.extend(c.to_uppercase()),
-                Case::Lower => out.extend(c.to_lowercase()),
+                Case::Upper => out.push(crate::normal::upper(c)),
+                Case::Lower => out.push(crate::normal::lower(c)),
                 Case::None => out.push(c),
             }
         }

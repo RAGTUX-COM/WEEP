@@ -263,6 +263,24 @@ impl Session {
         }
     }
 
+    /// Whether the process can be asked what completes a text
+    /// ([`Session::complete`]): a driver can, a REPL as it is cannot.
+    pub fn completes(&self) -> bool {
+        matches!(self.protocol, Protocol::Driver)
+    }
+
+    /// Asks what completes `text` (the field's, up to the caret), from the
+    /// running interpreter's own names; the answer is
+    /// [`Event::Completions`]. The driver answers between runs and while
+    /// the code waits for a line, so one asked while an entry runs is
+    /// answered when it ends.
+    pub fn complete(&self, text: &str) -> Result<(), String> {
+        match self.protocol {
+            Protocol::Driver => self.send(request('t', text)),
+            Protocol::Sentinel(_) => Err("this console completes nothing".into()),
+        }
+    }
+
     fn send(&self, bytes: Vec<u8>) -> Result<(), String> {
         self.input
             .as_ref()

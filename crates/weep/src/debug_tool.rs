@@ -321,15 +321,16 @@ impl ToolbarButton {
     /// Whether the session's state allows the button (batch 13, stopped:
     /// Pause greyed, the rest live; the other states are estimates, as the
     /// floating panel's): Resume and the steps while stopped, Pause while
-    /// running, Restart and Stop until the session is over.
-    pub fn enabled(self, state: &SessionState) -> bool {
+    /// running, Restart and Stop while the session runs, its state or the
+    /// process it started ([`DebugSession::running`]).
+    pub fn enabled(self, state: &SessionState, running: bool) -> bool {
         match self {
             ToolbarButton::Resume
             | ToolbarButton::StepOver
             | ToolbarButton::StepInto
             | ToolbarButton::StepOut => state.is_stopped(),
             ToolbarButton::Pause => *state == SessionState::Running,
-            ToolbarButton::Stop | ToolbarButton::Restart => !state.is_over(),
+            ToolbarButton::Stop | ToolbarButton::Restart => running,
             ToolbarButton::Output => true,
         }
     }
@@ -832,6 +833,8 @@ pub fn status_text(session: &DebugSession) -> Option<(String, bool)> {
         SessionState::Starting => "Starting…".to_string(),
         SessionState::Running => "Running".into(),
         SessionState::Stopped { .. } => return session.stop_text().map(|t| (t, true)),
+        // Estimate: a process the session started runs on after its debuggee.
+        SessionState::Exited(_) if session.running() => "Process finished; its run goes on".into(),
         SessionState::Exited(Some(code)) => format!("Process finished with exit code {code}"),
         SessionState::Exited(None) => "Process finished".into(),
         SessionState::Failed(e) => e.clone(),
@@ -958,7 +961,7 @@ impl DebugTool {
             .read(cx)
             .sessions()
             .iter()
-            .any(|s| !s.read(cx).state.is_over());
+            .any(|s| s.read(cx).running());
         any_live.then_some(session)
     }
 
@@ -1721,13 +1724,14 @@ impl DebugTool {
     ) -> AnyElement {
         let entity = cx.entity();
         let state = active.read(cx).state.clone();
+        let running = active.read(cx).running();
         let toolbar = div()
             .flex()
             .items_center()
             .gap(px(m.debug_toolbar_gap))
             .pr(px(m.debug_section_pad_x))
             .children(ToolbarButton::ALL.into_iter().map(|button| {
-                let enabled = button.enabled(&state);
+                let enabled = button.enabled(&state, running);
                 let action = button.action();
                 let live = enabled && action.is_some();
                 div()
@@ -2150,10 +2154,11 @@ impl DebugTool {
         };
         // ---- Processes ----
         let state = session.read(cx).state.clone();
+        let running = session.read(cx).running();
         let toolbar = div()
             .flex()
             .children(ToolbarButton::ALL.into_iter().map(|button| {
-                let enabled = button.enabled(&state);
+                let enabled = button.enabled(&state, running);
                 let action = button.action().filter(|_| enabled);
                 div()
                     .id(SharedString::from(format!("debug-toolbar-{button:?}")))
@@ -2907,19 +2912,22 @@ mod tests {
         let stopped = fake_session().state.clone();
         let live: Vec<ToolbarButton> = ToolbarButton::ALL
             .into_iter()
-            .filter(|b| b.enabled(&stopped))
+            .filter(|b| b.enabled(&stopped, true))
             .collect();
         // Batch 13 (stopped): only Pause greyed.
         assert_eq!(
             live,
             vec![Resume, Restart, Stop, StepOver, StepInto, StepOut, Output]
         );
-        assert!(Pause.enabled(&SessionState::Running));
-        assert!(!StepOver.enabled(&SessionState::Running));
-        assert!(!Stop.enabled(&SessionState::Exited(Some(0))));
+        assert!(Pause.enabled(&SessionState::Running, true));
+        assert!(!StepOver.enabled(&SessionState::Running, true));
+        assert!(!Stop.enabled(&SessionState::Exited(Some(0)), false));
+        // Over, the process it started running on.
+        assert!(Stop.enabled(&SessionState::Exited(Some(0)), true));
+        assert!(!Pause.enabled(&SessionState::Exited(Some(0)), true));
         assert_eq!(Resume.action_id(), Some("debug/resume"));
         assert!(Output.action().is_none());
-        assert!(!Restart.enabled(&SessionState::Exited(None)));
+        assert!(!Restart.enabled(&SessionState::Exited(None), false));
         assert!(Restart.action().is_some());
         assert_eq!(StepInto.title(), "Step Into");
     }

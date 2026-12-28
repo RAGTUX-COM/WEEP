@@ -5,7 +5,9 @@ once on its tree `lane/go-run` (rungs 2 and 5: the toolchain, Fleet's `go` rows,
 build tool and `go.mod` help), `lane/go-test` (rung 3: `go test -json`) and `lane/go-debug` (rung
 4: Delve), and last `lane/go-int`, which joined the four trees, wired what only exists once they
 meet ("The closing pass") and closed the pack as `docs/roadmap.md`'s "When a phase 2 milestone
-ends" asks. The pack stands on **rung 5**. This is the record of the Go pack (`docs/roadmap.md`,
+ends" asks. A sixth, `lane/go-left` (2026-12-24), closed what "Left" then held ("The leftovers
+pass"). The pack stands on **rung 5**, with rung 6's `go generate` icons and two of Fleet's Go
+colours. This is the record of the Go pack (`docs/roadmap.md`,
 "The packs", entry 6: "GoLand; M. One server, one adapter, JSON from the test runner: the
 plainest full climb"): the decisions, each rung as built, what makes the tools show, the
 network, what was seen, what is left and what is out. Keep it current: a rung that gains or
@@ -93,7 +95,15 @@ where they do not.
    1.0.0 (MIT), omertuc/tree-sitter-go-work 949a8a4 (MIT; `go`, `use`, `replace`, no `toolchain`
    or `godebug`). Each with its LICENSE; all three small (210 KB of generated C together), so
    none needed the compact tables the C# grammars took. Bundled grammars stay native
-   (`docs/plugins.md`, step 2).
+   (`docs/plugins.md`, step 2). **Checked again on 2026-12-24** (both repositories cloned):
+   2e88687 is still tree-sitter-go-mod's newest commit and 949a8a4 tree-sitter-go-work's (its
+   last, of 2022); neither default branch parses `godebug`, and go-work's has no `toolchain`.
+   `godebug` for `go.mod` exists only as tree-sitter-go-mod's unmerged pull request 29
+   (6ac28ce, 2026-11-17, which also changes strings, identifiers and file paths and regenerates
+   the parser). So the vendored parsers stay where they are: there is no newer upstream commit
+   to move to, and taking an unmerged request, or generating a parser from a grammar WEEP
+   patched, would make WEEP the keeper of a fork (**for the owner** if that is wanted; a
+   `godebug` or a `go.work`'s `toolchain` line stays an error node, unsaid, its colours off).
 4. **Colours: Fleet's text highlighting, as measured.** Fleet without its backend paints by
    place: every type where used in the keyword's colour, declarations and calls in the text's
    (`docs/fleet-probe.md`, "Go: the colours of a file"). WEEP's query does the same. Fleet's
@@ -136,8 +146,10 @@ where they do not.
    `GOFLAGS=-toolexec`, a build flag a `-toolexec`, the vulnerability check and lenses fetch
    their database.
 10. **Formatting is gopls'** (gofmt's form: tabs whatever the editor's options, tested). Imports
-    organised on save: only where Fleet's `go.imports` says so, and that is **not built** at
-    this rung ("Left": it needs a boolean mode on the "On reformat" rows).
+    organised on reformat and on a save that reformats: only where Fleet's `go.imports` says
+    so, built by the leftovers pass (2026-12-24, "The leftovers pass": an "On reformat" row
+    whose mode is a boolean key). Fleet's default for the key was not seen; WEEP's is off (an
+    estimate, **for the owner**: the text then changes beyond gofmt's form only when asked).
 11. **Enter after `case …:` and `default:`** goes one level in (gofmt puts a clause's body
     there; an estimate of the IDEs' Go editor, Fleet's unprobed); the brackets' rule is the
     indenter's, as for every language.
@@ -186,8 +198,7 @@ Choices the lanes made where the documents did not decide. The owner confirmed e
 | 3 Test | `go test -json` in the Tests tool, subtests as containers; the gutter's icons; rows offered; coverage | `weep-run` (`go_test.rs`, `testing/go`, `testing/tree.rs`' `within`), `weep-syntax` (`gotests.rs`) | `pack.rs`' `offered_runs`, `test_tool.rs`' folding test | Built 2026-12-22 (`lane/go-test`), tested against Go 1.26.10; coverage through `gomod` since the closing pass; seen in both skins |
 | 4 Debug | `dlv dap`: launch of a package, its tests or a built program; a test from the Tests tool and the gutter; attach by pid and to a headless Delve; goroutines, paged containers, Delve's filters | `weep-dap` (`go.rs`, `paging.rs`, `tests/go.rs`) | `go_debug.rs`, `pack.rs`' `debug_start`, `workspace/debug_go.rs` | Built 2026-12-22 (`lane/go-debug`) against Delve 1.26.3; rows reach it since the closing pass; seen in both skins |
 | 5 Build | `go.mod` and `go.work` in the build tool's tool; `go build` and `go vet` lines in Problems; `go.mod` help over the module proxy | `weep-gomod` (`modfile`, `project`, the help, `TEXT_LINES`), `weep-cargo` (`build::TextLines`) | `pack.rs`' seams, the lookups row | Built 2026-12-22 (`lane/go-run`), tested against Go 1.26.10; the help's offline parts tested, not seen |
-| 6 GoLand's own | Candidates only | | | Not built |
-| 6 GoLand's own | Candidates only | | | Not built |
+| 6 GoLand's own | `go generate` as run icons on `//go:generate` lines; the build constraint's and a struct tag's value's colours in Fleet's keys | `weep-run` (`go.rs`: `generate_lines`, `generate_row`), `weep-syntax` (`go.rs`: `marks`) | `pack.rs`' `line_places`, `workspace/main_icons.rs` | These built 2026-12-24 (`lane/go-left`), tested against Go 1.26.10; the other candidates not built |
 
 Each rung ends as the roadmap's "When a phase 2 milestone ends" asks: a gpui-free library
 tested against the real tool, each id in `docs/weep-ids.md`, each constant an estimate in
@@ -206,14 +217,22 @@ where called) are keywords; a type where used is the keyword's colour too (`int`
 `*Square`, `T`, `fmt.Stringer` whole); a type's and a type parameter's name where declared, and
 every other name, are the text's; a constant where declared is `identifier.constant`; strings,
 runes and raw strings `string` (their escapes and `%v` too); numbers `number`; a struct tag
-`metadata.structTag.key.go` whole. `go.mod`: the directives' words keywords, the module's own
+`metadata.structTag.key.go`, its first value in `metadata.structTag.value.go` (2026-12-24).
+`go.mod`: the directives' words keywords, the module's own
 path `identifier.type`, other paths strings, versions numbers. Estimates (Fleet's lexer lacks
 them or showed plain text): `toolchain`, `tool`, `ignore` and `go.work`'s `use` as keywords;
 `go.sum`'s paths strings, versions numbers, `h1` a keyword. Two places where WEEP's colours
-differ from Fleet's: the build constraint's line is a comment whole (Fleet paints its
-`go:build` in `comment.buildConstraint.go`, the text's colour), and a struct tag is one key
-whole (Fleet paints its first key violet and that key's value pink): a query takes whole nodes,
-and both are one node.
+differed from Fleet's, since a query takes whole nodes and both are one node, were closed on
+2026-12-24 by spans laid inside the node from the tree (`weep_syntax`'s `go::marks`, over the
+query's spans in `Highlighter::highlight_tree`; the tests hold them the same over any range):
+the build constraint's `go:build` is Fleet's `comment.buildConstraint.go` (the text's colour,
+as Fleet showed it; the `//` and the condition the comment's), for a comment that starts its
+line with `//go:build` and a blank; a raw string's struct tag has its first value (`"side"`)
+in Fleet's `metadata.structTag.value.go` (pink, as Fleet showed it), the rest the tag's key
+colour, as Fleet showed the backquotes and the later pairs. **One difference is left**: Fleet
+showed the first key `json:` in violet, which is the colour of none of its Go keys
+(`metadata.structTag.key.go` is the text's colour in all three themes), so WEEP guesses no
+key for it and it stays the tag's.
 
 **Symbols** (every kind an estimate: Fleet's Symbols tool was not seen on Go): functions with
 their type parameters, parameters and results; a struct type a struct with its fields (an
@@ -268,7 +287,7 @@ started from its row as the app starts it (the `go` environment on its command):
 | `textDocument/semanticTokens/full` | tokens, with `weep.gopls.semanticTokens` on (the capability is declared only then) |
 | `textDocument/codeLens` on `go.mod` | `gopls.tidy` among them, no vulnerability lens (the row's defaults); on screen "Reset go.mod diagnostics", "Run go mod tidy" |
 | Call hierarchy | `total`'s caller `main` |
-| Type hierarchy | the struct's supertypes hold the interface |
+| Type hierarchy | the struct's supertypes hold the interface; since 2026-12-24 the interface's subtypes the struct, `null` where there is none, an error on a method's name ("not a type name"), and the marks both ways; seen in the Hierarchy tool and the gutter in both skins |
 | `go.mod` | an unused requirement said ("example.com/nowhere is not used in this module") |
 | A module not in the cache | `could not import example.com/nowhere/pkg (no required module provides package …)`: said, not fetched (the cache holds only the `go` command's lock file) |
 | A module asking for a newer Go (`go 1.99`) | `go: go.mod requires go >= 1.99 (running go 1.26.10; GOTOOLCHAIN=local)`; no toolchain fetched |
@@ -281,6 +300,52 @@ Not checked against a running WEEP: the code lenses' commands (`gopls.tidy`,
 `gopls.upgrade_dependency`, `gopls.vendor`) are the server's `workspace/executeCommand`s; with
 `GOPROXY=off` the two that fetch fail with gopls' words. Rung 5 offers tidy and get as the
 build tool's own clicks.
+
+### The files gopls is told of (2026-12-24, `lane/jdt-go-watch`)
+
+**Why.** gopls 0.22.0 watches no file by itself (no inotify watch), and until this lane WEEP told
+it of none. A file, a `go.mod` or a `go.work` another program wrote (git, a generator,
+`go mod tidy`, WEEP's own row for it too) stayed as gopls had read it, through edits and saves of
+other files, until that file itself was opened.
+
+**Built.** `watched_files = true` on the row `gopls` (`docs/csharp.md`, "The files roslyn-ls
+watches", has the common way and its cost). It registers `**/*.{mod,work}` and, under each module,
+`**/*.{go,mod,sum,work}`, and registers again when a `go.work` changes which those are.
+
+**Measured** with a small client that sends WEEP's capabilities and settings, two small modules,
+no network, one run each; the time from the change to the open file's errors being right, the
+notification sent at once (in the app WEEP's look comes first, 0.1 to 1 s). gopls itself waits
+a second before it checks.
+
+| Another program | Before | After | Processor time |
+|---|---|---|---|
+| creates, changes or deletes a file | not in 15 s, nor after an edit or a save | 1.0 to 1.1 s | 0.2 to 0.5 s |
+| renames one | not tried | 1.1 s, a declaration leads to the new file | 0.5 s |
+| changes `go.mod` (a requirement and its `replace`) | not in 15 s, nor after an edit or a save | 1.1 s | 0.6 s |
+| breaks `go.mod` | not in 15 s | 1.0 s, the error on the file | 0.1 s |
+| creates, changes or deletes a `go.work` | not in 15 s, nor after an edit or a save | 1.1 to 1.4 s | 0.6 to 1.8 s |
+| creates, changes, deletes 600 files | not in 15 s | 1.4, 1.1, 1.4 s | 1.2, 0.5, 0.9 s |
+
+inotify watches: none, before and after.
+
+**Looked for as losses:** the errors came once a change, no flicker; a save, now told twice
+(`didSave` and the watched file), costs no more; an open file deleted and there again keeps its
+help. One found: gopls' `vulncheck` is "Prompt" by its own default, and at a change of the
+dependencies it asks "Run govulncheck to check for vulnerabilities?". WEEP shows the question and
+offers none of its answers. It came already for a `go.mod` open in an editor (six cards in
+one run of the build before the lane) and would have come for closed ones too: the row's
+defaults now say `"vulncheck": "Off"`; the user's own `weep.gopls.vulncheck` still decides.
+
+**Tested** against the real server: `gopls_follows_the_files_it_is_told_of` (`weep-lsp`).
+
+**Seen** in the app beside the build before the lane, `main.go` open: in the Fleet skin a file
+created, changed, deleted, renamed, `go.mod` and `go.work` changed, `main.go` deleted, back and
+typed in; in the tui skin `go.mod` saved in WEEP, `go mod tidy` in a shell, and `git checkout` of
+a branch with 400 more files and back (right 1.1 to 1.2 s after it was told).
+
+**Left.** What lies outside the workspace is not followed (`docs/csharp.md`): a `replace` that
+leads out of it, the module cache. Not checked: a large module, `go mod tidy` from the Go tool's
+own row on a screen, Windows and macOS.
 
 ### Rung 2: run
 
@@ -389,7 +454,8 @@ relative to the root where two share a name; a run.json `go` row that builds the
 the same name keeps it.
 
 **`go build`, `go vet`, `go generate`**: Fleet's `go` type runs only `go run`, so these are the
-build tool's clicks on a module (rung 5), not run types.
+build tool's clicks on a module (rung 5), not run types; one `//go:generate` line is run from
+its own icon (rung 6, "The leftovers pass").
 
 **What makes it show** (rule 4, tested in `pack.rs`' `gos_runs_wait_for_a_go_file` and
 `a_go_module_brings_nothing_and_its_files_only_text`): the kind's item, the selector, the
@@ -474,7 +540,13 @@ label ("geo (cached)", seen); `-count=1` in `buildParams` or `testRunParams` run
   package (no `go.mod`, a bad flag) the run's build failed and its words are in the console.
 - **The places of tests**: the first time a package's top-level test runs, its `_test.go` files
   are read for `func TestX(` (and `Benchmark`, `Example`, `Fuzz`) at a line's start: the test's
-  row opens there (`Plan::list` none: `go test -list` names the tests without places).
+  row opens there (`Plan::list` none: `go test -list` names the tests without places). Since
+  2026-12-24 the same read finds the subtests written with a literal name (`literal_subtests`,
+  a scan of the text that steps over comments, strings and runes and counts brackets, so a
+  subtest belongs to the `Run` it is written inside): `TestNested/level_one/level_two` opens
+  its own `t.Run("level two", …)` line. A subtest named at run time (a table's row) has no
+  place of its own, nor has a literal one written inside such a `Run`; a failed test still
+  opens where it failed.
 - **Rerun failed**: the failed tests' packages by import path, the source's flags without its
   `-run`, and `-run` of the failed tests, each level anchored and quoted with `regexp`'s
   `QuoteMeta` set and joined by `|` (`^TestArea$/^wrong$|^TestPanics$`; `go test` splits a
@@ -858,13 +930,75 @@ and F# pack's rung 4 and the Markdown link folding:
   `weep.go-attach`, an attach from a row included; the attach dialog's header says "Delve" for a
   Go process where Go is present.
 
-### Rung 6: GoLand's own (candidates, not built)
+### Rung 6: GoLand's own (two built, the rest candidates)
 
-From general knowledge, each to weigh on its own: generate (`go generate`) as run icons on
-`//go:generate` lines; struct tags' completion and the `metadata.structTag.*.go` colours split
-by key; the build constraint's line coloured in `comment.buildConstraint.go`; `go vet` and
+Built by the leftovers pass (below): `go generate` as run icons on `//go:generate` lines, and
+the build constraint's and a struct tag's first value's colours in Fleet's keys. Candidates
+still, from general knowledge, each to weigh on its own: struct tags' completion; `go vet` and
 staticcheck as the checker (gopls' `staticcheck` setting); a `.http` client, Docker and the
 database tools are the common layer's, not Go's.
+
+### The leftovers pass (`lane/go-left`, 2026-12-24)
+
+What "Left" held after the closing pass, taken in the order of its worth. Each was built in the
+library first, with a test against the real tools (Go 1.26.10, gopls v0.22.0; every Go folder
+in a scratch folder, `GOTOOLCHAIN=local`, `GOPROXY=off`), then in the app, then seen.
+
+- **Imports on reformat** (Fleet's `go.imports`, `go.imports.params`). Common code, no language
+  named: a formatter row's mode key may be a boolean (`mode_switch`, `Formatter::mode_of`), its
+  glob key may be left out, and a `params_key` names more arguments of which `params` says
+  those that are settings of the tool's server (`Formatter::server_params`,
+  `pack::server_settings`). The Go pack's row `goimports` is then data: gopls' code action
+  `source.organizeImports` after gopls' formatting, on Reformat Code and on a save with
+  `editor.formatOnSave`, and goimports' `-local <prefixes>` as gopls' `local` (a
+  `weep.gopls.local` of the user's wins). Settings, "On reformat", under "Go": a checkbox
+  "Organize imports" and a field "goimports arguments", shown where a `.go` file is. Tested:
+  `weep-lsp`'s `gopls_organizes_imports_as_the_on_reformat_row_asks` (an unused import gone, a
+  missing one added, the standard library's group first; with `-local` that prefix in a group
+  of its own, last), `weep-lang`'s `a_switch_rows_mode_is_a_boolean`, the app's
+  `goimports_local_argument_reaches_gopls` and the Settings rows' test against the rows.
+- **`go generate` icons.** `weep_run::go::generate_lines` finds a file's directives as `go
+  generate` does (a line that starts `//go:generate` and a blank or tab), `generate_row` makes
+  the `command` row `go generate -run '^<the line, quoted>$' <file>` in the file's folder under
+  `GOTOOLCHAIN=local`; `pack::line_places` hands them to the common run icons beside a
+  `func main`'s (`workspace/main_icons.rs`). A `_test.go` file's directives get none: its
+  gutter is the tests' (`Document::set_run_icons` holds one set). Tested against the real `go`
+  (`the_real_go_generates_one_line`: of two directives only the clicked one runs).
+- **A literal subtest's place.** `weep_run::testing::go::literal_subtests` ("Rung 3", the
+  places of tests). Tested on text and against the real `go test -json`.
+- **Remote attach.** Nothing was open: since the `all-int` join every start asks
+  `link_only_debug` first, and `weep_dap::go::link_only` answers for a `port` row, so no local
+  `dlv` is looked for, offered or asked. `go_debug.rs`' test now holds it
+  (`pack::link_only_adapter` for a remote row, none for a local one). Not seen on a screen
+  again in this pass (rung 4's headless attach was).
+- **Coverage with no test row.** The common rule: `Project::part_of(file)` (a build tool's
+  seam, default none) names the folder of the project's own part the active file lies in;
+  `coverage_folder` takes a remembered test row's folder first, then that part, then the
+  project's root. `weep-gomod` answers only for a `go.work` (the deepest module holding the
+  file). Tested: `a_files_part_of_a_workspace_is_its_module`, the app's
+  `coverage_starts_in_its_rows_folder_inside_the_project`.
+- **The module files' grammars**: left, with the reason (decision 3).
+- **Colours**: the build constraint and a tag's first value ("Rung 0"); the tag's first key's
+  violet left, no Fleet key giving it.
+
+**Seen** (Linux, `xprobe.py` displays 280 and 281, scale 2, a `go.work` of three modules, one
+with a package that does not build; gopls on `PATH`, no Delve). Fleet skin: the build
+constraint's `go:build` in the text's colour and the tags' first values pink, a run icon on
+each `//go:generate` line and on `func main`, the icon's menu "Run 'go generate: touch
+generated-one.txt'", both lines run each in a tab of its own with its command line (the first
+made its file, the second wrote `pills/names.txt` and said so); with `"go.imports": true`
+Reformat Code took `"os"` out, put `"strings"` in and laid the module's import in a group of
+its own, the icons following the lines; the Settings rows; `TestNested` run from its icon, its
+row `level_one` opening line 26 column 9, its `t.Run`; `dep/go.mod` with a real requirement
+(`testify v1.9.0`, its module in a scratch module cache): the warning that it is not in
+`go.sum` at the line's end with the count in the corner, gopls' lenses over it. Tui skin: the
+same colours and icons and the icon's menu; Run with Coverage with `geo/area.go` active and no
+test row remembered covered `geo` alone (3 of 10 lines, the failing fixture test said, the
+broken package of `app` not in the way); Debug on `func main` with no Delve: the card whole,
+its install line and "Install into WEEP's folder"; the Settings row "goimports arguments" on
+the grid. Not seen: a save organising imports (Reformat Code's path is the same list of
+steps), `-local` on a screen (the library's test), version completion in `go.mod` (the
+warning only), the remote attach.
 
 ## What makes the tools show
 
@@ -887,6 +1021,11 @@ Rule 4, as built (`pack.rs`' `a_go_module_brings_nothing_and_its_files_only_text
 | `go run`, `go test -json`, `go test -coverprofile`, `go build`, `go vet`, `go generate`, `go mod tidy`/`download`/`vendor`, `go get`, `go work sync`/`vendor`, `dlv dap` | Only on the user's click (a row, an icon, Rerun Failed, Run with Coverage, the tool's rows, Debug), under the user's own Go environment with `GOTOOLCHAIN=local` (decision 12) |
 | `go install golang.org/x/tools/gopls@latest`, `go install github.com/go-delve/delve/cmd/dlv@latest` | The user's click on the install link (the chosen Go SDK's `go`, else `PATH`'s) |
 
+The leftovers pass's surfaces follow the same rule: the "On reformat" rows of `go.imports` show
+where a file their glob takes is in the workspace (`weep_format::present_rows`), and a
+`//go:generate` line's icon is in an open `.go` file alone. Nothing of them runs unasked:
+organising imports is off until `go.imports` is set, `go generate` runs on its click.
+
 ## The network
 
 What of Go reaches the network, and how WEEP keeps it from happening unasked (rule 4):
@@ -896,7 +1035,7 @@ What of Go reaches the network, and how WEEP keeps it from happening unasked (ru
 | A Go toolchain from the module proxy (`golang.org/toolchain@v0.0.1-go1.N.linux-amd64`) | Any `go` command in a module whose `go.mod` or `go.work` names a newer `go` or `toolchain` than the installed Go, under `GOTOOLCHAIN=auto` (the default) | `GOTOOLCHAIN=local` on every Go process WEEP starts (`weep_toolchain::go::environment`, the row's `environment = "go"`); the install too; rung 2: on a run's and a build tool's click (`weep_run::go::environment`), and on every process under a workspace whose Go toolchain is applied (the kind's own variables). Tested: `go 1.99` is said, nothing fetched; `go version` in such a module under it fetches nothing |
 | Modules (`go list`, `go build`, `go test`, `go run` fetch what `go.mod` requires and the cache lacks; `-mod=readonly`, the default, still fetches, it only refuses to edit `go.mod`) | gopls loading a module; any build or run | `GOPROXY=off` on gopls and on the toolchain's probe: a module not in the cache is said missing (tested). Runs, tests and builds are the user's acts: they keep the user's own `GOPROXY` and `GOFLAGS` (decision 12, the lead's; built for runs and the build tool's clicks at rungs 2 and 5). The build tool's tree reads `go.mod` and `go.work` as text and starts no `go` |
 | The checksum database (`sum.golang.org`) | With a module fetched | Nothing fetched, nothing checked; `GOSUMDB` is left alone |
-| The vulnerability database (`vuln.go.dev`) | gopls' `vulncheck` setting `Imports`, or a click on its `run_govulncheck` or `vulncheck` lens | The setting off by default (gopls'), the two lenses off by the row's defaults (tested: not among `go.mod`'s lenses); `weep.gopls.vulncheck` and `weep.gopls.codelenses` from the user's own settings only |
+| The vulnerability database (`vuln.go.dev`) | gopls' `vulncheck` setting `Imports`, a yes to the question its default `Prompt` asks, or a click on its `run_govulncheck` or `vulncheck` lens | The setting `Off` by the row's defaults (since 2026-12-24), the two lenses off by the row's defaults (tested: not among `go.mod`'s lenses); `weep.gopls.vulncheck` and `weep.gopls.codelenses` from the user's own settings only |
 | Go's telemetry | The `go` command and gopls count locally under the user's config folder; nothing is uploaded unless the user ran `gotelemetry on` | Nothing set: local counters only |
 | gopls' code lenses `tidy`, `upgrade_dependency` | The user's click on them | Under gopls' `GOPROXY=off` they fail with gopls' words; rung 5 offers `go mod tidy` and `go get <path>@latest` as the build tool's clicks, which may fetch (decision 12) |
 | `go install` of gopls | The user's click | The one fetch; into WEEP's folder |
@@ -995,46 +1134,41 @@ machine, so none were compared with Fleet's.
 
 ## Left
 
-As of the closing pass, 2026-12-22, for the pack as a whole:
+As of the leftovers pass, 2026-12-24, for the pack as a whole:
 
-- **Formatting and colours.** Fleet's `go.imports` and `go.imports.params` (organise imports
-  on reformat and save through gopls' `source.organizeImports`) need the "On reformat" rows to
-  take a boolean key; not built. gopls' semantic tokens onto Fleet's Go keys
-  (`identifier.package.go` and kin) wait for a comparison with Fleet's backend (none on this
-  disk). The module files' grammars mark `godebug` in `go.mod` and `toolchain`/`godebug` in
-  `go.work` (an error node, unsaid; that line's colours off). Snippets for the module files
-  (named by file, not by extension).
-- **Runs.** `go generate` as run icons on `//go:generate` lines (rung 6's candidate). A chosen
-  Go SDK (a `toolchains` entry) not tried on a screen with two Gos installed (tested in the
-  library), nor the tooltip of a pin nothing meets.
-- **Tests.** A literal subtest's row opens its test's place, not its own `t.Run` line. Show
-  Difference for plain `t.Errorf`: none (no fixed form); testify's other assertions give place
-  and message, not two sides. Fuzzing itself (`-fuzz`) runs in a run tab, with no gutter action.
-  A rerun of a subtest whose reported name `go test` escaped beyond blanks is not checked.
-- **Coverage.** Run with Coverage takes the remembered test row's folder (the closing pass);
-  with none (a run.json row's debug or run forgets it, `remember_run`), it runs in the
-  project's root, which for a `go.work` is no module: there every used module's `./...` is
-  covered, so one module that does not build fails the run (seen with the fixture's broken
-  package: "go test measured nothing" and its words). Taking the active file's module there is
-  the common tool's to decide.
-- **Debug.** A remote attach (`weep.go-attach` with `port`) still looks for a local `dlv`
-  before it connects (the Python lane's `link_only_adapter` is the seam). Delve's data
-  breakpoints, `disassemble` and `readMemory` stand behind the native rung, which a workspace
-  of Go alone lacks; not tried. `followExec`, `hideSystemGoroutines` and Delve's
-  `goroutineFilters` have no setting. A debug session's run tab keeps its running mark while
-  the debuggee is stopped (every adapter's: seen with Delve and lldb-dap; Fleet's not recorded,
-  left as measured). The missing-Delve card's text is clamped to three lines (the
-  notifications' common clamp, measured on Fleet), so its install line is cut; the link under
-  it shows.
+- **Formatting and colours.** `go.imports`' default: Fleet's was not seen, WEEP's is off (**for
+  the owner**). Of goimports' arguments only `-local` is taken (gopls has no setting for the
+  others). gopls' semantic tokens onto Fleet's Go keys (`identifier.package.go` and kin) wait
+  for a comparison with Fleet's backend (none on this disk). A struct tag's first key (`json:`)
+  is the tag's colour where Fleet showed violet: no Go key of Fleet's themes gives it. The
+  module files' grammars mark `godebug` in `go.mod` and `toolchain`/`godebug` in `go.work` (an
+  error node, unsaid; that line's colours off): upstream has no newer commit (decision 3, **for
+  the owner** whether WEEP keeps a fork). Snippets for the module files (named by file, not by
+  extension).
+- **Runs.** A `//go:generate` line in a `_test.go` file has no icon (the tests' icons hold that
+  gutter). A chosen Go SDK (a `toolchains` entry) not tried on a screen with two Gos installed
+  (tested in the library), nor the tooltip of a pin nothing meets.
+- **Tests.** A subtest named at run time, and a literal one inside it, opens its test's place.
+  Show Difference for plain `t.Errorf`: none (no fixed form); testify's other assertions give
+  place and message, not two sides. Fuzzing itself (`-fuzz`) runs in a run tab, with no gutter
+  action. A rerun of a subtest whose reported name `go test` escaped beyond blanks is not
+  checked.
+- **Coverage.** With no test row remembered and no file of a module active, a `go.work`'s run
+  still starts in its root, where one module that does not build fails it.
+- **Debug.** Delve's data breakpoints, `disassemble` and `readMemory` stand behind the native
+  rung, which a workspace of Go alone lacks; not tried. `followExec`, `hideSystemGoroutines`
+  and Delve's `goroutineFilters` have no setting. A debug session's run tab keeps its running
+  mark while the debuggee is stopped (every adapter's: seen with Delve and lldb-dap; Fleet's
+  not recorded, looked for again on 2026-12-24, left as measured).
 - **The close path** sends `disconnect` before the kill for every adapter, tested with Delve
   and lldb-dap; debugpy (its attach needs gdb and Yama's leave), js-debug and the .NET
   adapters go through the same code, not tested.
-- **`go.mod` help** not seen on a screen: the fixture's one requirement is replaced by a folder,
-  which the offline help says nothing of; online lookups (`weep.go.registryLookups`) were not
-  run in this pass (rung 5's lane ran them once against proxy.golang.org).
-- **The tui skin**: the missing-Delve card and gopls' error on `b.go` were seen in the Fleet
-  skin only (the tui skin's printf warning at the line's end was seen).
-- **macOS and Windows**: nothing run there (`docs/platform-checks.md`, "Go").
+- **`go.mod` help**: the `go.sum` warning was seen on a real requirement; version completion
+  and the online lookups (`weep.go.registryLookups`) were not seen on a screen (rung 5's lane
+  ran the lookups once against proxy.golang.org).
+- **The tui skin**: gopls' error on `b.go` not looked at there (its errors on `main.go` were).
+- **macOS and Windows**: nothing run there (`docs/platform-checks.md`, "Go", item 6 for this
+  pass).
 
 ## Out, and why
 

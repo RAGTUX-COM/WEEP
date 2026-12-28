@@ -538,6 +538,64 @@ fn a_container_test_keeps_its_counts_through_reruns() {
 }
 
 #[test]
+fn literal_subtests_stand_at_their_own_run_lines() {
+    assert_eq!(
+        literal_subtests(AREA_TEST),
+        [
+            ("TestNested/level_one".to_string(), 29, 9),
+            ("TestNested/level_one/level_two".to_string(), 30, 10),
+        ]
+    );
+    // What the scan steps over, and where a subtest belongs.
+    let text = r#"package p
+
+func helper(t *testing.T) {
+	t.Run("not in a test", func(t *testing.T) {})
+}
+
+func TestA(t *testing.T) {
+	// t.Run("in a comment", nil)
+	s := "t.Run(\"in a string\", {" + `}.Run("raw", (`
+	_ = '{'
+	/* t.Run("block",
+	   nil) */
+	t.Run("first", func(t *testing.T) {
+		if s == "}" {
+			t.Run(`raw name`, func(t *testing.T) {})
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Run("under a table's row", nil)
+		})
+	})
+	t.Run("second", func(t *testing.T) {})
+	t.Run("say \"hi\"", nil)
+	t.Run("tab\there", nil)
+	t.Run("first", nil)
+	cmd.Run("ls")
+}
+
+func BenchmarkB(b *testing.B) {
+	b.Run("size 8", func(b *testing.B) {})
+}
+"#;
+    let found: Vec<(String, u32)> = literal_subtests(text)
+        .into_iter()
+        .map(|(name, line, _)| (name, line))
+        .collect();
+    let want = [
+        ("TestA/first", 13),
+        ("TestA/first/raw_name", 15),
+        // Nothing for the literal inside the `Run` named at run time.
+        ("TestA/second", 21),
+        ("TestA/say_\"hi\"", 22),
+        ("TestA/first", 24),
+        ("BenchmarkB/size_8", 29),
+    ];
+    let want: Vec<(String, u32)> = want.iter().map(|(n, l)| (n.to_string(), *l)).collect();
+    assert_eq!(found, want);
+}
+
+#[test]
 fn patterns_anchor_and_quote_each_level() {
     use crate::go_test::{quote_meta, run_pattern, test_pattern};
     assert_eq!(test_pattern("TestArea"), "^TestArea$");
@@ -789,6 +847,21 @@ fn the_real_go_test_runs_a_row_and_its_failed_tests_again() {
     assert_eq!((file, line), (root.join("geo/area_test.go"), 21));
     let (file, line, _) = tree.jump(by_name(&tree, "TestPanics")).unwrap();
     assert_eq!((file, line), (root.join("panics/p_test.go"), 7));
+    // A literal subtest stands at its own `t.Run` line, a table's row
+    // (named at run time) at none of its own.
+    let place = |name: &str| {
+        let test = tree.node(by_name(&tree, name)).test.clone().unwrap();
+        test.location
+            .map(|l| (PathBuf::from(l.path), l.line, l.column))
+    };
+    let file = root.join("geo/area_test.go");
+    assert_eq!(place("TestNested"), Some((file.clone(), 27, 6)));
+    assert_eq!(place("TestNested/level_one"), Some((file.clone(), 29, 9)));
+    assert_eq!(
+        place("TestNested/level_one/level_two"),
+        Some((file.clone(), 30, 10))
+    );
+    assert_eq!(place("TestArea/square"), None);
 
     // The build fixed, the failed ones again: only they run, the others
     // keep their results.
@@ -893,7 +966,13 @@ fn the_real_coverage_run_keeps_its_profile_in_the_temporary_folder() {
     let dir = shapes();
     let root = dir.path().to_path_buf();
     let before = profiles();
-    let coverage = cover::cover(&root, None, &["./geo".to_string()]).unwrap();
+    let coverage = cover::cover(
+        &root,
+        None,
+        &["./geo".to_string()],
+        &weep_cargo::command::Unwatched,
+    )
+    .unwrap();
     assert!(coverage.tests_failed.is_some(), "TestArea/wrong fails");
     let area = coverage
         .files

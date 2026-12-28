@@ -95,13 +95,19 @@ A pack is a folder:
   does not speak, and any code in a build without the `plugins` feature refuse it too. An
   optional `[install]` says how to get the programs `processes` lists ("Capabilities").
 - **The rows.** `languages.toml` holds `[[language]]`, `[[server]]` and `[[formatter]]`
-  tables with `weep-lang`'s field names (`file_names`, `line_comment`, `root_markers`). A row
+  tables with `weep-lang`'s field names (`file_names`, `line_comment`, `root_markers`; `interpreters`: the programs whose `#!` line
+  makes a file with no extension and no row the language's; `syntax_errors = false`: what the
+  pack's grammar cannot read is no problem of the file). A row
   leaves out what it does not set: rung 0's value for a language (`auto_pairs` on), and
   `Server::BLANK`'s for a server. A pair is a two-item array (`block_comment = ["/*", "*/"]`),
   a test runner is `{ run_type = "cargo", runner = "libtest" }`, and an enum is its variant's
   snake_case name (`roots = "marker"`) or a one-key table (`marker = { files = ["*.x"] }`,
   `tsdk = { arg = "--tsdk=" }`). A server's `defaults` and `init_options` stay JSON text in a
-  string. A key the format does not know refuses the file. A test writes every row of the
+  string. A formatter's mode key is one of Fleet's three modes, or with `mode_switch = true` a
+  boolean (Fleet's `go.imports`: `mode_default` then `enabled` or `disabled`); its `glob_key`
+  may be left out (the glob is `glob_default`); `params_key` names a key for more arguments
+  and `params` those of them that are settings of a server's tool's server (`{ flag =
+  "-local", setting = "local" }`). A key the format does not know refuses the file. A test writes every row of the
   table in this form and reads it back equal (`toml_rows.rs`), so no row needs Rust. A
   language's `manifest_alone` (on unless set) says whether one of its `manifests` alone makes
   the language present; Python's is off (`pyproject.toml` is read only beside a `.py` file,
@@ -123,6 +129,10 @@ A pack is a folder:
   regular expressions with the groups `path` and `line` (and an optional `column`) for the
   places the language's tools print their own way, made links in run, debug and test output
   and the terminal while the language is present (a .NET stack frame's `in <path>:line <n>`).
+  Two more came on `lane/dotnet-left`: a language's `manifests_beside`, files that get its
+  manifest help only beside one of its `manifests` (`Directory.Packages.props`), and a server's
+  `project_said`, a notification of a loaded project read for what the project lacks (its
+  fields in `docs/weep-ids.md`).
   A server's `bundles` (the Java and Kotlin pack's rung 4, `docs/java.md`,
   "Rung 4: debug") names plugins the server loads from files handed at its start, `bundles =
   { at = "bundles", names = ["java-debug"] }`: each name's file, where it is on this machine
@@ -290,6 +300,12 @@ the fixture does not need.
      `markdown/*` edits) is a writer's, not a database's. SQL, CSV and TSV
      are one pack: they are the database tools' languages (`docs/databases.md`), CSV and TSV
      known by name so a result exported or a file a query reads is told from plain text.
+
+   **YAML** (2026-12-27, `docs/yaml.md`) is a bundled pack written as one from the start. Its
+   server row has two parts another pack may use: `after_initialized` (notifications without
+   parameters sent after the handshake) and `environment = "node.confined"` (a Node.js server
+   that reads its workspace's files alone). Its grammar and server are named from another
+   pack's row by `grammar = "yaml"` and `servers = ["yaml"]`.
    - **What a disable does** (`weep.packs.disabled`, the Plugins tab's switch; tests in
      `weep-lang` and `weep-pack` disable each pack and check that only its own rows go, the
      rest in order and unchanged). With a pack on, nothing changes. Off:
@@ -490,7 +506,7 @@ the fixture does not need.
    - **What degrades for a pack's grammar:** symbols (Goto symbol, the Symbols tool,
      breadcrumbs), `complete-statement`'s rules, relations' gutter marks
      and the test calls are code written per grammar, and give nothing. Its syntax errors are
-     problems. It hosts no embedded language and is never embedded. A runaway external
+     problems unless its row says `syntax_errors = false`. It hosts no embedded language and is never embedded. A runaway external
      scanner is not stopped by a budget yet (tree-sitter's progress callback would).
    - `weep-pack`: a pack's `grammars/<name>/` folders are its grammars (`Pack::grammars`);
      its rows may name them. `load` compiles them (`load_grammars`) and refuses the pack when

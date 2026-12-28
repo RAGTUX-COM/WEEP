@@ -8,6 +8,12 @@ file_names = ["jigfile", "Jigfile", ".jigfile"]
 grammar = "jig"
 line_comment = "# "
 servers = ["jig"]
+# Rung 2: the recipes as the build tool's tree, and WEEP's own run.json
+# type for one (`weep-jig`; no IDE has jig). A module file (`*.jig`) is
+# read through the root jigfile that names it.
+build_tool = "jig"
+manifests = ["jigfile", "Jigfile", ".jigfile"]
+run_types = ["weep.jig"]
 
 # jig's own checks on the jigfiles open, unsaved text included; it finds
 # each file's root jigfile itself. Diagnostics only. On `PATH`, with no

@@ -523,6 +523,38 @@ mod tests {
     /// `packs/dotnet/languages.toml`): a .NET stack frame's place.
     const DOTNET: &str = r"\bin (?P<path>\S.*?):line (?P<line>\d+)";
 
+    /// The pack's second form: MSBuild's own line for a place.
+    const MSBUILD: &str = r"(?P<path>\S[^(]*?)\((?P<line>\d+),(?P<column>\d+)\)";
+
+    #[test]
+    fn msbuilds_line_for_a_place_is_a_link() {
+        let list: &'static [&'static str] = &["/w/App/Program.cs", "/w/a b/Lib.fs"];
+        let forms = [
+            LineForm::new(DOTNET).unwrap(),
+            LineForm::new(MSBUILD).unwrap(),
+        ];
+        let is_file = files(list);
+        let resolver = Resolver {
+            bases: &[],
+            home: None,
+            is_file: &is_file,
+            forms: &forms,
+        };
+        let line = "/w/App/Program.cs(12,22): error CS0029: Cannot implicitly convert type 'string' to 'int' [/w/App/App.csproj]";
+        let l = find_links(line, &resolver);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(&line[l[0].range.clone()], "/w/App/Program.cs(12,22)");
+        assert_eq!(l[0].target, file("/w/App/Program.cs", Some((12, 22))));
+        // Indented as the console logger prints it, a folder with a space.
+        let line = "  /w/a b/Lib.fs(3,5): warning FS0025: Incomplete pattern matches";
+        let l = find_links(line, &resolver);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(l[0].target, file("/w/a b/Lib.fs", Some((3, 5))));
+        // A file that is not there, a call's parentheses: nothing.
+        assert!(find_links("/w/Gone.cs(1,1): error CS1: x", &resolver).is_empty());
+        assert!(find_links("total = Square(1,2)", &resolver).is_empty());
+    }
+
     #[test]
     fn a_languages_own_form_is_a_link_where_it_is_present() {
         let list: &'static [&'static str] = &[
@@ -765,11 +797,11 @@ mod tests {
             // A program's hyperlink cut by the top keeps its URI.
             let mut snap = grid(10, &[("rest here ", false)]);
             snap.lead = edge(10, &["link text "]);
-            for col in 0..10 {
-                snap.lead[col].hyperlink = Some(0);
+            for cell in &mut snap.lead[..10] {
+                cell.hyperlink = Some(0);
             }
-            for col in 0..4 {
-                snap.cells[col].hyperlink = Some(0);
+            for cell in &mut snap.cells[..4] {
+                cell.hyperlink = Some(0);
             }
             snap.hyperlinks = vec!["https://d.org/".into()];
             let links = grid_links(&snap, r);
@@ -791,8 +823,8 @@ mod tests {
     fn a_programs_hyperlink_wins_over_what_its_text_reads_as() {
         with(FILES, |r| {
             let mut snap = grid(30, &[("docs https://a.org/ end", false)]);
-            for col in 0..19 {
-                snap.cells[col].hyperlink = Some(0);
+            for cell in &mut snap.cells[..19] {
+                cell.hyperlink = Some(0);
             }
             snap.hyperlinks = vec!["https://b.org/".into()];
             let links = grid_links(&snap, r);

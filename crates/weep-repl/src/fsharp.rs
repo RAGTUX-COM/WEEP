@@ -362,6 +362,36 @@ pub fn next_indent(text: &str) -> String {
     }
 }
 
+/// The first line of what "send line" sends from each line of `text`, by
+/// [`statement_at`]'s rule, in one pass.
+pub fn statement_starts(text: &str) -> Vec<Option<usize>> {
+    starts(&text.split('\n').collect::<Vec<_>>(), &scan(text).0)
+}
+
+/// A line's start is the line its brackets, string or comment opened on, or
+/// the attribute lines right above that one; `None` where there is no code.
+fn starts(lines: &[&str], ends: &[LineEnd]) -> Vec<Option<usize>> {
+    let mut out = Vec::with_capacity(lines.len());
+    // The first line of the run of attribute lines that ends above `i`,
+    // with their indent.
+    let mut attributes: Option<(usize, usize)> = None;
+    let mut open = None;
+    for (i, line) in lines.iter().enumerate() {
+        let indent = indent_of(line);
+        let above = attributes.filter(|(_, at)| *at == indent).map(|(s, _)| s);
+        if !ends[i].inside {
+            let code = ends[i].code || ends[i].in_string;
+            open = code.then(|| above.unwrap_or(i));
+        }
+        attributes = line
+            .trim_start()
+            .starts_with("[<")
+            .then(|| (above.unwrap_or(i), indent));
+        out.push(open);
+    }
+    out
+}
+
 /// The lines (`start..end`, 0-based) "send line" sends from `line` of
 /// `text`: the line, the lines that continue it (inside brackets, a
 /// string or a comment), the lines indented under it when it opens a
@@ -370,23 +400,8 @@ pub fn next_indent(text: &str) -> String {
 pub fn statement_at(text: &str, line: usize) -> Option<std::ops::Range<usize>> {
     let lines: Vec<&str> = text.split('\n').collect();
     let (ends, _) = scan(text);
-    if line >= lines.len() {
-        return None;
-    }
-    let mut start = line;
-    while start > 0 && ends[start].inside {
-        start -= 1;
-    }
-    if !ends[start].code && !ends[start].in_string {
-        return None;
-    }
+    let start = (*starts(&lines, &ends).get(line)?)?;
     let head = indent_of(lines[start]);
-    while start > 0
-        && lines[start - 1].trim_start().starts_with("[<")
-        && indent_of(lines[start - 1]) == head
-    {
-        start -= 1;
-    }
     let mut end = line.max(start);
     let mut i = end + 1;
     while i < lines.len() {

@@ -324,6 +324,8 @@ pub fn watch(cx: &mut App) {
         // Vim mode's vimrc and state (`vim_rc.rs`): the mode turned on, the
         // file changed, the minute's write.
         cx.update(crate::vim_rc::tick);
+        // Helix mode's config (`helix.rs`): the mode turned on, the file changed.
+        cx.update(crate::helix::tick);
         // "Sync with OS": the system's appearance changed.
         cx.update(|cx| {
             let app = cx.global::<AppSettings>();

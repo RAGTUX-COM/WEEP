@@ -43,8 +43,10 @@ use tree_sitter::Node;
 /// - Strings, raw strings and runes are strings, their escapes and `%v`
 ///   too; numbers are numbers.
 /// - A struct field's tag is Fleet's `metadata.structTag.key.go` (the
-///   text's colour), whole: Fleet paints its first key and value apart
-///   (`json:` and `"side"`), which a query cannot split from the tag.
+///   text's colour); its first value (`"side"` of `json:"side"`) is laid
+///   over it in `metadata.structTag.value.go`, and a build constraint's
+///   `go:build` over its comment in `comment.buildConstraint.go`
+///   ([`marks`]: a query cannot split a node).
 const HIGHLIGHTS_GO: &str = r#"
 (identifier) @variable
 (field_identifier) @variable
@@ -101,6 +103,123 @@ const HIGHLIGHTS_GO: &str = r#"
 "#;
 
 /// Go's highlight query.
+/// Fleet's keys of Go's own that WEEP paints (three of its nine; the
+/// others are its backend's semantic colours).
+pub(crate) const TAG_KEY: &str = "metadata.structTag.key.go";
+pub(crate) const TAG_VALUE: &str = "metadata.structTag.value.go";
+pub(crate) const BUILD_CONSTRAINT: &str = "comment.buildConstraint.go";
+
+/// The spans Fleet paints inside one node of the grammar's, over the bytes
+/// `range` and cut to it, in order (`docs/fleet-probe.md`, "Go: the
+/// colours of a file"):
+///
+/// - `//go:build linux && amd64`: its word `go:build` in
+///   [`BUILD_CONSTRAINT`] (the text's colour in Fleet's themes), the `//`
+///   and the condition staying the comment's. A comment that starts its
+///   line with `//go:build` and a blank, as the `go` command reads one.
+/// - A struct tag `` `json:"side" xml:"s,attr"` ``: its first value,
+///   quotes and all, in [`TAG_VALUE`]; the rest stays [`TAG_KEY`], as
+///   Fleet's text highlighting showed the backquotes and the later pairs.
+///   (Fleet showed the first key `json:` in violet, the colour of no Go
+///   key of its themes; it stays the tag's.) A raw string's tag alone.
+pub(crate) fn marks<S: crate::Source + ?Sized>(
+    tree: &tree_sitter::Tree,
+    source: &S,
+    range: Range<usize>,
+) -> Vec<crate::Span> {
+    let mut out = Vec::new();
+    let mut cursor = tree.root_node().walk();
+    let push = |out: &mut Vec<crate::Span>, at: Range<usize>, attribute| {
+        let cut = at.start.max(range.start)..at.end.min(range.end);
+        if cut.start < cut.end {
+            out.push(crate::Span {
+                range: cut,
+                attribute,
+            });
+        }
+    };
+    // Every node that reaches into the range, in the text's order.
+    'walk: loop {
+        let node = cursor.node();
+        let reaches = node.end_byte() > range.start && node.start_byte() < range.end;
+        if reaches {
+            let text = || bytes(source, node.byte_range());
+            match node.kind() {
+                "comment" if node.start_position().column == 0 => {
+                    const WORD: &[u8] = b"//go:build";
+                    let text = text();
+                    let blank = matches!(text.get(WORD.len()), Some(b' ' | b'\t'));
+                    if text.starts_with(WORD) && blank {
+                        let start = node.start_byte();
+                        push(&mut out, start + 2..start + WORD.len(), BUILD_CONSTRAINT);
+                    }
+                }
+                "raw_string_literal" if cursor.field_name() == Some("tag") => {
+                    if let Some(value) = first_tag_value(&text()) {
+                        let start = node.start_byte();
+                        push(&mut out, start + value.start..start + value.end, TAG_VALUE);
+                    }
+                }
+                _ => {}
+            }
+            if node.kind() != "raw_string_literal" && cursor.goto_first_child() {
+                continue;
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    out
+}
+
+/// The bytes `range` of `source`.
+pub(crate) fn bytes<S: crate::Source + ?Sized>(source: &S, range: Range<usize>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(range.len());
+    let mut at = range.start;
+    while at < range.end {
+        let piece = source.piece_at(at);
+        if piece.is_empty() {
+            break;
+        }
+        let take = piece.len().min(range.end - at);
+        out.extend_from_slice(&piece[..take]);
+        at += take;
+    }
+    out
+}
+
+/// The first value of a raw string's struct tag (`` `json:"side"` ``:
+/// `"side"` with its quotes), by `reflect.StructTag`'s reading: blanks, a
+/// key of anything but blanks, quotes, colons and control chars, a colon,
+/// a quoted value with its escapes. `None` for a tag of another form.
+fn first_tag_value(tag: &[u8]) -> Option<Range<usize>> {
+    let inner = tag.strip_prefix(b"`")?;
+    let mut at = inner.iter().take_while(|b| **b == b' ').count();
+    let key = inner[at..]
+        .iter()
+        .take_while(|b| **b > b' ' && !matches!(**b, b':' | b'"' | 0x7f | b'`'))
+        .count();
+    at += key;
+    if key == 0 || inner.get(at) != Some(&b':') || inner.get(at + 1) != Some(&b'"') {
+        return None;
+    }
+    let start = at + 1;
+    let mut end = start + 1;
+    loop {
+        match *inner.get(end)? {
+            b'"' => break,
+            b'`' | b'\n' => return None,
+            b'\\' => end += 2,
+            _ => end += 1,
+        }
+    }
+    // Against the tag's own start: one byte for the backquote.
+    Some(start + 1..end + 2)
+}
+
 pub(crate) fn go_highlights() -> &'static str {
     HIGHLIGHTS_GO
 }
@@ -507,6 +626,8 @@ pub(crate) fn declarations(root: Node<'_>, text: &str, out: &mut Vec<Declaration
                     range: child.byte_range(),
                     container: Some(receiver.byte_range()),
                     concrete: false,
+                    reach: Default::default(),
+                    parts: false,
                 });
             }
             _ => {}
@@ -544,6 +665,8 @@ fn interface_declarations(
         range,
         container: None,
         concrete: false,
+        reach: Default::default(),
+        parts: false,
     });
     let mut cursor = body.walk();
     for element in body.named_children(&mut cursor) {
@@ -563,6 +686,8 @@ fn interface_declarations(
             range: element.byte_range(),
             container: Some(name.byte_range()),
             concrete: false,
+            reach: Default::default(),
+            parts: false,
         });
     }
 }

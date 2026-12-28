@@ -80,6 +80,8 @@ fn ssh_program() -> PathBuf {
 /// key exchange.
 fn companion(name: &str) -> PathBuf {
     let ssh = ssh_program();
+    // Only Windows adds to the list, below.
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut folders: Vec<PathBuf> = ssh
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())

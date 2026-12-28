@@ -67,6 +67,7 @@ pub fn start(config: &RunConfig, cx: &Context) -> Result<DebugPlan, String> {
                 words: Some(Arc::new(move |line| {
                     weep_run::dotnet::restore_words(line, &args)
                 })),
+                again: None,
             }))
         }
         Debug::Tests(tests) => {
@@ -82,6 +83,7 @@ pub fn start(config: &RunConfig, cx: &Context) -> Result<DebugPlan, String> {
                     weep_run::dotnet::restore_words(line, &args)
                         .or_else(|| weep_run::dotnet::testing_platform_words(line))
                 })),
+                again: None,
             }))
         }
     }

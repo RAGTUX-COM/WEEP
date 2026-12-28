@@ -183,6 +183,11 @@ impl ServerCommand {
         self.row.is_some_and(|r| r.push_settings)
     }
 
+    /// The notifications it is sent after the handshake (the YAML pack).
+    pub fn after_initialized(&self) -> &'static [&'static str] {
+        self.row.map_or(&[], |r| r.after_initialized)
+    }
+
     /// Whether the server is sent the files it watches (step 7:
     /// Tailwind's; [`crate::client::watches_files`]).
     pub fn watched_files(&self) -> bool {
@@ -345,22 +350,73 @@ impl Missing {
 /// whose middle is a path outside `root` is not about the user's project
 /// (roslyn-ls' own project for loose files, in the temporary folder) and
 /// says nothing. Whatever comes before the entry's start in the line (its
-/// time, its context) is passed over.
+/// time, its context) is passed over. A message of several lines (the
+/// Kotlin server's, an exception with its stack) is read line by line:
+/// its first line an entry knows.
 pub fn logged(
     server: &'static weep_lang::Server,
     line: &str,
     root: &Path,
 ) -> Option<(&'static weep_lang::Reworded, String)> {
-    server.logged.iter().find_map(|entry| {
-        // A log line carries a prefix of the server's own before its words
-        // (roslyn-ls': the request it was in, `[project/open] `).
-        let line = &line[line.find(entry.starts)?..];
-        let middle = entry.middle(line)?.trim();
-        let path = Path::new(middle);
-        if path.is_absolute() && !path.starts_with(root) {
-            return None;
-        }
-        Some((entry, entry.words(line)?))
+    if server.logged.is_empty() {
+        return None;
+    }
+    line.lines().find_map(|line| {
+        server.logged.iter().find_map(|entry| {
+            // A log line carries a prefix of the server's own before its words
+            // (roslyn-ls': the request it was in, `[project/open] `).
+            let line = &line[line.find(entry.starts)?..];
+            let middle = entry.middle(line)?.trim();
+            let path = Path::new(middle);
+            if path.is_absolute() && !path.starts_with(root) {
+                return None;
+            }
+            Some((entry, entry.words(line)?))
+        })
+    })
+}
+
+/// A project `server` says it loaded that lacks what it needs
+/// ([`weep_lang::ProjectSaid`]: FsAutoComplete's loaded project that was
+/// never restored): the project's file and WEEP's words for it, when
+/// `method` and `params` are that notification, the project is under
+/// `root` and `lacks` says the file is not there. WEEP says each project
+/// once a session.
+pub fn project_said(
+    server: &weep_lang::Server,
+    method: &str,
+    params: &serde_json::Value,
+    root: &Path,
+    lacks: &dyn Fn(&Path) -> bool,
+) -> Option<(PathBuf, String)> {
+    let row = server
+        .project_said
+        .as_ref()
+        .filter(|r| r.method == method)?;
+    // The message: the parameters, or JSON in a string of theirs.
+    let inner;
+    let message = if row.content.is_empty() {
+        params
+    } else {
+        inner =
+            serde_json::from_str::<serde_json::Value>(params.get(row.content)?.as_str()?).ok()?;
+        &inner
+    };
+    let value = |path: &str| path.split('.').try_fold(message, |v, key| v.get(key));
+    if value(row.kind_at)?.as_str()? != row.kind {
+        return None;
+    }
+    if !row.empty_at.is_empty() && !value(row.empty_at)?.as_array()?.is_empty() {
+        return None;
+    }
+    let project = PathBuf::from(value(row.path_at)?.as_str()?);
+    if !project.is_absolute() || !project.starts_with(root) {
+        return None;
+    }
+    let needed = project.parent()?.join(row.lacks);
+    lacks(&needed).then(|| {
+        let says = row.says.replace("{}", &project.display().to_string());
+        (project, says)
     })
 }
 
@@ -502,6 +558,13 @@ pub fn find_for_user(
             command.env = weep_toolchain::environment_of_at(&format!("{name}.online"), root);
         }
     }
+    // The YAML pack: the schema files the user's own settings name are read
+    // too, wherever they are (as they were when the server started).
+    if server.environment == Some("node.confined") {
+        let mut reads = vec![root.to_path_buf()];
+        reads.extend(schema_files(&config(server, user), root));
+        command.env = weep_toolchain::node::confined::environment(&reads);
+    }
     if let Some(args) = server
         .arguments_key
         .and_then(|key| user.get(key))
@@ -510,6 +573,25 @@ pub fn find_for_user(
         command.args.extend(args);
     }
     Ok(command)
+}
+
+/// The YAML pack: the files a server's `schemas` setting names (an object
+/// of schema to files, yaml-language-server's form), against `root`; an
+/// address of another kind is none.
+fn schema_files(config: &serde_json::Value, root: &Path) -> Vec<PathBuf> {
+    let schemas = config.get("schemas").and_then(|s| s.as_object());
+    schemas
+        .into_iter()
+        .flat_map(|s| s.keys())
+        .filter_map(|name| {
+            if name.starts_with("file:") {
+                return crate::file_uri::to_path(name, crate::file_uri::Platform::HOST)
+                    .map(PathBuf::from);
+            }
+            let named = !name.contains("://") && name != KUBERNETES;
+            named.then(|| root.join(name))
+        })
+        .collect()
 }
 
 /// The web pack's step 7 (the owner's decision 6): the program the
@@ -1020,11 +1102,28 @@ pub fn set_plugins(config: &mut serde_json::Value, at: &str, plugins: serde_json
 /// keeps the workspace's local entries. Their values are the user's own
 /// settings' (rule 4 of admission), as `weep.npm.registryLookups` and
 /// `weep.cargo.registryLookups` are read; in a list that keeps them, the
-/// workspace's entries that name no `http:` or `https:` address are kept
+/// workspace's entries that name no `http:` or `https:` address (in an
+/// object of schema to files: no such key, nor `kubernetes`) are kept
 /// beside the user's (a local schema); any other is the user's alone.
 pub const USER_ONLY: &[(&str, &str, bool)] = &[
     ("weep.json", "/schemaDownload/enable", false),
     ("weep.json", "/schemas", true),
+    // The YAML pack: the catalogue the server fetches itself, the custom
+    // resources' schemas, and the schemas by address.
+    ("weep.yaml", "/schemaStore", false),
+    ("weep.yaml", "/kubernetesCRDStore", false),
+    ("weep.yaml", "/schemas", true),
+    // The shell pack: the programs the Bash server runs and their
+    // arguments (shfmt's `-w` writes a file), whether ShellCheck reads the
+    // files a script sources, the address a hover asks and the files it
+    // reads by itself.
+    ("weep.bash", "/shellcheckPath", false),
+    ("weep.bash", "/shellcheckArguments", false),
+    ("weep.bash", "/shellcheckExternalSources", false),
+    ("weep.bash", "/shfmt/path", false),
+    ("weep.bash", "/shfmt/additionalArguments", false),
+    ("weep.bash", "/explainshellEndpoint", false),
+    ("weep.bash", "/globPattern", false),
     // Type acquisition runs npm.
     ("weep.typescript", "/disableAutomaticTypeAcquisition", false),
     // The web pack's step 7, decision 3: Volar's servers fetch what a
@@ -1066,6 +1165,9 @@ pub const USER_ONLY: &[(&str, &str, bool)] = &[
     ("weep.jdtls", "/jdt/ls", false),
 ];
 
+/// yaml-language-server's word for the Kubernetes schema, which it fetches.
+const KUBERNETES: &str = "kubernetes";
+
 /// The user's key that lets the servers fetch (`docs/web/markup.md`: the
 /// JSON schemas; step 7: what a Volar server's files name).
 const DOWNLOADS: &str = "weep.json.schemaDownload.enable";
@@ -1100,17 +1202,27 @@ pub fn trusted(
             set_pointer(tree, "/proxy", None);
         }
     }
+    // The YAML pack: WEEP's answers to its schemas go by the same key
+    // (`schemas::decide` reads it here), and so does the catalogue it
+    // fetches itself, which the user may still turn off.
+    if own.get("schemaStore").is_some() {
+        set_pointer(&mut own, "/schemaDownload/enable", Some(downloads.into()));
+        let users = crate::client::config_from_settings(server.settings, user);
+        let wanted = users
+            .pointer("/schemaStore/enable")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let store = Some((downloads && wanted).into());
+        set_pointer(&mut own, "/schemaStore/enable", store);
+    }
     (own, more)
 }
 
 /// `tree`'s [`USER_ONLY`] values for `prefix` replaced by `users`'.
 fn keep_users(tree: &mut serde_json::Value, users: &serde_json::Value, prefix: &str) {
     use serde_json::Value;
-    let remote = |v: &Value| {
-        v.get("url")
-            .and_then(Value::as_str)
-            .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
-    };
+    let address = |u: &str| u.starts_with("http://") || u.starts_with("https://");
+    let remote = |v: &Value| v.get("url").and_then(Value::as_str).is_some_and(address);
     for (_, pointer, local) in USER_ONLY.iter().filter(|(p, _, _)| *p == prefix) {
         // Of a list that keeps none of the workspace's, nothing is theirs.
         let theirs = tree.pointer(pointer).cloned().filter(|_| *local);
@@ -1123,6 +1235,13 @@ fn keep_users(tree: &mut serde_json::Value, users: &serde_json::Value, prefix: &
                     }
                 }
                 Some(Value::Array(list))
+            }
+            (mine, Some(Value::Object(mut theirs))) => {
+                theirs.retain(|name, _| !address(name) && name != KUBERNETES);
+                if let Some(Value::Object(mine)) = mine {
+                    theirs.extend(mine.clone());
+                }
+                Some(Value::Object(theirs))
             }
             (Some(mine), _) => Some(mine.clone()),
             (None, Some(Value::Array(theirs))) => Some(Value::Array(
@@ -2190,7 +2309,8 @@ mod tests {
             own["env"],
             serde_json::json!({"GOPROXY": "https://proxy.golang.org"})
         );
-        assert!(own.get("buildFlags").is_none() && own.get("vulncheck").is_none());
+        assert!(own.get("buildFlags").is_none());
+        assert_eq!(own["vulncheck"], "Off", "the row's default");
         assert_eq!(own["codelenses"]["vulncheck"], serde_json::json!(false));
         // What fetches nothing is the workspace's to set.
         assert_eq!(own["gofumpt"], serde_json::json!(true));
@@ -2399,6 +2519,65 @@ mod tests {
         assert_eq!(missing.places, [IN_PROJECT, ON_PATH]);
     }
 
+    /// FsAutoComplete loads a project that was never restored and says
+    /// nothing of it: its `fsharp/notifyWorkspace` for the loaded project
+    /// is WEEP's cue, while the restore's assets file is missing.
+    #[test]
+    fn a_loaded_project_that_was_not_restored_is_said() {
+        let fsac = weep_lang::server("fsautocomplete").unwrap();
+        // A path without a drive is no whole one on Windows.
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        let whole = |path: &str| PathBuf::from(format!("{drive}{path}"));
+        let root = whole("/w");
+        let root = root.as_path();
+        let note = |content: &str| {
+            let at = format!(r#""Project":"{drive}/"#);
+            serde_json::json!({ "content": content.replace(r#""Project":"/"#, &at) })
+        };
+        let loaded = note(
+            r#"{"Kind":"project","Data":{"Project":"/w/Lib/Lib.fsproj","PackageReferences":[]}}"#,
+        );
+        let missing = |p: &Path| {
+            assert_eq!(p, whole("/w/Lib/obj/project.assets.json"));
+            true
+        };
+        let (project, says) =
+            project_said(fsac, "fsharp/notifyWorkspace", &loaded, root, &missing).unwrap();
+        assert_eq!(project, whole("/w/Lib/Lib.fsproj"));
+        assert!(
+            says.starts_with(&format!("{drive}/w/Lib/Lib.fsproj is not restored")),
+            "{says}"
+        );
+        // Restored: nothing.
+        assert!(project_said(fsac, "fsharp/notifyWorkspace", &loaded, root, &|_| false).is_none());
+        // Restored into another folder (the artifacts output): it has its
+        // packages, though `obj/` is not beside it.
+        let elsewhere = note(
+            r#"{"Kind":"project","Data":{"Project":"/w/Lib/Lib.fsproj","PackageReferences":[{"Name":"FSharp.Core"}]}}"#,
+        );
+        assert!(
+            project_said(fsac, "fsharp/notifyWorkspace", &elsewhere, root, &|_| true).is_none()
+        );
+        // Another kind of the same notification, another notification,
+        // a project outside the workspace, words that are no JSON.
+        let loading = note(r#"{"Kind":"projectLoading","Data":{"Project":"/w/Lib/Lib.fsproj"}}"#);
+        assert!(project_said(fsac, "fsharp/notifyWorkspace", &loading, root, &|_| true).is_none());
+        assert!(project_said(fsac, "fsharp/fileParsed", &loaded, root, &|_| true).is_none());
+        let outside = note(
+            r#"{"Kind":"project","Data":{"Project":"/tmp/x/X.fsproj","PackageReferences":[]}}"#,
+        );
+        assert!(project_said(fsac, "fsharp/notifyWorkspace", &outside, root, &|_| true).is_none());
+        assert!(
+            project_said(fsac, "fsharp/notifyWorkspace", &note("oops"), root, &|_| {
+                true
+            })
+            .is_none()
+        );
+        // A server without the row's field says nothing.
+        let roslyn = weep_lang::server("roslyn").unwrap();
+        assert!(project_said(roslyn, "fsharp/notifyWorkspace", &loaded, root, &|_| true).is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_projects_server_is_its_projects_toolchains() {
@@ -2464,6 +2643,51 @@ mod tests {
         let other =
             "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
         assert_eq!(logged(row, other, root), None);
+    }
+
+    /// The Java and Kotlin pack (`docs/java.md`, 2026-12-24): the Kotlin
+    /// server's Gradle import of a project with no Gradle to import with
+    /// fails under the guard, and says so in its log alone. The message is
+    /// `kotlin-lsp` 271.4960.0's `window/logMessage` (type 1) as it came
+    /// over the wire for a project with no wrapper, its stack cut short.
+    #[test]
+    fn the_kotlin_servers_failed_gradle_import_is_said_from_the_log() {
+        let row = weep_lang::server("kotlin-lsp").unwrap();
+        let root = Path::new("/w");
+        let message = "Unable to import a Gradle project:\n\
+            java.util.concurrent.ExecutionException: org.gradle.tooling.GradleConnectionException: \
+            Could not install Gradle distribution from \
+            'https://services.gradle.org/distributions/gradle-9.9.1-bin.zip'.\n\
+            \tat java.base/java.util.concurrent.CompletableFuture.wrapInExecutionException(CompletableFuture.java:345)\n\
+            \tat com.jetbrains.ls.imports.gradle.RemoteGradleTool.executeGradleSync(RemoteGradleTool.kt:393)\n\
+            Caused by: org.gradle.tooling.GradleConnectionException: Could not install Gradle \
+            distribution from 'https://services.gradle.org/distributions/gradle-9.9.1-bin.zip'.\n\
+            Caused by: java.net.UnknownHostException: services.gradle.org\n";
+        let (entry, says) = logged(row, message, root).unwrap();
+        assert_eq!(entry.starts, "Could not install Gradle distribution from '");
+        // What it wanted, and both ways out.
+        assert!(
+            says.contains("https://services.gradle.org/distributions/gradle-9.9.1-bin.zip"),
+            "{says}"
+        );
+        assert!(says.contains("weep.jvm.network"), "{says}");
+        assert!(says.contains("Download the wrapper's Gradle"), "{says}");
+        assert!(says.contains("syntax"), "{says}");
+        assert!(!says.contains("{}") && !says.contains("\tat "), "{says}");
+        // Its other log lines say nothing, and JDT LS' row has no such entry.
+        assert_eq!(logged(row, "Importing with Gradle: /w", root), None);
+        assert_eq!(
+            logged(
+                row,
+                "Unable to import a Gradle project:\nsome other reason",
+                root
+            ),
+            None
+        );
+        assert_eq!(
+            logged(weep_lang::server("jdtls").unwrap(), message, root),
+            None
+        );
     }
 
     /// The Java and Kotlin pack's rung 4: JDT LS is handed the plugins its

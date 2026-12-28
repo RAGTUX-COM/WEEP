@@ -102,6 +102,33 @@ pub fn markers(dir: &Path) -> Vec<Tool> {
     tools
 }
 
+/// Whether `dir` is a Python project of its own: a tool's marker
+/// ([`markers`]), a `pyproject.toml` with a `[project]` table, a
+/// `setup.py`, a `setup.cfg`, a `requirements.txt` or a lock file
+/// (`uv.lock`, `pdm.lock`). A `pyproject.toml` that only configures tools
+/// (`[tool.ruff]` at a repository's root) makes none. Detection asks it of
+/// the workspace's root: a root that is a project is not given the
+/// environment of another project one folder down.
+pub fn is_project(dir: &Path) -> bool {
+    if !markers(dir).is_empty() {
+        return true;
+    }
+    if [
+        "setup.py",
+        "setup.cfg",
+        "requirements.txt",
+        "uv.lock",
+        "pdm.lock",
+    ]
+    .iter()
+    .any(|name| dir.join(name).is_file())
+    {
+        return true;
+    }
+    let pyproject = std::fs::read_to_string(dir.join("pyproject.toml")).unwrap_or_default();
+    has_table(&pyproject, "project")
+}
+
 /// The project folders: the root, then the folders one down (hidden ones,
 /// environments and build folders passed over), in name order.
 pub fn project_dirs(root: &Path) -> Vec<PathBuf> {

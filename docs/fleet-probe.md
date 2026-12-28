@@ -242,7 +242,7 @@ left island; the editor island then starts at 7.33.
 | Selected, unfocused | fill `#28292B` = `tab.background.selected` (the preview shot, focus in the tree) | |
 | Preview tab (`editor.previewTab`, single click in Files) | title in italic, otherwise a normal tab; replaced by the next single-click file | italic |
 | Modified tab | title, 2 px, an 8 px box holding a 4 px `tab.text.selectedFocused` dot, then the usual 16 px close box and 2 px pad: the tab grows by 9.3 | `EDITOR_TAB_DOT` 4 in 8 |
-| Tooltip on a tab (the file's full path) | appears within 700 ms at the pointer's x (431.3 for a pointer at 430), 2 px below the tab row; `tooltip.background` `#323438`, no border, radius ~4, padding 8, 13 px text on an 18 px line, wraps at 616 wide | estimate: 500 ms, max width 600 |
+| Tooltip on a tab (the file's full path) | appears within 700 ms at the pointer's x (431.3 for a pointer at 430), 2 px below the tab row; `tooltip.background` `#323438`, no border, radius ~4, padding 8, 13 px text on an 18 px line, wraps at 616 wide | estimate: 500 ms, max width 600 (since 2026-12-25 it wraps at 616; before, a longer path ran out of the box) |
 | Overflow | the row scrolls to keep the active tab visible; a dim 8 px `‹` at x 378–384 (box 376–392) marks hidden tabs to the left, the first tab then starts at 396 | estimate: `›` likewise at the right end |
 | Drag | the dragged tab follows the pointer as a 32 px tall ghost: the tab with a 2 px `tab.focusOutline.dragAndDrop` (`#2A7DEB`) ring, radius 6, on `tab.background.hovered`; its old place stays empty at the tab's width until the drop | |
 | `split-right` | a second editor island of equal width (376–821.3 and 829.3–1274, gap 8) with its own tab row, holding a copy of the current tab, which it selects and focuses | |
@@ -1567,6 +1567,8 @@ all WEEP's own:
   time as `12 ms`, `1.25 s`, `2 m 05 s`; "Not run yet", "Ignored: why", "No output".
 - A single package's row is left out of the tree; everything starts unfolded; a finished run
   with failures selects the first failed test; a run does not take the focus.
+- Since 2026-12-27: a running test's time in tenths (`2.9 s`) where its duration goes; the
+  tree's right-click menu, "Expand All" and "Collapse All" (the build tool's tool's words).
 
 Looked at on a virtual X display (1300x820, dark theme) in both skins with a workspace of two
 packages and failing tests: a run from the Run & Debug popup, the line filling, Stop, the
@@ -1602,6 +1604,11 @@ Estimates, all WEEP's own:
   coverage…", "X, through cargo llvm-cov / -C instrument-coverage", "Tests failed; the table
   covers what ran."); the empty tool's "Coverage cannot run" with the reason and a "Run with
   Coverage" button; a row opens its file at the first missed line.
+- A coverage run's tab (2026-12-27): a run tab as measured, its icon WEEP's coverage mark, its
+  title "Coverage: <what>"; the reason of a failed run under the output in `text.dangerous`, as
+  a chain's end row; over the table "X was stopped". The question before closing or quitting is
+  Fleet's confirm dialog with WEEP's sentences ("The test run ‘unit’ is still running and will
+  be stopped."; the dialog about terminals' programs, `docs/rust-tools.md`).
 - Apply fix: a row `Apply fix: <help>` in `link` under the diagnostic (RustRover puts a chip at
   the end of the help line), `Fix applied: …` in `text.positive`, `Fix not applied: <why>` in
   `text.dangerous`; the header keeps the configured command line, without the
@@ -5247,6 +5254,8 @@ estimate, and every size and colour that could be is an existing metric or token
 | The table button on a CSV file | the Markdown layout button's place and box (`md_layout_*`) | existing metrics |
 | Query Output | the Breakpoints header's row for its strip, chips in the file tree's wash and radius, the Run tool's text for the log | existing metrics |
 | `TIME_COLUMNS`, `LONG_LINE`, `TITLE_CHARS` | 14 mono chars for a log entry's time (a char taken as 0.6 of the font size), 60 chars from which a line gets a tooltip, 24 chars of a result tab's title | estimate |
+| A plan's tab (step 18) | `FIGURE_WIDTH` 84 a column of figures, `DETAILS_WIDTH` 300 for a step's details, shown where the tool is three times as wide; in the tui skin 11 and 40 cells, 2 a level; the rows are the Symbols tool's, the text the Run tool's | estimate |
+| The parameters' form (step 18) | the prompt's frame, field and width; half of it for the names, a char of the mono font taken as 0.6 of its size | existing metrics, the half an estimate |
 | Marks in a SQL file | the running statement as an Info problem, an error's place as an Error problem one char wide | estimate |
 | SQL in the editor | the names "SQL", "CSV", "TSV", `.ddl`, which key each construct takes, the outline's kinds, `complete-statement`'s form | not probed against Fleet |
 | SQL completion (step 8) | Fleet's completion popup as it is; `.` the one trigger char; a table's row as `STRUCT` (a view's `INTERFACE`), a column's `FIELD`, a routine's `FUNCTION`, a schema's `MODULE`, an alias's `VARIABLE`, a join's condition `SNIPPET`, which only picks the glyph; a column's type at the row's right, `type (alias)` with more than one table; the keyword lists and the common functions per dialect | estimate |
@@ -5731,7 +5740,11 @@ WEEP's own:
 - The tool's name "Hierarchy" (it was "Call Hierarchy"), its place in the chooser's
   alphabetical list (after Git), the header's words (`Supertypes of X`, `Subtypes of X`,
   the button `Show Supertypes` / `Show Subtypes`), and that `weep/type-hierarchy` opens on
-  the subtypes.
+  the subtypes (since 2026-12-24 on the supertypes when there is no subtype).
+- 2026-12-24: the row's kind badge (the Symbols tool's, a letter in two cells in the tui
+  skin), and the line under a root with nothing below it in the secondary colour, one level
+  in: "No subtypes of X", "No subtypes or supertypes of X", "The language server did not
+  answer".
 - The tooltips' words: "Is overridden in N places…", "Has N subtypes…", "Overrides
   <line>", "Implements an item in <file>" (M9's said "of a trait").
 - The notifications' words where nothing answers: "<server> does not provide a type
@@ -5739,6 +5752,8 @@ WEEP's own:
   running for this file", "No type at the caret", "Nothing is implemented or overridden
   here", "No supertypes found".
 - `MAX_ANCESTORS` = 24 (`weep_lsp::impls`): supertypes walked per type at most.
+- 2026-12-24: the tooltip of a hierarchy row that is a document of the server's own gives the
+  document's name and line, not its address. C#'s marks brought no new constant or word.
 - The marks' pacing is M9's (400 ms, 4 requests out, 300 per file); a walk up one type's
   supertypes counts as one request out.
 
@@ -5843,6 +5858,24 @@ existing metrics and tokens.
 | Its words | "Bookmarks", "Toggle Bookmark in the editor marks the caret's line", "Rename Bookmark", "Delete Bookmark", "Add Bookmark" and "Remove Bookmark" (the gutter's right-click menu), "Description", "Bookmark" (a mark's tooltip without a description) | WEEP's own |
 | The `intellij` preset's chords | F11 toggle, Shift+F11 the tool (macOS F3, Cmd+F3) | IntelliJ's defaults (RustRover's help), free in Fleet's `intellij.json` |
 
+### Bookmarks: mnemonics and lists (WEEP's own, 2026-12-24)
+
+Fleet's inventory was read again for both (`out/actions.txt`, `settings.txt`, `icons.txt`:
+no "bookmark", no "mnemonic"), so the ids are WEEP's and every value an estimate. The
+behaviour is the same live pass's (section 2: the mnemonic's character in the mark's place,
+the chooser's order 1 to 9, 0, A to Z with the taken ones marked, the tool's lists with a
+default one named after the project, "New List" the default name); the IDEs' grid popup and
+their "Create Bookmark List" dialog have no Fleet form and are not copied.
+
+| What | Value | From |
+|---|---|---|
+| A mnemonic's mark (gutter and tool) | WEEP's chip in the bookmark icon's box: a square of `icon_size x 0.875` with corners of `icon_size x 0.1875` filled `icon_yellow`, the character on it in `background_primary`, bold in the tool, `icon_size x 0.6875` high (`bookmarks_tool::MNEMONIC_BOX`, `MNEMONIC_RADIUS`, `MNEMONIC_FONT`); an invalid bookmark's in `icon_secondary` | estimates |
+| The mnemonic chooser | `list_popup`'s Goto-framed list, a row per mnemonic: the character, where it is taken as `name:line` in the secondary colour, and at the right "taken" or "this line"; it opens on the first free one | existing form; the words WEEP's own |
+| A list's row in the tool | a file row's metrics at `search_result_chevron_x`: chevron, expui's `nodes/folder`, the name in semibold, "default" in `list_text_secondary` after the default list's, the count's badge; its files and bookmarks further in by `icon_size + tree_icon_gap` (a file's chevron under its list's icon) | existing metrics |
+| A new list's row | the folder icon and the field, where a list's name would be, after every other row | existing metrics |
+| Their words | "Toggle Bookmark 1" … "Go to Bookmark 1" …, "Toggle Bookmark with Mnemonic...", "New Bookmark List" (the actions); "Bookmark Mnemonic", "taken", "this line" (the chooser); "Add Mnemonic Bookmark..." (the gutter's menu); "New List", "Rename List", "Set as Default List", "Delete List", "Move to List", "default" (the tool); "Delete the list NAME?", "Its N bookmarks are deleted with it.", "Delete", "Cancel" (Fleet's confirm dialog); "3: Bookmark" (a mark's tooltip with a mnemonic) | WEEP's own |
+| The chords | Ctrl+Shift+digit toggles and Ctrl+digit goes, the IDEs' defaults, bound only where Fleet's keymap has nothing on the chord (`docs/weep-ids.md`, "Bookmarks"); Ctrl+F11 (macOS Alt+F3) the chooser in the `intellij` preset | IntelliJ's defaults (the live pass's Find Action list) |
+
 ## A panel's tab row too narrow for its tabs (Linux, `xprobe.py` display 131, scale 2, 2026-12-07)
 
 Fleet 1.48 on the probe fixture (Preview mode), the left panel at its 360 px: Breakpoints,
@@ -5860,12 +5893,43 @@ need 465.5 px; then the panel dragged to 200. Shots (scratch, not kept in the re
 | A cut end | fades into the island's colour over 12 px, a straight ramp (a selected tab's `#142F4D` to `#18191B` over device px 360-384 before a `+` box from 384), on the left from the island's edge, on the right up to the `+` box; an end with nothing beyond it has no fade | `PANEL_TAB_FADE` 12, measured; WEEP's ramp reads within one step of Fleet's on every pixel |
 | The wheel over the row | a notch moves it 30 px (the vertical wheel; up brings the start back), stopping at the ends | `PANEL_TAB_WHEEL_LINE` 10 a line, gpui's notch being 3 lines: 30 px, measured |
 | A tool opened, or a tab clicked | the row moves the least that shows the tab whole with the row's 6 px beyond it (a cut Docker clicked: its box's end to 329.5; a new last tab: the row's end); a click on a tab that shows whole moves nothing | the same (`RowScroll::reveal`; a clicked cut Symbols: its box's end to 330) |
-| The panel resized | the row stays where it is: after the drag to 200 the active Docker was left cut by the fade | the same: only a tab that becomes active or is clicked is brought in |
+| The panel resized | (corrected on 2026-12-25) the row does follow its active tab, but takes the `+` for part of its view: the tab comes in 24 px short, under the fade and the `+`, which this pass read as a row that stays (the active Docker cut after the drag to 200) | the tab comes in whole ("A tab row that changes its width", below) |
 | The row's scroll bar | a thumb 2 px thick on the island's top edge (device rows 72-75 of an island from 72), `#363739` on the island's `#18191B`, there 0.3 s after a notch, `#262728` at 0.7 s after a single one, gone at 1.7 s; never on hover alone. The seven tabs' thumb is 259.5 long and runs from 15 (7 inside the island) at the start to the island's right edge at the end, 0.683 px a scrolled px | `PANEL_TAB_BAR` 2 and `PANEL_TAB_BAR_INSET` 7 measured, the colour `scrollbar_thumb` (`#363739` in the shot); shown `PANEL_TAB_BAR_MS` 700 ms without dimming (estimate). WEEP's thumb is the view's share of that track (509 device px for WEEP's seven tabs against Fleet's 519 for its own seven, other tools: Fleet's length did not follow from the widths measured, so the proportion is an estimate). Dragging Fleet's thumb was not tried; WEEP's is not draggable |
 
 The tui skin's form of it is in `docs/tui-skin.md`, "Tabs". Not measured: the same in Fleet's
 bottom and right panels and in a half (taken to be the same row), a tab cut on the left
 clicked (taken as the mirror image), and whether Fleet's row follows a tab dragged along it.
+
+## A tab row that changes its width (Linux, `xprobe.py` display 1040, scale 2, 2026-12-25)
+
+Fleet 1.48 on the probe fixture (Preview mode, 1280 x 800, offline), ten files open through
+Goto, so an editor row of about 1097 px in a view of 896; then Breakpoints, Docker and Debug
+added to the left panel, seven tools as in the section above. The last, a middle and the first
+tab were selected in turn; the gap beside the left panel was dragged with stops (a shot while
+the button is held, one after), the left and right panels hidden and shown, the window made
+1000, 860, 1260, 1270, 1290 and 1300 px wide and 1280 again, a split made with Ctrl+\ and its
+gap dragged. The rows were also scrolled by the wheel until the selected tab was gone, and the
+same done again. WEEP's rows are `workspace/tab_strip.rs` (`row_follow`) on
+`tiling::RowScroll::follow`.
+
+| What | Fleet | WEEP |
+|---|---|---|
+| An editor row made narrower, its selected tab cut or out of view | the tab is in view at every stop of a drag, the button still held, not only after the release | the same, a frame later (the row is laid out, then scrolled) |
+| By how much | the least move that shows the tab whole, its box ending 6 px inside the island's edge (986 in an island to 992, 1256 to 1262, 1276 to 1282); a tab that shows whole does not move | the least move; the box ends at the row's `›`, as when a tab is opened (WEEP's rows have the arrows, no 6 px) |
+| The row made wider again | the tabs keep their place unless the row would end before its view; then its end meets the view's | the same |
+| A selected tab scrolled away by the wheel | comes back with any change of the width, narrower or wider, by 10 px as by 280, to the nearer end: the last tab at the right, the first at the left | the same |
+| The height alone changed (1280 x 700) | the row stays where the wheel left it | the same |
+| The row's focus | no matter: the tab of an unfocused editor row comes in too | the same |
+| A split made, its gap dragged | the old split's row shows its selected tab, the wheel's scroll forgotten | the same |
+| A panel's row, its edge dragged | follows its active tool in the same cases, but only until the tab's box ends 8 px inside the island's edge (328 in an island to 336, 238 to 246, 356 to 364), where the `+` lies: 24 px of the tab are under the fade and the `+`. A tool clicked or opened comes in whole | **the tab comes in whole**, 6 px clear as after a click: Fleet's 24 px are taken for a slip and not copied |
+
+WEEP's own cases: while a dragged tab has left its row or the row shows the gap, the row is
+left alone; it follows after the release or Escape (a band that opened a panel beside a full
+row). In the tui skin the panel's rows follow in whole cells, a cell clear; an editor row ends
+where the badge at the frame's right begins (since 2026-12-25; the badge lay over the last
+tab's end before). Not measured: a row whose tabs change
+their own width (a zoom step, a title that grows), Fleet's bottom and right panels, and Fleet's
+row while a tab is dragged. No constant was added.
 
 ## A side pane's list scrolled under its top edge (Linux, `xprobe.py` display 143, scale 2, 2026-12-20)
 
@@ -6269,6 +6333,7 @@ measures Fleet (`docs/web/frameworks.md`).
 | Volar's dead proxy | `http://127.0.0.1:9` | `weep-lang/src/table.rs`'s `HTTP_SECTION` (decision 3) |
 | A relaying server without vtsls, a server without a TypeScript | "Vue needs vtsls as the TypeScript server, which loads its plugin; it was not started", "Astro needs TypeScript 6 or older: …", information once a session | WEEP's words, `workspace/smart/frameworks.rs` |
 | A colour item's swatch in the completion popup (the Tailwind lane) | a square of `completion_icon` in the disc's place, `popup_row_radius` corners, a 1 px `text_tertiary` border, filled with the colour the item's documentation names; in the tui skin `■` in that colour | `editor/smart.rs`, `colour_of`; Fleet's popup not compared (its Tailwind plugin not run) |
+| The looks at the files servers watch through WEEP (`lane/csharp-watch`) | fifty times what the last look took, 1 s at least (`next_look`); no folder of more than 2,000 entries walked (`MAX_WALKED`) | `weep-search/src/followed.rs`; 20,000 files looked at in 44 ms (`docs/csharp.md`, "The files roslyn-ls watches") |
 | Colours asked again after a watched file's change (the Tailwind lane) | 1.5 s (`REBUILT_AFTER`) | `workspace/smart/frameworks.rs`; Tailwind's server rebuilt a version 4 project in about 0.5 s here and says nothing when done |
 | Tailwind's `editor` section | Fleet's `editor.*` keys, `tabSize` 4 (Fleet's default) where the server's own default is 2 | `weep-lang/src/table.rs` |
 
@@ -6423,6 +6488,22 @@ terminal and the Markdown preview under vim.
 | Completion and Escape | the first Escape closes the popup, the second leaves insert | WEEP's own: Fleet's plugin does both with one |
 | The yank flash (`highlightedyank`) | the yanked text in `search_result_bg` for 200 ms or until the next key | WEEP's own form, estimate (IdeaVim's default is 300 ms) |
 | `:{range}!`, `:r !` and `:!` | the command waits at most 10 s, then it and what it started are killed (`E485`) | estimate; the editor waits for it, as Vim does |
+
+### Helix mode in WEEP: nothing is Fleet's, what is estimated
+
+Fleet has no Helix mode (`docs/helix.md`), so nothing here was measured against it. The mode
+is drawn with vim mode's measured forms; what is new is an estimate.
+
+| | WEEP | status |
+| --- | --- | --- |
+| The pill | vim's pill (69 × 20) with `NOR`, `INS`, `SEL` in the `vim.mode.normal`, `.insert` and `.visual` colours | Helix's status line words in Fleet's vim colours; WEEP's own choice |
+| The key hints popup | vim's long-message box (`popup_bg`, `popup_border`, radius and padding the popups'; the mono face at 12) at the status bar's right end, the island margin from the window's edge; the title in bold, a key in `link`, two spaces, its words; at most 40 rows; clear of a toast (`toast_gap`, a cell in the tui skin): left of it, above it where there is no room, unmoved where there is none for either | WEEP's own form, estimate |
+| The jump labels (`gw`) | two letters over a word's first two cells, bold, the editor's background on `link` | WEEP's own form, estimate |
+| The prompt's completions | the key hints' box at the bar's left end, `COMPLETION_ROWS` 12 at a time | WEEP's own form, estimate |
+| The carets by mode | block in normal, bar in insert, underline in select | the owner's ask; Helix's own default is a block in all three (`[editor.cursor-shape]` changes it) |
+| `scrolloff` | 5 rows, Helix's default | Helix's documentation |
+| The limits of one key | 16 MB of copies, 100,000 counted selections, 10 s | WEEP's own estimates (`docs/helix.md`, "The fixes") |
+| `\|`, `!`, `$` and `:sh` | the command waits at most 10 s, as vim mode's | estimate |
 
 ## The keyboard milestone's closing pass (Linux, `xprobe.py`, 2026-12-09)
 
@@ -7576,7 +7657,7 @@ was chosen by meaning.
 | Token | Fleet (dark) | WEEP's key |
 | --- | --- | --- |
 | `//` comments, a doc comment, `// TODO: more` (no TODO colour here) | `#909191` | `comment` |
-| `//go:build linux && amd64` | `//` and the condition `#8F97A0`, `go:build` `#E0E1E4` | `comment` whole (Fleet's `go:build` is `comment.buildConstraint.go`, `Neutral_140`; a query cannot split the comment) |
+| `//go:build linux && amd64` | `//` and the condition `#8F97A0`, `go:build` `#E0E1E4` | `comment`, its `go:build` laid over it in Fleet's `comment.buildConstraint.go` (`Neutral_140`) since 2026-12-24 (`weep_syntax`'s `go::marks`: a span inside the comment's node, from the tree, where a query cannot split it) |
 | `package import const var type func return if for range switch case default goto go defer select interface struct map chan`, `.(type)`'s `type` | `#82D2CE` | `keyword` |
 | `iota true nil`; a builtin where called (`len append make panic`) | `#82D2CE` | `keyword` |
 | a type where used: `int float64 string error comparable any`, `Color` in `Red Color`, `*Square` (a receiver's, a `case`'s), `Shape` in `[]Shape` and a parameter, `Canvas` in `&Canvas{…}` and an embedded field, `K`, `V`, `T` where used, `fmt.Stringer` whole | `#82D2CE` | `keyword` |
@@ -7585,7 +7666,7 @@ was chosen by meaning.
 | every other name: `shapes` (the package), `str`, `errors`, `New`, `fmt`, `Sprintf`, `Println`, `ToUpper`, a function's and a method's name where declared (`Area`, `String`, `Max`, `Add`, `main`), fields, parameters, receivers, `Limit` where used, the label `end` | `#E0E1E4` | the text's (`identifier.variable`) |
 | strings, an import's path, a rune `'x'`, a raw string over two lines; `%v` and `\n` in a string | `#E394DC` | `string` |
 | numbers (`10`, `0x1F`, `2.5`) | `#EBC88D` | `number` |
-| a struct tag `` `json:"side" xml:"s,attr"` `` | the backquotes and `xml:"s,attr"` `#E0E1E4`, `json:` `#AF9CFF`, `"side"` `#E394DC` | `metadata.structTag.key.go` whole (`Neutral_140`, the text's colour) |
+| a struct tag `` `json:"side" xml:"s,attr"` `` | the backquotes and `xml:"s,attr"` `#E0E1E4`, `json:` `#AF9CFF`, `"side"` `#E394DC` | `metadata.structTag.key.go` (`Neutral_140`, the text's colour), its first value `"side"` laid over it in `metadata.structTag.value.go` (`Pink`) since 2026-12-24; `json:` stays the tag's: Fleet's violet there is the colour of none of its Go keys (`metadata.structTag.key.go` is `Neutral_140` in all three themes), so no key is guessed for it |
 | operators and punctuation | the text's | `punctuation.operator`, `punctuation` |
 
 **`go.mod`** (and `go.work`, which Fleet reads the same way)
@@ -7608,7 +7689,12 @@ imag max min new print println real recover` where called keywords, as the four 
 estimates, of the pack's other surfaces: the symbol kinds of the Symbols tool (Fleet's tool not
 seen on Go), `complete-statement`'s Go form, Enter's indent after `case …:` and `default:`
 (`weep_syntax::indent`), the tui glyph `G` in `icon_blue`, the name "Go Checksums" for
-`go.sum`'s row.
+`go.sum`'s row. The leftovers pass (2026-12-24): `go.imports`' default `false` and the Settings
+rows' words "Organize imports", "goimports arguments" with the sub-heading "Go" (Fleet's "On
+reformat" page was not seen with its Go plugin's rows; no size or colour of their own: the
+group's checkbox and text rows); the name "go generate: <command>" of a `//go:generate` line's
+run; which comment is a build constraint (one starting its line with `//go:build` and a blank)
+and that a tag's later values stay the tag's colour, as Fleet's text highlighting showed.
 
 ## Java and Kotlin: the colours of a file (Linux, `xprobe.py` display 410, scale 2, 2026-12-22)
 
@@ -7933,10 +8019,23 @@ not run.
 | The lines being typed | above the field on the bottom band, which grows by a line height for each | `repl_tool.rs` |
 | Tab in the field | four spaces at the end of the line | `repl_tool.rs` |
 | Enter's new line's indent | the last line's, four spaces more after a `:` | `weep-repl/src/python.rs`, `next_indent` |
-| History | 1000 entries a console, not kept between runs | `weep-repl/src/history.rs` |
+| History | 1000 entries a console, kept between runs since 2026-12-24 (below) | `weep-repl/src/history.rs` |
 | Output kept | 20 000 rows a console, the oldest dropped first | `weep-repl/src/transcript.rs` |
 | Send to Python REPL | the menu's row and the Actions title; no chord | `keymap.rs`, `workspace/repl.rs` |
 | Titles of WEEP's own | "Interrupt Python REPL", "Restart Python REPL" | `keymap.rs` |
+
+2026-12-24 (`py-left`), estimates of WEEP's own as the rest: no size or colour constant was
+added.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The completion list's form, Fleet skin | the editor's completion popup's row height, radius, ground, border and chosen row's colour (`completion_row`, `popup_radius`, `popup.background`'s tokens), anchored over the field's band at the code's column | `repl_tool.rs`; one form for one thing, nothing measured anew |
+| The same, tui skin | rows of cells over the rule, two cells in, on the island's ground with `background.secondary` under each name and the list's focused colour under the chosen one | `repl_tool.rs` |
+| Rows shown | 8, the rest scrolled to by Up and Down | `weep_repl::complete::ROWS` |
+| Names asked for at most | 500 | `weep_console.py` |
+| History kept | 1000 entries read, the file cut back past 2000 lines, an entry of at most 16 KiB; the folder's part of the file's name at most 64 bytes | `weep-repl/src/history.rs` (`LIMIT`, `ENTRY_MAX`, `NAME_MAX`) |
+| Environments shown of a project's Hatch matrices | 100; "N more combinations of Hatch's matrix not shown (the first 100 environments of a project are)" | `weep-pyproject/src/project.rs` (`MATRIX_LIMIT`) |
+| A debug session whose debuggee ended while the process that started it runs on | "Process finished; its run goes on" in Threads & Frames; Stop and Restart enabled | `debug_tool.rs`; Fleet not recorded in that state |
 
 ## C# and F#: rung 6, Rider's own (WEEP's own, the `dotnet6b` lane, 2026-12-22)
 
@@ -8216,7 +8315,7 @@ has no such form: every value is WEEP's estimate on the badge's grid.
 | `CORNER_TOGGLE_GAP` | 2 | between the layout toggles (each a `MD_LAYOUT_CELL` square, `MD_LAYOUT_RADIUS` round) |
 | `corner::CLOSE_AFTER_MS` | 300 | how long the popup over the counters stays once the pointer has left it and them |
 | the popup | `FILE_STATUS_MARGIN` under the counters' cut-out, at least three quarters of `PROBLEMS_CARD_WIDTH`, rows `FILE_STATUS_SIZE` + 8 (+ 4 in its lists), the problems card's shadow, `popup.*` colours, the level in `link` | |
-| Reload Projects | a `FILE_STATUS_MARGIN` under the popup's place: two 20 px buttons (refresh in `icon.blue`, ✕ in `text.tertiary`) on a `popup.*` box with the card's shadow | |
+| Reload Projects | a `FILE_STATUS_MARGIN` under the popup's place: two 20 px buttons (refresh in `icon.blue`, ✕ in `text.tertiary`) on a `popup.*` box with the card's shadow; under the badge with `weep.editor.corner` `fleet` too (2026-12-25) | |
 | the row's right end (`corner::row_right`) | 0: the row runs to the view's right edge with no margin on that side, its last box (Next; the check with no problems; the worst kind's icon in Compact View) over the scroll bar's column, centred on it when the column (`scrollbar::zone`, 12) is at least the box's 20, else on the edge, its centre 4 left of the column's (2026-12-20, the owner's request, behaviour from RustRover: its ˅ sits over the error stripe, about 4 px in from the editor's edge in `07-widget-hovers.png`) | was `FILE_STATUS_RIGHT` (21 on Linux) from the edge, left of the bar |
 | the bar's track under the row (`corner::track_top`) | while the row shows, the scroll bar's track (thumb, hovered track, marks, the pointer's zone) starts at the row's cut-out's bottom (`FILE_STATUS_SIZE` + the margins under the first line's middle, about 32 at zoom 1; under the find bar when it is open), as RustRover's error stripe starts under its widget; the thumb's length and the marks' places are scaled to that shorter track. The row takes the pointer (`occlude`): a press on it neither sets the caret in the text under it nor reaches the bar | WEEP's estimate (no RustRover size taken) |
 | what hangs under the counters (`corner::under_right`) | the popup and Reload Projects end under the counters' own end, the previous and next buttons and their gaps (2 × (20 + `CORNER_GAP`)) left over the bar, as RustRover's popup keeps off its stripe; in Compact View at the row's end | |
@@ -8409,6 +8508,200 @@ seen on a screen:
 | The documentation card, second pass | inline code as a chip (`background.primary` behind it) and web links in `link.text.default` with ` ↗` inside the prose, opened on a click; MDN's opening paragraphs for an HTML element where the server's answer links its page (`weep_lsp::mdn`, the text CC BY-SA 2.5, attributed under it); a row of two buttons at the bottom right (`expui/general/edit`: the declaration; `expui/general/moreVertical`: a menu of "Show on Mouse Move", "Copy Text", "Open in Browser"); a press on the card moves it, a 6 px band along its right and bottom edges and a 12 px corner resize it, never under 220 × 96; its text scrolls; every card from the pointer now stays 300 ms after the pointer left its symbol | RustRover's card (behaviour only; the owner's screencast of 2026-12-21); sizes estimates |
 | The documentation card, third pass | its text selected with the mouse (a press on a line of text; the title, the edges and the button row still move the card), copied by `copy` or the menu; the menu's rows: Show on Mouse Move, the three font size rows (a tenth a step, `weep.editor.documentationZoom`), Back and Forward through the last 20 cards shown, Copy, Open in Browser | RustRover's card and its menu (behaviour only); no Documentation tool window, so no row for it |
 | A tag's name underlined | the editor's own line under the name's letters alone, 1.5 px thick, 1.5 px above a problem underline's place (`TAG_UNDERLINE`, `TAG_UNDERLINE_RISE`), in `tagName.html`'s colour, `weep.editor.underlineTags`; not drawn on the tui grid | RustRover's HTML (the owner's screenshots of 2026-12-21) |
+
+### A terminal's program status (M13)
+
+Fleet's terminal tab says nothing of its program, so all of this is WEEP's, every value an
+estimate; the marks are the run tab's sizes (`RUN_TAB_BADGE`, `RUN_TAB_RUNNING_DOT`), no new metric.
+
+| What | Value | From |
+|---|---|---|
+| Working | the running run tab's green dot; with a progress, a bar along the icon's bottom, half that dot high, in `icon.background.green` over `text.tertiary` | the run tab; it stands still, so it draws no frames |
+| Waiting for the user | a 7 px dot in `icon.background.yellow` | estimate |
+| Failed | the failed run tab's red badge | the run tab |
+| Done, not yet seen | a 5 px dot in `icon.background.blue` | estimate |
+| Among the editor's tabs | the same marks, in the icon's box, which a tool's tab leaves empty | estimate |
+| Looking whether the program still runs | every second, only while one says it works or waits (`STATUS_LOOK`) | estimate |
+| A shell's own report | dropped after 2 s back at its prompt (`BACK_AT_THE_SHELL`), at once at an OSC 133 `A` | estimate |
+| The next notification of one terminal | after 5 s, sooner only for a more pressing state (`NOTIFY_AGAIN`) | estimate |
+| A program's message | cut after 120 characters (`MESSAGE_CHARS`) | estimate |
+
+## Late frames, and three small leftovers (the `tab-fill` lane, Linux, `xprobe.py` displays 540 to 579, 2026-12-24)
+
+No new constant. Which fill Fleet gives a tool's tab just dropped is not recorded in this file
+(only that a split made by a dropped editor tab is "active and focused"), so WEEP keeps its
+rule: the focused row's selected tab has the focused fill.
+
+| What | Before (28486327) | Now |
+|---|---|---|
+| A dropped tool's tab, `tab-drag` replayed ten times with forty windows running at once | `tool-as-editor-tab`: three pictures (History plain or focused, the `+` still hovered or not); `panel-split`: two (Git plain or focused over a focused field) | ten equal pictures of each, the tab focused; what still differs in other shots is the server's lens count arriving |
+| The same in the tui skin (steps of its own: History into the left panel's lower half, Git into the right panel) | the tabs equal in all ten, focused | the same |
+| `settings-live` `zoom-out`, forty replays | the badge and the scroll bar's top 1.5 px low in all forty: laid out with the line height before the step | on the line in all forty |
+| A run tab's cut command line | cut, no ellipsis, as Fleet's | the same, with the whole line in a tooltip (no wider than `tooltip_max_width`; a box in the tui skin). Whether Fleet's has one is not recorded: WEEP's own |
+
+Looked for and not found here: Fleet's Processes list with one session ended and another
+running (with its one session it empties, "empty Debug tool" above, as WEEP's does), and
+Fleet's run tab while its debuggee is stopped. Both stay as they were.
+
+## jig, rung 2 (WEEP's own, 2026-12-27)
+
+`docs/roadmap.md`, "jig, rungs 0 to 2". No IDE has jig; all of it is an estimate.
+
+| What | Value | Where |
+|---|---|---|
+| The icon | `weep/file-jig`, a j and a prompt's chevron, 1 px outlines on the 16 grid; `j` in `icon_yellow` in the tui skin | `assets.rs`, `skin.rs` |
+| The build tool's words | "jig", "Recipes" | `weep_jig::project::WORDS` |
+| Files read for one jigfile, and the size of one | 200, 1 MiB | `FILE_LIMIT`, `SIZE_LIMIT` |
+| Jigfiles whose recipes the Run & Debug popup offers | 8 | `OFFER_LIMIT` |
+| The prompt's words | "Run with Arguments", "Arguments", the usage line, "deploy needs env" | `popup.rs`, `weep_jig::rows` |
+| The confirm's | "Run ‘jig clean’?", the recipe's question, "Run", "Cancel" (focused) | `workspace/runs.rs` |
+
+## The HTTP client's second pass (WEEP's own, 2026-12-24)
+
+Fleet has no HTTP client, so nothing was measured; every value is an estimate.
+
+| What | Value | From |
+|---|---|---|
+| A request file's icon | `weep/file-http`, an arrow out over an arrow back, outlines on the 16 grid with 1 px strokes; in the tui skin `H` in `icon_green` | estimate, WEEP's own drawing |
+| "Open response" under a run's output | the run tab's fix row (`OutLine::Offer`): `link`, `ghost_hovered` under the pointer | the fix row |
+| A request file looked at again for unresolved names | 500 ms after the last edit (`INSPECT_DELAY`) | estimate |
+| A response document's file name | cut after 60 characters | estimate |
+
+## Narrow panels, and the panels' tools over a restart (Linux, `xprobe.py` displays 1080 to 1093, scale 2, 2026-12-25)
+
+Fleet 1.48 on the probe fixture, its left panel dragged to its least width (200 px) and its
+editor split dragged to 196, 120 and 89 px.
+
+| Fleet | Seen |
+|---|---|
+| Search at 200 px | the counter ("1000+ results in 22 files") and the sliders icon both whole; a file's row keeps its name and its count, the folder is shortened in the middle |
+| History at 200 px | a commit's second line and each filter's word cut with `…`, the chevrons whole |
+| The problems widget in a narrow split | a row's message cut with `…`, its place (`:37`) always whole; the tags "1 error", "3 warnings" fold to the count alone in its colour |
+| Closed and started again from its workspace entry | each panel's tools in their order, the one shown, the open panels, their sizes, a panel's two halves; a Terminal tab with a new shell |
+| Stored for it | an entity a tool, `ToolAnchor`: `position` ("LeftPanelBottom", "BottomPanel") and `toolKind` ("breakpoints") |
+| Killed (`SIGTERM`), or started with a path | the tools partly lost and the panels shut; a path makes a new entry with the default tools |
+
+Fleet has no Tests, Problems, TODO or Snapshots tool, so WEEP's follow the nearest row above.
+Its own values, all estimates; no size or colour was added:
+
+| What | Value |
+|---|---|
+| Header of counts and buttons, fleet skin (Tests, Problems; `rust_tools::header_form`) | the counts in words while they fit beside the buttons, else the bare numbers in their colours with the words in the tooltip; in the Tests tool, where not even those fit, the buttons in a second `breakpoints_header` row, `problems_tag_gap` apart when `debug_toolbar_gap` is too wide. The totals take what is left, cut with `…`, and go when not a letter fits |
+| Problems row, fleet skin | the place whole; who reports it at most half of what is left, the message the rest (the tui row's rule) |
+| Problems header, tui skin | `[◉]` Show, `[◫]` Editor Preview, `[≡]` Sort by, then the counts as `✗ 2  ▲ 1  △ 3`, then the glyphs without brackets |
+| Snapshots row, tui skin | the files keep 8 cells before the time is cut; the time goes below 6 cells |
+| Snapshots row, fleet skin | both lines cut with `…`, `debug_chevron_gap` before the button (cut hard under it before) |
+| Settings search field, tui skin | 13 cells at least, one more than before, for the prompt's blank cell; a field the chips leave under 8 cells has no blank |
+
+The panels' tools over a restart are in `layout.json`, in the panel's entry: `halves`, each with
+its `tools` by name (`Tool::saved_name`) and the `active` one, and `ratio` for two halves
+(`workspace/kept_tools.rs`). As in Fleet a terminal's tab comes back with a new shell; a run, a
+console and its output, a docked file, a debuggee's terminal and a pack's tool do not, and a
+panel that held nothing else opens shut. Unlike Fleet a path on the command line brings them
+back too, as WEEP keeps a layout a folder, and they are saved at each change of the panels, not
+only at the end (the tab shown at the end). `launchTerminalOnOpen` shows a terminal that came
+back and starts no second one.
+
+A recent file renamed by another program is found when the file index is built again: the file
+gone from its path is the one, by the file system's number and the time it was made, now under a
+new path (`weep_search::watch::renamed`). Its tab stays as a deleted file's. Not told: a rename
+while WEEP is not running, a new file written in the old one's place (a checkout), a move out of
+the index.
+
+## YAML: the colours of a file (Linux, `xprobe.py` display 670, scale 2, 2026-12-27)
+
+The YAML pack (`docs/yaml.md`). Fleet 1.48 on small files, Smart Mode off, the dark theme; colours
+read off the shots. `COLOURS` in `crates/weep-syntax/tests/yaml.rs` asserts each. Fleet's status
+bar read "Yaml", its icon a purple "Y".
+
+| Token | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| a key, plain or quoted, in `{ }` too | `#82D2CE` | `key.yaml` |
+| a plain value of any kind (word, number, boolean, null, date, `${{ }}`), a single-quoted one, a folded block (`>-`) with its header, `%YAML 1.2`, the text of a `? complex` key | `#AF9CFF` | `value.yaml` |
+| a double-quoted value; its escapes | `#E394DC`; `#82D2CE` | `string`; `string.escape` |
+| a literal block (`|`), its header too | `#E0E1E4` | none |
+| `: , [ ] { } - ? & * ---` | `#E0E1E4` | `punctuation` |
+| an anchor's name; an alias's | `#A8CC7C`; `#E09B70` | `identifier.anchor.yaml`; `identifier.alias.yaml` |
+| `<<` | `#EBC88D` | `punctuation.operator.merge.yaml` |
+| a tag (`!!str`, `!Ref`) | `#CC7C8A` | `schema.yaml` |
+| a comment | `#909191` | `comment` |
+
+**Folds**: a chevron on each pair over several lines and on a `---`; on a list's item none at its
+`- ` row and one at its second row (WEEP: the `- ` row). **Symbols in File**: `{}` a mapping, `[ ]`
+a list, `p` the rest, a list's scalars by their text, its mappings' keys directly under it, the
+documents in one list. **Enter**: after `- uses: a` under the key; after `- plain` a new `- `;
+after a bare `-` at the dash; after `steps:` before a list a new `- `; after `with:` with
+nothing below, the same column (WEEP: a level in); after `- run: |` the dash's column (WEEP: a
+level in). **Markdown**: a `yaml` fence in the code block's one colour, front matter plain (WEEP
+paints both as YAML).
+
+**Estimates**: two spaces where nothing says otherwise; the tui letter `Y` in `icon_red`; Goto's
+three levels. No size was added.
+
+
+## C and C++: coverage, sections, CTest's questions (2026-12-27)
+
+Fleet has nothing for any of it; the words and limits are WEEP's own, all estimates. No size or
+colour was added.
+
+| What | Value |
+|---|---|
+| Asking CTest for one test's command | 20 s at most (`testing/cc.rs`, `ASK_LIMIT`); "Asking for the test's command..." dim above the test's output meanwhile; "Cannot debug the test" titles the notification |
+| A GoogleTest program asked for its tests' places | 10 s at most a program (`weep_cmake::discovered`) |
+| Between a Catch2 case and its section in a test's name | ` › ` (`catch2::SECTION`) |
+| Coverage's words | "all the project's tests"; "gcov", "llvm-cov" (the status line's "through"); "The instrumented build failed:" with its errors, 6 at most, else its last 12 lines; "No instrumented program of the project ran, so nothing was counted" |
+| Databases that could not be joined | "The compilation databases were not read" titles the notification |
+
+## Docker (2026-12-27): no new size, estimates of place and colour
+
+Fleet's Docker tool was never seen with a daemon, so the tool uses measured forms (the Symbols
+tool's rows, the Tests tool's title row, the empty tool) and adds no constant. Estimates:
+
+| What | Value |
+|---|---|
+| Where the tool opens | the right panel, as the Database tool |
+| Action titles | "Jump to Docker Tool", "New Docker Tool", in the form of Fleet's other tools; "Delete Docker Item" |
+| A container's icon | running `icon.green`; paused, restarting, removing `icon.yellow`; unhealthy, dead `icon.red`; else `icon.secondary`; tui `●` up, `○` not |
+| Other tui glyphs | `≡` project, `◆` image, `■` volume, `◇` network; a Dockerfile and a Compose file `D` in `icon.blue` |
+| A Dockerfile's colours (`weep-syntax`'s `docker.rs`) | instructions `keyword`, an image's name `type`, its tag and digest `string`, a stage's name `variable`, `--options` `attribute`, `ARG` and `ENV` names and `$name` `variable`, label keys `property`, ports `number`, strings and heredocs `string`; Fleet's not measured |
+
+## Shell: the colours of a file (Linux, `xprobe.py` displays 680 to 687, scale 2, 2026-12-27)
+
+The shell pack (`docs/shell.md`). Fleet 1.48, Smart Mode off, the dark theme, colours read off
+the shots per token; the keys are inferred from the colour, as Fleet's themes have none for a
+shell. `crates/weep-syntax/tests/shell.rs` asserts WEEP's (but Zsh's, a pack weep.cc hosts). Fleet's status bar says "Shell" for
+`.sh`, Bash, Zsh, fish and a file whose `#!` line names a shell, "PowerShell" for `.ps1`; the icons
+are a white and a blue `>_`.
+
+| Token (sh, Bash, Zsh) | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| `if then … esac select function`, `;;`, `[[ ]]`, `!`, `test`, `let`, `eval`; the `$` of `${x}`, `$(x)`, `$((x))` | `#82D2CE` | `keyword` |
+| a function's name where declared | `#FFFFFF`, semi-bold | `identifier.function.declaration` |
+| a command, a builtin, `declare`, `local`, `export` | `#EBC88D` | `identifier.function.call` |
+| a whole number, a file descriptor | `#EBC88D` | `number` |
+| `source`, `.`, an option, an argument, `1.5`, `-7`, a test's operators | `#E0E1E4` | none |
+| a variable, set or used | `#E0E1E4` | `identifier.variable` |
+| a string with its escapes; a here-document's text with all it expands | `#E394DC` | `string` |
+| `| && ; > <<` and a here-document's marks | `#E0E1E4` | `punctuation.operator` or none |
+| a comment, the `#!` line | `#909191` | `comment` |
+
+| Token (PowerShell) | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| `if … return param using begin process end`; the operators (`=`, `-eq`, `|`, `,`); `%` and `?`; the `-` of a parameter, the `@` of `@{` and `@(`; `1kb` | `#82D2CE` | `keyword` |
+| `function filter workflow class hidden static`; a type | `#87C3FF` | `identifier.type` |
+| a function's or class's name where declared | `#E0E1E4`, bold | `markup.bold` |
+| a Verb-Noun command; an attribute's name | `#EBC88D` | `identifier.function.call` |
+| any other command, a parameter's name, `enum`, a member, a key | `#E0E1E4` | none |
+| a number; `$true`, `$false`, `$null` | `#AF9CFF` | `identifier.constant` |
+| a string or here-string with all it expands | `#E394DC` | `string` |
+| `#`, `<# #>`, `#requires` | `#909191` | `comment` |
+
+**Folds, Symbols**: none in Fleet, in any of them. **Enter**: a level in after `then` and `do`, with
+`fi` or `done` added below at the file's end; none after a pattern's `)`, in PowerShell or in fish.
+**Ctrl+/**: a bare `#` in column 0 in the shells, `# ` in PowerShell.
+
+**Estimates**: every fold, symbol and Enter beyond `then` and `do` (WEEP's own); fish's words in the
+shell's scheme; the tui glyphs, `$` in green and `>` in blue for PowerShell. No size was added.
 
 ## Windows controls and Git list (2026-12-23)
 

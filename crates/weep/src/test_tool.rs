@@ -42,10 +42,12 @@
 //! functions, tested below.
 
 use crate::assets::icon;
+use crate::editor::problems::text_width;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
-use crate::run_tool::{link_parts, wrap_spans};
-use crate::rust_tools::{ToolEvent, ToolShell};
+use crate::menu::MenuEntry;
+use crate::run_tool::{link_parts, next_start, wrap_spans};
+use crate::rust_tools::{header_form, measure_width, HeaderForm, ToolEvent, ToolShell};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
@@ -54,11 +56,12 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle,
-    Focusable, Hsla, Render, ScrollHandle, SharedString, Task, Window,
+    Focusable, Hsla, MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Task, Window,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use weep_run::testing::{
@@ -89,6 +92,10 @@ pub enum TestToolEvent {
     /// Debug this configuration (one test of the run). Boxed: a
     /// configuration is far larger than the other variants.
     Debug(Box<RunConfig>),
+    /// The selected test's configuration could not be had: why.
+    DebugRefused(String),
+    /// The run of this command ended.
+    Ended(Box<Command>),
     /// Rerun a configuration with `dependsOn`: the workspace runs its
     /// dependencies again first (a run tab), then the tests.
     RerunChain(Box<RunConfig>),
@@ -110,6 +117,18 @@ pub struct Row {
     pub name: String,
     pub state: State,
     pub time: Option<Duration>,
+}
+
+impl Row {
+    /// The time as the row shows it: a running test's own clock in tenths,
+    /// as the header's.
+    fn time_text(&self) -> Option<String> {
+        let time = self.time?;
+        Some(match self.state {
+            State::Running if time.as_secs() < 60 => format!("{:.1} s", time.as_secs_f64()),
+            _ => format_duration(time),
+        })
+    }
 }
 
 /// The rows to show: the run's own row named `title`, and under it the
@@ -134,7 +153,7 @@ pub fn tree_rows(tree: &TestTree, title: &str, collapsed: &HashSet<NodeId>) -> V
             expanded: (!leaf).then_some(open),
             name: node.name.clone(),
             state: node.state,
-            time: tree.duration(id),
+            time: tree.running_for(id).or_else(|| tree.duration(id)),
         });
         if !leaf && open {
             for child in tree.children(id) {
@@ -156,7 +175,7 @@ pub fn tree_rows(tree: &TestTree, title: &str, collapsed: &HashSet<NodeId>) -> V
         } else {
             tree.node(root).state
         },
-        time: tree.duration(root),
+        time: tree.running_for(root).or_else(|| tree.duration(root)),
     }];
     if !open {
         return out;
@@ -168,6 +187,21 @@ pub fn tree_rows(tree: &TestTree, title: &str, collapsed: &HashSet<NodeId>) -> V
         walk(tree, *child, 1, collapsed, &mut out);
     }
     out
+}
+
+/// The folds of "Collapse All": every row with rows inside but the run's
+/// own ("Expand All" has none).
+pub fn all_folds(tree: &TestTree) -> HashSet<NodeId> {
+    let mut folds = HashSet::new();
+    let mut open = tree.children(tree.root()).to_vec();
+    while let Some(id) = open.pop() {
+        let children = tree.children(id);
+        if !children.is_empty() {
+            folds.insert(id);
+            open.extend(children);
+        }
+    }
+    folds
 }
 
 /// A time as a row shows it: `0 ms`, `12 ms`, `1.25 s`, `2 m 05 s`.
@@ -204,6 +238,11 @@ pub fn summary(counts: &Counts) -> Vec<(String, Tone)> {
     .filter(|(n, _, _)| *n > 0)
     .map(|(n, word, tone)| (format!("{n} {word}"), tone))
     .collect()
+}
+
+/// The number of one of [`summary`]'s counts, for a narrow header.
+fn bare_count(text: &str) -> &str {
+    text.split(' ').next().unwrap_or(text)
 }
 
 /// The tests that reached an end, of those the run has: what the tree
@@ -347,6 +386,25 @@ pub fn debug_config(runner: &Runner, origin: &Command, test: &TestId) -> Option<
     (runner.debug_one)(origin, test)
 }
 
+/// What the output pane says while a test's configuration is asked for
+/// (WEEP's own words, estimate).
+const ASKING: &str = "Asking for the test's command...";
+
+/// A test's configuration being asked for on a worker thread
+/// (`Runner::debug_ask`). Dropped, the question is given up and its
+/// program stopped: another row, another run, another debug session.
+struct Asking {
+    test: NodeId,
+    given_up: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.given_up.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The diff tab's title for a failed comparison of test `name`, its two
 /// sides called as the runner calls them: `tests::fails: left and right`.
 pub fn comparison_title(name: &str, dialect: &Dialect) -> String {
@@ -385,6 +443,9 @@ struct Session {
 
 pub struct TestTool {
     shell: ToolShell,
+    /// The user's last start of it, among all runs (`run_tool::next_start`;
+    /// a run falling back to another form is none).
+    start: u64,
     tree: TestTree,
     session: Option<Session>,
     run: Option<Proc>,
@@ -399,6 +460,8 @@ pub struct TestTool {
     stopping: bool,
     /// The run fell back to the runner's other form already.
     fell_back: bool,
+    /// The Debug button's question under way.
+    asking: Option<Asking>,
     started: Option<Instant>,
     elapsed: Option<Duration>,
     /// Tests the suites said they run.
@@ -459,6 +522,7 @@ impl TestTool {
         .detach();
         TestTool {
             shell: ToolShell::new(cx),
+            start: 0,
             tree: TestTree::new(Dialect::PLAIN),
             session: None,
             run: None,
@@ -468,6 +532,7 @@ impl TestTool {
             error: None,
             stopping: false,
             fell_back: false,
+            asking: None,
             started: None,
             elapsed: None,
             announced: 0,
@@ -653,7 +718,19 @@ impl TestTool {
             chained,
         });
         self.fell_back = false;
+        self.start = next_start();
         self.begin(Rerun::All, cx);
+    }
+
+    /// When a run was last started here (`run_tool::next_start`).
+    pub fn started(&self) -> u64 {
+        self.start
+    }
+
+    /// The configuration's name, while its run goes on.
+    pub fn running_name(&self) -> Option<&str> {
+        let session = self.session.as_ref()?;
+        self.running().then_some(session.name.as_str())
     }
 
     /// The whole configuration again; one with `dependsOn` through the
@@ -670,6 +747,7 @@ impl TestTool {
         session.other = None;
         session.partial = false;
         self.fell_back = false;
+        self.start = next_start();
         self.begin(Rerun::All, cx);
     }
 
@@ -686,6 +764,7 @@ impl TestTool {
         };
         session.plan = plan;
         session.partial = true;
+        self.start = next_start();
         self.begin(Rerun::Failed, cx);
     }
 
@@ -742,8 +821,74 @@ impl TestTool {
         debug_config(&session.runner, &session.origin, &test)
     }
 
+    /// Whether the selected row can be debugged. Asked at every frame:
+    /// starts nothing.
+    fn can_debug(&self) -> bool {
+        let asks = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.runner.debug_ask.is_some());
+        if asks {
+            let test = self.selected.and_then(|id| self.tree.test_id(id));
+            return self.asking.is_none() && test.is_some();
+        }
+        self.debug_selected().is_some()
+    }
+
+    /// Debugs the selected test: at once where the runner knows its
+    /// configuration, else when the program it asks has answered, if the
+    /// test is still the selected one of the same run by then.
+    fn debug(&mut self, cx: &mut Context<Self>) {
+        if let Some(config) = self.debug_selected() {
+            cx.emit(TestToolEvent::Debug(Box::new(config)));
+            return;
+        }
+        let Some((selected, session)) = self.selected.zip(self.session.as_ref()) else {
+            return;
+        };
+        let Some((rule, test)) = session.runner.debug_ask.zip(self.tree.test_id(selected)) else {
+            return;
+        };
+        let origin = session.origin.clone();
+        let given_up = Arc::new(AtomicBool::new(false));
+        let flag = given_up.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let answer = cx
+                .background_spawn(async move { rule(&origin, &test, &flag) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                // Still asked for: nothing dropped it since.
+                let Some(asking) = view.asking.take() else {
+                    return;
+                };
+                if view.selected == Some(asking.test) {
+                    cx.emit(match answer {
+                        Ok(config) => TestToolEvent::Debug(Box::new(config)),
+                        Err(why) => TestToolEvent::DebugRefused(why),
+                    });
+                }
+                cx.notify();
+            });
+        });
+        self.asking = Some(Asking {
+            test: selected,
+            given_up,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    /// Gives up the Debug button's question, if one is under way: the user
+    /// started something else.
+    pub fn stop_asking(&mut self, cx: &mut Context<Self>) {
+        if self.asking.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn begin(&mut self, rerun: Rerun, cx: &mut Context<Self>) {
         self.kill();
+        self.asking = None;
         self.run = None;
         self.lister = None;
         self.console.clear();
@@ -883,6 +1028,9 @@ impl TestTool {
         self.tree.finish_run(!self.stopping);
         self.exit = Some(code);
         self.elapsed = self.started.map(|s| s.elapsed());
+        if let Some(session) = &self.session {
+            cx.emit(TestToolEvent::Ended(Box::new(session.origin.clone())));
+        }
         let Some((plan, base, partial)) = self
             .session
             .as_ref()
@@ -959,6 +1107,7 @@ impl TestTool {
     fn select(&mut self, id: NodeId, cx: &mut Context<Self>) {
         if self.selected != Some(id) {
             self.selected = Some(id);
+            self.asking = None;
             self.out_scroll = ScrollHandle::new();
             self.tui_out_scroll.reset();
         }
@@ -971,6 +1120,36 @@ impl TestTool {
             self.collapsed.insert(id);
         }
         cx.notify();
+    }
+
+    /// "Expand All" and "Collapse All" (the build tool's tool has the two
+    /// as well). A selected row folded away gives the selection to the
+    /// nearest row above it that shows.
+    fn fold_all(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.collapsed = match open {
+            true => HashSet::new(),
+            false => all_folds(&self.tree),
+        };
+        let rows = self.rows();
+        let mut at = self.selected;
+        while let Some(id) = at.filter(|id| !rows.iter().any(|r| r.id == *id)) {
+            at = self.tree.node(id).parent;
+        }
+        self.select(at.unwrap_or(self.tree.root()), cx);
+    }
+
+    /// The tree's menu, `at` a right click or the menu key's row.
+    fn menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let entries = [("Expand All", true), ("Collapse All", false)]
+            .into_iter()
+            .map(|(label, open)| {
+                let entity = cx.entity();
+                MenuEntry::custom(label, move |_, cx| {
+                    entity.update(cx, |this, cx| this.fold_all(open, cx));
+                })
+            })
+            .collect();
+        cx.emit(ToolEvent::menu(at, entries));
     }
 
     /// Enter and the double click: a test's place, a group's fold.
@@ -1052,8 +1231,12 @@ impl TestTool {
     fn output(&self) -> Vec<(SharedString, OutKind)> {
         let root = self.tree.root();
         match self.selected {
-            Some(id) if id != root => node_output(&self.tree, id)
+            Some(id) if id != root => self
+                .asking
+                .as_ref()
+                .map(|_| (ASKING.to_string(), OutKind::Dim))
                 .into_iter()
+                .chain(node_output(&self.tree, id))
                 .map(|(text, kind)| (text.into(), kind))
                 .collect(),
             _ => {
@@ -1083,16 +1266,35 @@ impl TestTool {
         if self.error.is_some() {
             return ("could not start".into(), theme.text_dangerous);
         }
-        match (self.stopping, self.exit) {
-            (true, Some(_)) => ("stopped".into(), theme.text_dangerous),
-            (_, Some(Some(0))) => ("passed".into(), theme.text_positive),
-            (_, Some(Some(_))) if self.tree.counts().failed > 0 => {
-                ("failed".into(), theme.text_dangerous)
-            }
-            (_, Some(Some(code))) => (format!("exit {code}"), theme.text_dangerous),
-            (_, Some(None)) => ("killed".into(), theme.text_dangerous),
-            (_, None) => (String::new(), theme.text_secondary),
-        }
+        let counts = self.tree.counts();
+        let (word, tone) = end_word(self.stopping, self.exit, counts.total(), counts.failed);
+        let colour = match tone {
+            Tone::Good => theme.text_positive,
+            Tone::Bad => theme.text_dangerous,
+            _ => theme.text_secondary,
+        };
+        (word, colour)
+    }
+}
+
+/// An ended run in a word, for the tui rule: `exit` is the process's end
+/// (`None` inside: killed), `total` and `failed` the tree's counts. A run
+/// that ended well with no test in its tree did not pass anything: "no
+/// tests" (a filter that matched none, a project that was not built).
+fn end_word(
+    stopping: bool,
+    exit: Option<Option<i32>>,
+    total: usize,
+    failed: usize,
+) -> (String, Tone) {
+    match (stopping, exit) {
+        (true, Some(_)) => ("stopped".into(), Tone::Bad),
+        (_, Some(Some(0))) if total == 0 => ("no tests".into(), Tone::Dim),
+        (_, Some(Some(0))) => ("passed".into(), Tone::Good),
+        (_, Some(Some(_))) if failed > 0 => ("failed".into(), Tone::Bad),
+        (_, Some(Some(code))) => (format!("exit {code}"), Tone::Bad),
+        (_, Some(None)) => ("killed".into(), Tone::Bad),
+        (_, None) => (String::new(), Tone::Dim),
     }
 }
 
@@ -1246,7 +1448,7 @@ impl TestTool {
                 .selected
                 .and_then(|id| self.tree.failure(id))
                 .is_some_and(|f| f.comparison.is_some()),
-            Button::Debug => self.debug_selected().is_some(),
+            Button::Debug => self.can_debug(),
         }
     }
 
@@ -1261,11 +1463,7 @@ impl TestTool {
             Button::Previous => self.go_failed(false, cx),
             Button::Next => self.go_failed(true, cx),
             Button::Compare => cx.emit(TestToolEvent::Compare),
-            Button::Debug => {
-                if let Some(config) = self.debug_selected() {
-                    cx.emit(TestToolEvent::Debug(Box::new(config)));
-                }
-            }
+            Button::Debug => self.debug(cx),
         }
     }
 }
@@ -1314,25 +1512,6 @@ fn out_color(kind: OutKind, theme: &Theme) -> Hsla {
     }
 }
 
-/// Measures its parent's width into `width` while painting.
-fn measure_width(width: &Rc<std::cell::Cell<f32>>) -> impl IntoElement {
-    let width = width.clone();
-    gpui::canvas(
-        move |bounds, window, _| {
-            let w = f32::from(bounds.size.width);
-            if (width.get() - w).abs() > 0.01 {
-                width.set(w);
-                skin::redraw(window);
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
 impl crate::list::ListKeys for TestTool {
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.rows().len()
@@ -1357,6 +1536,10 @@ impl crate::list::ListKeys for TestTool {
         if let Some(selected) = self.selected.or(first) {
             self.open(selected, cx);
         }
+    }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.shell.anchor.at(window.mouse_position());
+        self.menu(at, cx);
     }
 }
 
@@ -1396,40 +1579,71 @@ impl TestTool {
 
         // The title row: the Breakpoints tool's, with the Debug tool's
         // toolbar buttons at its right.
+        let shown = self.buttons();
+        let summed = summary(&counts);
+        let gap = m.debug_toolbar_gap;
+        let widths = |numbers: bool| -> f32 {
+            summed
+                .iter()
+                .map(|(text, _)| {
+                    let text = if numbers { bare_count(text) } else { text };
+                    let weight = gpui::FontWeight::NORMAL;
+                    f32::from(text_width(text, weight, m.ui_font_size, &theme, window)) + gap
+                })
+                .sum::<f32>()
+        };
+        let row = |gap: f32| {
+            shown.len() as f32 * m.debug_toolbar_button + shown.len().saturating_sub(1) as f32 * gap
+        };
+        let room = match self.width.get() {
+            w if w > 0. => (w - 2. * (m.panel_pad_x + m.debug_row_pad)).max(1.),
+            _ => 0.,
+        };
+        // `widths` ends in the gap before the totals or the buttons.
+        let (words_w, numbers_w) = (widths(false), widths(true));
+        let form = header_form(room, words_w, numbers_w, 0., row(gap));
+        let stacked = form == HeaderForm::Stacked;
+        let numbers = form == HeaderForm::Numbers || (stacked && words_w > room);
+        // Alone in its row and still too wide, the toolbar draws closer.
+        let button_gap = if stacked && row(gap) > room {
+            m.problems_tag_gap
+        } else {
+            gap
+        };
         let mut words: Vec<AnyElement> = Vec::new();
-        for (text, tone) in summary(&counts) {
-            // The counts give way, ending in `…`, only once the totals
-            // after them are gone (theirs is the far larger shrink factor).
+        for (ix, (text, tone)) in summed.into_iter().enumerate() {
+            let whole = text.clone();
+            let text = if numbers {
+                bare_count(&text).to_string()
+            } else {
+                text
+            };
             words.push(
                 div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .mr(px(m.debug_toolbar_gap))
+                    .id(ElementId::NamedInteger("tests-count".into(), ix as u64))
+                    .flex_shrink_0()
+                    .mr(px(gap))
                     .text_color(tone_color(tone, &theme))
-                    .child(crate::label::fitted(text))
+                    .when(numbers, |d| d.tooltip(Tooltip::text(whole)))
+                    .child(SharedString::from(text))
                     .into_any_element(),
             );
         }
-        // The totals give way first, cut with `…` (`label::fitted`), so
-        // they never reach the buttons in a narrow panel.
-        let mut last = div()
-            .min_w_0()
-            .overflow_hidden()
-            .text_color(theme.text_secondary);
-        // Flexbox shrinks by factor times width: the totals go first, the
-        // counts (factor 1) keep their words until the totals are gone.
-        last.style().flex_shrink = Some(1000.);
+        // The totals take what the counts leave, cut with `…`, and go when
+        // not even a letter fits.
         words.push(
-            last.child(crate::label::fitted(totals(
-                &counts,
-                self.announced,
-                running,
-                self.time(),
-            )))
-            .into_any_element(),
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(theme.text_secondary)
+                .child(
+                    crate::label::fitted(totals(&counts, self.announced, running, self.time()))
+                        .vanishing(),
+                )
+                .into_any_element(),
         );
-        let buttons: Vec<AnyElement> = self
-            .buttons()
+        let buttons: Vec<AnyElement> = shown
             .into_iter()
             .map(|button| {
                 let on = self.enabled(button);
@@ -1463,29 +1677,34 @@ impl TestTool {
             .flex_shrink_0()
             .mt(px(m.breakpoints_top))
             .mx(px(m.panel_pad_x))
-            .h(px(m.breakpoints_header))
             .pl(px(m.debug_row_pad))
             .pr(px(m.debug_row_pad))
             .flex()
-            .items_center()
             .whitespace_nowrap()
             .text_size(gpui::rems(1.))
+            .map(|d| match stacked {
+                true => d.flex_col(),
+                false => d.items_center(),
+            })
             .child(
                 div()
-                    .flex_1()
+                    .h(px(m.breakpoints_header))
                     .min_w_0()
                     .overflow_hidden()
                     // The buttons' own gap between the words and the first
-                    // button, kept when the words are cut.
-                    .mr(px(m.debug_toolbar_gap))
+                    // button.
+                    .when(!stacked, |d| d.flex_1().mr(px(gap)))
                     .flex()
+                    .items_center()
                     .children(words),
             )
             .child(
                 div()
+                    .h(px(m.breakpoints_header))
                     .flex_shrink_0()
                     .flex()
-                    .gap(px(m.debug_toolbar_gap))
+                    .items_center()
+                    .gap(px(button_gap))
                     .children(buttons),
             );
 
@@ -1516,6 +1735,7 @@ impl TestTool {
             }
         }
         let selected_id = self.selected;
+        let anchor = self.shell.anchor.clone();
         let tree_rows: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
@@ -1523,6 +1743,8 @@ impl TestTool {
                 let selected = Some(row.id) == selected_id;
                 let id = row.id;
                 let click = entity.clone();
+                let menu = entity.clone();
+                let time = row.time_text();
                 let fold = entity.clone();
                 let chevron = div()
                     .id(ElementId::NamedInteger("tests-fold".into(), ix as u64))
@@ -1553,6 +1775,14 @@ impl TestTool {
                         let count = e.click_count();
                         click.update(cx, |this, cx| this.click(id, count, window, cx));
                     })
+                    .on_mouse_down(MouseButton::Right, move |e, _, cx| {
+                        let at = e.position;
+                        menu.update(cx, |this, cx| {
+                            this.select(id, cx);
+                            this.menu(at, cx);
+                        });
+                    })
+                    .when(selected, |d| d.relative().child(anchor.child()))
                     .child(
                         div()
                             .size_full()
@@ -1578,12 +1808,12 @@ impl TestTool {
                                     .text_color(theme.list_text)
                                     .child(SharedString::from(row.name)),
                             )
-                            .when_some(row.time, |d, time| {
+                            .when_some(time, |d, time| {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
                                         .text_color(theme.list_text_secondary)
-                                        .child(SharedString::from(format_duration(time))),
+                                        .child(SharedString::from(time)),
                                 )
                             }),
                     )
@@ -1811,6 +2041,7 @@ impl TestTool {
             .min(total.saturating_sub(tree_visible));
         let top = self.tui_tree_scroll.top;
         let selected_id = self.selected;
+        let anchor = self.shell.anchor.clone();
         let tree_rows: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
@@ -1822,7 +2053,8 @@ impl TestTool {
                 let click = entity.clone();
                 let fold = entity.clone();
                 let (glyph, color) = state_glyph(row.state, &theme);
-                let time = row.time.map(format_duration).unwrap_or_default();
+                let time = row.time_text().unwrap_or_default();
+                let menu = entity.clone();
                 let indent = 1 + 2 * row.depth;
                 let room = tree_cols.saturating_sub(indent + 4 + Cell::text_cols(&time) + 2);
                 let name = skin::fit_text(&row.name, room);
@@ -1850,6 +2082,14 @@ impl TestTool {
                         let count = e.click_count();
                         click.update(cx, |this, cx| this.click(id, count, window, cx));
                     })
+                    .on_mouse_down(MouseButton::Right, move |e, _, cx| {
+                        let at = e.position;
+                        menu.update(cx, |this, cx| {
+                            this.select(id, cx);
+                            this.menu(at, cx);
+                        });
+                    })
+                    .when(selected, |d| d.relative().child(anchor.child()))
                     .child(div().w(cell.cols(indent)).flex_shrink_0())
                     .child(
                         div()
@@ -2008,6 +2248,20 @@ impl TestTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_of_no_test_did_not_pass() {
+        assert_eq!(end_word(false, Some(Some(0)), 3, 0).0, "passed");
+        assert_eq!(
+            end_word(false, Some(Some(0)), 0, 0),
+            ("no tests".into(), Tone::Dim)
+        );
+        assert_eq!(end_word(false, Some(Some(1)), 3, 1).0, "failed");
+        assert_eq!(end_word(false, Some(Some(1)), 0, 0).0, "exit 1");
+        assert_eq!(end_word(true, Some(None), 3, 0).0, "stopped");
+        assert_eq!(end_word(false, Some(None), 3, 0).0, "killed");
+        assert_eq!(end_word(false, None, 0, 0).0, "");
+    }
     use weep_run::testing::command::DIALECT;
     use weep_run::testing::{Binary, BinaryKind, Outcome, Suite};
 
@@ -2163,6 +2417,37 @@ mod tests {
             shown(&tree_rows(&tree, "cargo test", &collapsed)),
             ["> cargo test Failed"]
         );
+    }
+
+    /// "Collapse All" leaves the run's row open, "Expand All" shows it all.
+    #[test]
+    fn all_folds_leave_the_runs_own_row() {
+        let tree = tree();
+        let all = tree_rows(&tree, "cargo test", &HashSet::new());
+        let folds = all_folds(&tree);
+        let rows = tree_rows(&tree, "cargo test", &folds);
+        assert!(rows.len() < all.len());
+        assert_eq!(rows[0].expanded, Some(true));
+        assert!(rows[1..]
+            .iter()
+            .all(|r| r.depth == 1 && r.expanded == Some(false)));
+    }
+
+    #[test]
+    fn a_running_tests_time_is_in_tenths() {
+        let row = |state, ms| Row {
+            id: tree().root(),
+            depth: 0,
+            expanded: None,
+            name: String::new(),
+            state,
+            time: Some(Duration::from_millis(ms)),
+        };
+        let text = |state, ms| row(state, ms).time_text().unwrap();
+        assert_eq!(text(State::Running, 40), "0.0 s");
+        assert_eq!(text(State::Running, 12_340), "12.3 s");
+        assert_eq!(text(State::Running, 125_000), "2 m 05 s");
+        assert_eq!(text(State::Passed, 40), "40 ms");
     }
 
     #[test]

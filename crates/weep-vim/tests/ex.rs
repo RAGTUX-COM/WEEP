@@ -755,6 +755,6 @@ fn persist_and_restore() {
     v.restore("weep-vim 1\nreg a x y\nreg ab c y\nreg a c \\q\nmark a x /f\nsearch f e 1 2\nhistory : \\0\nnonsense\nreg z c ok\n");
     assert_eq!(v.persist(), "weep-vim 1\nreg z c ok\n");
     let mut v = Vim::new();
-    v.restore("weep-vim 2\nreg z c ok\n");
+    assert!(!v.restore("weep-vim 2\nreg z c ok\n"));
     assert_eq!(v.persist(), "weep-vim 1\n");
 }

@@ -452,8 +452,22 @@ pub struct Listed {
     pub working_dir: Option<String>,
     pub environment: Vec<(String, String)>,
     pub disabled: bool,
-    /// The `add_test` that declared it.
+    /// The program's own test it runs, where that is known
+    /// (`weep_cmake::discovered`): `Nums/P.Even/1` of `d.Nums/P.Even/3`.
+    pub own: Option<String>,
+    /// Where that one stands in the source, else the `add_test` that
+    /// declared this one.
     pub location: Option<Location>,
+}
+
+/// The place of the program's own test a listed one runs.
+fn own_place(test: &Value) -> Option<Location> {
+    let own = test.get("weep")?;
+    Some(Location {
+        path: own.get("file")?.as_str()?.to_string(),
+        line: own.get("line")?.as_u64()? as u32,
+        column: 1,
+    })
 }
 
 /// The tests of a `--show-only=json-v1` listing.
@@ -514,10 +528,15 @@ pub fn listing(json: &Value) -> Vec<Listed> {
                 .map(str::to_string),
             environment,
             disabled: property("DISABLED").and_then(Value::as_bool) == Some(true),
-            location: test
-                .get("backtrace")
-                .and_then(Value::as_u64)
-                .and_then(place),
+            own: test
+                .pointer("/weep/name")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            location: own_place(test).or_else(|| {
+                test.get("backtrace")
+                    .and_then(Value::as_u64)
+                    .and_then(place)
+            }),
         });
     }
     out

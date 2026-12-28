@@ -373,6 +373,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)] // one selection, as a slice of ranges
     fn selection_matches_ignore_case_and_word_ends() {
         let b = Buffer::new("other others\nOther brother\nothe");
         let text = selection_match_text(&b, 0..5).unwrap();
@@ -385,6 +386,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)] // one selection, as a slice of ranges
     fn selection_matches_keep_char_offsets() {
         // Multi-byte chars before a match, and one whose lower case is longer.
         let b = Buffer::new("éé İx ab AB");

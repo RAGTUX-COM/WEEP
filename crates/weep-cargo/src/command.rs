@@ -1,7 +1,9 @@
 //! A process as data: what to run, where and with which environment. The
 //! app turns one into `weep_run::Command` (the same four fields) when it
 //! runs in the run tool; the crate runs its own short ones (metadata, tool
-//! versions, the steps of a coverage run) to the end with [`CargoCommand::output`].
+//! versions) to the end with [`CargoCommand::output`]. The steps of a
+//! coverage run go through the caller's [`Processes`], which may show them
+//! as they run and stop them (`weep_run::watched`).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -24,6 +26,46 @@ pub struct Output {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// What of a process's output the user sees while it runs. What the caller
+/// reads is all of it either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    All,
+    /// Its stderr: what it prints on stdout is data for the caller.
+    Errors,
+    /// All but the stdout lines starting so: messages for the caller among
+    /// words for the user.
+    Without(&'static str),
+}
+
+impl Show {
+    /// Whether a line is shown.
+    pub fn shows(self, line: &str, stderr: bool) -> bool {
+        match self {
+            Show::All => true,
+            Show::Errors => stderr,
+            Show::Without(start) => stderr || !line.starts_with(start),
+        }
+    }
+}
+
+/// What starts the processes of a job of several (a coverage run), one
+/// after another, for the job's own code to read.
+pub trait Processes {
+    /// Runs `command` to its end. `Err` when it could not be started, or
+    /// when the user stopped the job: the job then ends.
+    fn run(&self, command: &CargoCommand, show: Show) -> Result<Output, String>;
+}
+
+/// The processes run with nobody watching.
+pub struct Unwatched;
+
+impl Processes for Unwatched {
+    fn run(&self, command: &CargoCommand, _: Show) -> Result<Output, String> {
+        command.output()
+    }
 }
 
 impl CargoCommand {
@@ -91,8 +133,9 @@ impl CargoCommand {
     /// Runs it to the end, its output captured. `Err` only when it could
     /// not be started.
     pub fn output(&self) -> Result<Output, String> {
-        let out = self
-            .to_std()
+        let mut command = self.to_std();
+        weep_toolchain::no_window(&mut command);
+        let out = command
             .output()
             .map_err(|e| format!("Cannot run {}: {e}", self.program.display()))?;
         Ok(Output {
@@ -192,6 +235,20 @@ mod tests {
         let out = CargoCommand::cargo(&root, &["metadata"]).output();
         weep_toolchain::deactivate(&root);
         assert_eq!(out.unwrap().stdout.trim(), "stand-in metadata");
+    }
+
+    #[test]
+    fn what_of_a_line_is_shown() {
+        for (show, line, stderr, shown) in [
+            (Show::All, "a", false, true),
+            (Show::Errors, "a", false, false),
+            (Show::Errors, "a", true, true),
+            (Show::Without("##"), "a", false, true),
+            (Show::Without("##"), "## a", false, false),
+            (Show::Without("##"), "## a", true, true),
+        ] {
+            assert_eq!(show.shows(line, stderr), shown, "{show:?} {line} {stderr}");
+        }
     }
 
     #[test]

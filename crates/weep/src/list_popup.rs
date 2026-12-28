@@ -45,6 +45,11 @@ pub enum ListPopupEvent {
     Close(usize),
 }
 
+/// The chooser form's row for a typed character: its key's, in either case.
+pub fn chooser_row(keys: &[char], typed: char) -> Option<usize> {
+    keys.iter().position(|k| k.eq_ignore_ascii_case(&typed))
+}
+
 pub struct ListPopup {
     title: SharedString,
     rows: Vec<ListRow>,
@@ -54,6 +59,9 @@ pub struct ListPopup {
     tui_scroll: RowScroll,
     /// The switcher form (Ctrl+Tab's "Switch Files").
     switcher: Option<Switcher>,
+    /// The chooser form: a key per row, which typed opens its row at once
+    /// (the bookmarks' mnemonic chooser, `workspace/bookmarks.rs`).
+    keys: Vec<char>,
 }
 
 /// The switcher form: whether letting go of Ctrl opens.
@@ -85,6 +93,33 @@ impl ListPopup {
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
             switcher: None,
+            keys: Vec::new(),
+        }
+    }
+
+    /// The chooser form: row `ix` opens when `keys[ix]` is typed, in either
+    /// case; `selected` is the row the list opens on.
+    pub fn chooser(mut self, keys: Vec<char>, selected: usize) -> Self {
+        self.keys = keys;
+        self.selected = selected.min(self.rows.len().saturating_sub(1));
+        self
+    }
+
+    /// A typed character in the chooser form.
+    fn key_down(&mut self, e: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            return;
+        }
+        let typed = e.keystroke.key_char.as_deref().unwrap_or(&e.keystroke.key);
+        let mut chars = typed.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return;
+        };
+        if let Some(ix) = chooser_row(&self.keys, c) {
+            self.selected = ix;
+            cx.stop_propagation();
+            self.emit_once(ListPopupEvent::Open(ix), cx);
         }
     }
 
@@ -375,6 +410,9 @@ impl Render for ListPopup {
                 .on_action(cx.listener(Self::page_down))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
+                .when(!self.keys.is_empty(), |d| {
+                    d.on_key_down(cx.listener(Self::key_down))
+                })
                 .absolute()
                 .top(px(m.goto_top))
                 .left_0()
@@ -586,6 +624,7 @@ pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
     match path {
         "expui/language/rust" => return skin::file_glyph("a.rs", theme),
         "expui/python/python" => return skin::file_glyph("a.py", theme),
+        "expui/fileTypes/docker" => return skin::file_glyph("Dockerfile", theme),
         "expui/fileTypes/toml" => return skin::file_glyph("a.toml", theme),
         "expui/fileTypes/json" => return skin::file_glyph("a.json", theme),
         "expui/fileTypes/markdown" => return skin::file_glyph("a.md", theme),
@@ -615,6 +654,7 @@ pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
         "file-java" => skin::file_glyph("a.java", theme),
         "file-kotlin" => skin::file_glyph("a.kt", theme),
         "file-groovy" => skin::file_glyph("a.groovy", theme),
+        "file-http" => skin::file_glyph("a.http", theme),
         // A connection, as the Database tool's tree marks one.
         "database" => ("◆", theme.text_secondary),
         _ => ("·", theme.text_tertiary),
@@ -867,6 +907,9 @@ impl ListPopup {
                 .when(holds, |d| {
                     d.on_modifiers_changed(cx.listener(Self::modifiers_changed))
                 })
+                .when(!self.keys.is_empty(), |d| {
+                    d.on_key_down(cx.listener(Self::key_down))
+                })
                 .absolute()
                 .top(cell.rows(tui_top(cell, &m)))
                 .left(skin::centred_x(window.viewport_size().width, cols, cell))
@@ -1026,6 +1069,16 @@ pub fn tui_heading(
 #[cfg(test)]
 mod tests {
     use super::fit_right;
+
+    #[test]
+    fn a_chooser_key_finds_its_row_in_either_case() {
+        let keys = ['1', '0', 'A', 'Z'];
+        assert_eq!(super::chooser_row(&keys, '0'), Some(1));
+        assert_eq!(super::chooser_row(&keys, 'a'), Some(2));
+        assert_eq!(super::chooser_row(&keys, 'Z'), Some(3));
+        assert_eq!(super::chooser_row(&keys, 'b'), None);
+        assert_eq!(super::chooser_row(&[], '1'), None);
+    }
 
     #[test]
     fn a_long_symbol_gives_way_to_the_time() {

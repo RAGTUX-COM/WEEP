@@ -261,8 +261,9 @@ fn tokens(chars: &[char], dialect: Dialect) -> Vec<Token> {
             }
             Tok::Comment
         } else if c == '/' && next == Some('*') {
-            let executable =
-                dialect.executable_comments && matches!(chars.get(at + 2), Some('!' | '+'));
+            let executable = dialect.executable_comments
+                && (matches!(chars.get(at + 2), Some('!' | '+'))
+                    || chars[at + 2..].starts_with(&['M', '!']));
             at = block_comment(chars, at, dialect.nested_comments);
             if executable {
                 Tok::Other
@@ -805,6 +806,114 @@ pub fn needs_transaction(sql: &str, driver: &Driver) -> bool {
     }
 }
 
+/// What an `EXPLAIN` in front of a statement asks ([`explained`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Explained {
+    /// It may run the statement (`ANALYZE`). Said wherever the options hold
+    /// something that cannot be read for sure: PostgreSQL and DuckDB take a
+    /// quoted option (`EXPLAIN ("analyze") ...`), MySQL one inside
+    /// `/*! ... */`.
+    pub runs: bool,
+    /// Where the statement explained starts, as a char offset; none where
+    /// there is none (`EXPLAIN t`'s table is read as one).
+    pub inner: Option<usize>,
+}
+
+/// Reads an `EXPLAIN` (MySQL's `DESCRIBE` and `DESC` are the same word) and
+/// its options, in every dialect's spelling; none for any other statement.
+pub fn explained(sql: &str, driver: &Driver) -> Option<Explained> {
+    let chars: Vec<char> = sql.chars().collect();
+    let tokens: Vec<Token> = tokens(&chars, dialect(driver))
+        .into_iter()
+        .filter(|token| token.tok != Tok::Comment)
+        .collect();
+    let word = |at: usize| {
+        tokens
+            .get(at)
+            .filter(|token| token.tok == Tok::Word)
+            .map(|token| upper(&chars, *token))
+    };
+    let mark = |at: usize| {
+        tokens
+            .get(at)
+            .filter(|token| token.tok == Tok::Other)
+            .map(|token| chars[token.start])
+    };
+    let mysql = matches!(driver, Driver::Mysql | Driver::Mariadb);
+    match word(0)?.as_str() {
+        "EXPLAIN" => {}
+        "DESCRIBE" | "DESC" if mysql => {}
+        _ => return None,
+    }
+    let mut runs = false;
+    let mut at = 1;
+    while at < tokens.len() {
+        if let Some(option) = word(at) {
+            match option.as_str() {
+                "ANALYZE" | "ANALYSE" => runs = true,
+                "VERBOSE" | "QUERY" | "PLAN" | "EXTENDED" | "PARTITIONS" => {}
+                // `FORMAT = JSON`, `INTO @v`, `FOR SCHEMA s`.
+                "FORMAT" => {
+                    at += 1 + usize::from(mark(at + 1) == Some('='));
+                }
+                "INTO" if mysql => at += 1 + usize::from(mark(at + 1) == Some('@')),
+                "FOR" if mysql => at += 2,
+                _ => break,
+            }
+            at += 1;
+            continue;
+        }
+        match mark(at) {
+            // A list of options, or the statement in brackets.
+            Some('(')
+                if !matches!(
+                    word(at + 1).as_deref(),
+                    Some("SELECT" | "WITH" | "VALUES" | "TABLE" | "FROM")
+                ) && mark(at + 1) != Some('(') =>
+            {
+                let mut depth = 0usize;
+                while at < tokens.len() {
+                    match mark(at) {
+                        Some('(') => depth += 1,
+                        Some(')') => depth -= 1,
+                        Some('"' | '\'' | '&' | '`') => runs = true,
+                        _ => {
+                            let name = word(at);
+                            runs |= matches!(name.as_deref(), Some("ANALYZE" | "ANALYSE"));
+                        }
+                    }
+                    at += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            Some('(') => break,
+            // `/*! ANALYZE */`, or anything else no option starts with.
+            _ => {
+                runs = true;
+                at += 1;
+            }
+        }
+    }
+    Some(Explained {
+        runs,
+        inner: tokens.get(at).map(|token| token.start),
+    })
+}
+
+/// Whether a MySQL text holds code in a versioned comment (`/*! ... */`,
+/// MariaDB's `/*M! ... */`), which the server runs and no word of which is
+/// among [`keywords_in`].
+pub fn hides_code(sql: &str, driver: &Driver) -> bool {
+    let chars: Vec<char> = sql.chars().collect();
+    matches!(driver, Driver::Mysql | Driver::Mariadb)
+        && tokens(&chars, dialect(driver)).iter().any(|token| {
+            let text = &chars[token.start..token.end];
+            text.starts_with(&['/', '*', '!']) || text.starts_with(&['/', '*', 'M', '!'])
+        })
+}
+
 /// Which way a PostgreSQL `COPY` moves its data through the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientCopy {
@@ -862,6 +971,123 @@ pub fn client_copy(sql: &str) -> Option<ClientCopy> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_explain_is_read_past_its_options() {
+        let read = |sql: &str, driver: Driver| {
+            explained(sql, &driver).map(|e| {
+                let inner = e.inner.map(|at| sql.chars().skip(at).collect::<String>());
+                (e.runs, inner.unwrap_or_default())
+            })
+        };
+        let pg = Driver::Postgresql;
+        let my = Driver::Mysql;
+        for (sql, driver, runs, inner) in [
+            ("explain select 1", pg.clone(), false, "select 1"),
+            (
+                "explain query plan select 1",
+                Driver::Sqlite,
+                false,
+                "select 1",
+            ),
+            (
+                "EXPLAIN ANALYZE VERBOSE delete from t",
+                pg.clone(),
+                true,
+                "delete from t",
+            ),
+            (
+                "explain (costs off, format json) select 1",
+                pg.clone(),
+                false,
+                "select 1",
+            ),
+            (
+                "explain (format json, analyze) delete from t",
+                pg.clone(),
+                true,
+                "delete from t",
+            ),
+            // The option's name quoted: PostgreSQL and DuckDB run it.
+            (
+                "explain (\"analyze\") delete from t",
+                pg.clone(),
+                true,
+                "delete from t",
+            ),
+            (
+                "explain (U&\"\\0061nalyze\") delete from t",
+                pg.clone(),
+                true,
+                "delete from t",
+            ),
+            ("explain (select 1)", pg.clone(), false, "(select 1)"),
+            (
+                "explain ((select 1) union select 2)",
+                pg.clone(),
+                false,
+                "((select 1) union select 2)",
+            ),
+            ("explain /* analyze */ execute p", pg, false, "execute p"),
+            (
+                "explain format=json select 1",
+                my.clone(),
+                false,
+                "select 1",
+            ),
+            (
+                "explain analyze format = tree select 1",
+                my.clone(),
+                true,
+                "select 1",
+            ),
+            (
+                "desc analyze delete t from t join u",
+                my.clone(),
+                true,
+                "delete t from t join u",
+            ),
+            (
+                "explain /*!80000 analyze */ delete from t",
+                my.clone(),
+                true,
+                "delete from t",
+            ),
+            (
+                "explain format=json into @v select 1",
+                my.clone(),
+                false,
+                "select 1",
+            ),
+            (
+                "explain for schema s select 1",
+                my.clone(),
+                false,
+                "select 1",
+            ),
+            ("describe t", my, false, "t"),
+        ] {
+            assert_eq!(read(sql, driver), Some((runs, inner.to_string())), "{sql}");
+        }
+        assert_eq!(read("select 1", Driver::Postgresql), None);
+        assert_eq!(read("describe t", Driver::Duckdb), None);
+        // Half-typed ones too.
+        for sql in [
+            "explain",
+            "explain (",
+            "explain (analyze",
+            "explain format",
+            "explain )",
+        ] {
+            assert!(read(sql, Driver::Mysql).is_some(), "{sql}");
+        }
+        assert!(hides_code("/*!50000 delete from t */", &Driver::Mysql));
+        assert!(!hides_code(
+            "select /*+ BKA(t) */ '/*! x */' from t",
+            &Driver::Mysql
+        ));
+        assert!(!hides_code("select 1 /*! x */", &Driver::Postgresql));
+    }
 
     #[test]
     fn a_copy_through_the_client_is_told_from_one_on_the_server() {

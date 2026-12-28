@@ -90,7 +90,7 @@ impl Workspace {
             .authors
             .head
             .clone()
-            .filter(|_| self.disk_ticks % HEAD_EVERY != 0);
+            .filter(|_| !self.disk_ticks.is_multiple_of(HEAD_EVERY));
         self.authors.running = true;
         cx.spawn(async move |this, cx| {
             let (head, blames) = cx

@@ -8,7 +8,8 @@
 //!
 //! `<weep> --weep-cmake <action> --source <dir> --build <dir> [--preset
 //! <name>] [--build-preset <name>] [--config <name>] [--generator <name>]
-//! [--target <name> | --file <path>] [--markers] [-- <arguments>...]`
+//! [--target <name> | --file <path>] [--coverage-of <dir>] [--markers]
+//! [-- <arguments>...]`
 
 use std::path::PathBuf;
 
@@ -37,6 +38,9 @@ pub enum Action {
     /// Build everything and run `ctest` in the build folder with the
     /// arguments.
     Ctest,
+    /// List CTest's tests in the build folder as it is, with `ctest`'s own
+    /// arguments ([`crate::discovered::list`]).
+    CtestList,
 }
 
 impl Action {
@@ -47,6 +51,7 @@ impl Action {
             Action::Run => "run",
             Action::Artifact => "artifact",
             Action::Ctest => "ctest",
+            Action::CtestList => "ctest-list",
         }
     }
 
@@ -57,6 +62,7 @@ impl Action {
             Action::Run,
             Action::Artifact,
             Action::Ctest,
+            Action::CtestList,
         ]
         .into_iter()
         .find(|a| a.word() == word)
@@ -87,6 +93,9 @@ pub struct Call {
     /// Instead of a target: a source file, the target being the
     /// executable that compiles it (known once configured).
     pub file: Option<PathBuf>,
+    /// `build` is a coverage run's instrumented folder, made beside this
+    /// one, the user's ([`crate::cover`]).
+    pub coverage_of: Option<PathBuf>,
     /// Print [`BUILT`] after the build.
     pub markers: bool,
     /// The program's (or `ctest`'s) own arguments.
@@ -106,6 +115,7 @@ impl Call {
             generator: None,
             target: None,
             file: None,
+            coverage_of: None,
             markers: false,
             args: Vec::new(),
         }
@@ -134,6 +144,9 @@ impl Call {
         }
         if let Some(f) = &self.file {
             pair("--file", f.display().to_string());
+        }
+        if let Some(of) = &self.coverage_of {
+            pair("--coverage-of", of.display().to_string());
         }
         if self.markers {
             out.push("--markers".into());
@@ -171,6 +184,7 @@ impl Call {
                 "--generator" => call.generator = Some(it.next()?.to_string()),
                 "--target" => call.target = Some(it.next()?.to_string()),
                 "--file" => call.file = Some(PathBuf::from(it.next()?)),
+                "--coverage-of" => call.coverage_of = Some(PathBuf::from(it.next()?)),
                 _ => return None,
             }
         }
@@ -183,6 +197,9 @@ impl Call {
     /// read (`cmake --build build --target hello && build/hello 1 2`;
     /// the configure that may come first is not said).
     pub fn display(&self) -> String {
+        if self.action == Action::CtestList {
+            return format!("ctest {}", self.args.join(" "));
+        }
         let build = self.build.display().to_string();
         let mut words = vec!["cmake".to_string()];
         match self.action {
@@ -269,6 +286,7 @@ mod tests {
         let mut file = Call::new(Action::Artifact, "/w".into(), "/w/b".into());
         file.file = Some("/w/src/main.cpp".into());
         file.generator = Some("Ninja".into());
+        file.coverage_of = Some("/w/mine".into());
         assert_eq!(Call::parse(&file.to_args()), Some(file));
         let ctest = Call {
             args: vec!["-R".into(), "^unit$".into()],

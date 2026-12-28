@@ -27,14 +27,19 @@
 //! (`--list-tests --reporter xml`) gives `<TestCase>` elements with `Name`
 //! and `SourceInfo`'s `File` and `Line`.
 //!
-//! A test is a test case; its sections are not rows of their own (Catch2
-//! runs a case once per leaf section), their failures are the case's. A
+//! A test is a test case, and each section it entered a test inside it,
+//! named by the way there ([`SECTION`]: `sections › two › deep`). Catch2
+//! runs a case once per leaf section, so a section may come several times:
+//! its results are one, told when the case ends, and a section's failure
+//! is also that of every section around it and of the case. A listing
+//! names the cases alone (Catch2 finds sections by running them). A
 //! case's name is free text, and Catch2's test spec reads `,` as "or",
 //! `[` as a tag and `\` as an escape, so names are escaped
 //! ([`spec_name`]).
 
 use super::super::event::{Outcome, Stream, Suite, Summary, TestEvent};
 use super::super::failure::{Failure, Location};
+use super::super::runner::TestPath;
 use super::failures::{catch2_block, catch2_comparison};
 use super::xml::{Token, XmlStream};
 use std::collections::HashSet;
@@ -213,6 +218,44 @@ pub fn spec_of(names: &[&str]) -> String {
         .join(",")
 }
 
+/// Between a case's name and its sections' in a test's name. A case whose
+/// own title holds it reads as a section where a case of the title's start
+/// exists; no other way tells them apart in one name.
+pub const SECTION: &str = " › ";
+
+/// A test's name as its case's and its sections'.
+pub fn case_of(name: &str) -> (&str, Vec<&str>) {
+    let mut parts = name.split(SECTION);
+    (parts.next().unwrap_or_default(), parts.collect())
+}
+
+/// A section's name in parts: inside the innermost section around it that
+/// is a test of the run, else its case. `None` for a case's own name.
+pub fn section_path(name: &str) -> Option<TestPath> {
+    let parts: Vec<&str> = name.split(SECTION).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let within = (1..parts.len())
+        .rev()
+        .map(|at| (parts[..at].join(SECTION), parts[at..].join(SECTION)))
+        .collect();
+    Some(TestPath {
+        within,
+        ..TestPath::plain(name)
+    })
+}
+
+/// `user` narrowed to the test `name`: its case, and `-c` for each section.
+pub fn narrowed(user: &[String], name: &str) -> Vec<String> {
+    let (case, sections) = case_of(name);
+    let mut args = filtered(user, &spec_name(case));
+    for section in sections {
+        args.extend(["-c".to_string(), section.to_string()]);
+    }
+    args
+}
+
 /// A pattern of `weep_syntax`'s test calls (an escaped regular expression
 /// whose `.*` stands for what the run fills in: a template's type) as a
 /// spec word, whose `*` is any text at either end.
@@ -244,6 +287,76 @@ struct Pending {
     original: String,
     expanded: String,
     message: String,
+}
+
+impl Pending {
+    /// As Catch2's console reporter would print it; nothing without a place.
+    fn block(&self) -> String {
+        let Some(location) = &self.location else {
+            return String::new();
+        };
+        let mut out = String::new();
+        if self.original.is_empty() {
+            out.push_str(&format!(
+                "{}:{}: FAILED:\n{}\n  {}\n",
+                location.path, location.line, self.kind, self.message
+            ));
+        } else {
+            out.push_str(&catch2_block(
+                location,
+                &self.kind,
+                &self.original,
+                &self.expanded,
+            ));
+            if !self.message.is_empty() {
+                out.push_str(&format!("with message:\n  {}\n", self.message));
+            }
+        }
+        out.push('\n');
+        out
+    }
+
+    fn failure(&self) -> Failure {
+        let message = if self.original.is_empty() {
+            format!("{}\n  {}", self.kind, self.message)
+        } else {
+            let mut m = format!("{}( {} )", self.kind, self.original);
+            if !self.expanded.is_empty() && self.expanded != self.original {
+                m.push_str(&format!("\nwith expansion:\n  {}", self.expanded));
+            }
+            if !self.message.is_empty() {
+                m.push_str(&format!("\nwith message:\n  {}", self.message));
+            }
+            m
+        };
+        Failure {
+            location: self.location.clone(),
+            message,
+            comparison: catch2_comparison(&self.original, &self.expanded),
+        }
+    }
+}
+
+/// A section of the case that runs, all its times as one.
+#[derive(Debug, Default)]
+struct Section {
+    /// The test's whole name.
+    name: String,
+    failed: bool,
+    /// Skipped each time it ran; `None` before it told a result.
+    skipped: Option<bool>,
+    duration: Option<Duration>,
+    /// The case's failures inside it, by their place in the list.
+    failures: Vec<usize>,
+}
+
+/// A result's `durationInSeconds`.
+fn seconds(token: &Token) -> Option<Duration> {
+    token
+        .attr("durationInSeconds")
+        .and_then(|t| t.parse::<f64>().ok())
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .map(Duration::from_secs_f64)
 }
 
 /// The element whose text is being read.
@@ -281,7 +394,10 @@ pub struct Catch2Reader {
     text: String,
     /// The case that runs: its name, place, sections, failures, output.
     case: Option<String>,
-    sections: Vec<String>,
+    /// The sections being run, outermost first: places in `entered`.
+    sections: Vec<usize>,
+    /// The sections the case has entered.
+    entered: Vec<Section>,
     failures: Vec<Pending>,
     info: Vec<String>,
     skip: Option<String>,
@@ -309,6 +425,7 @@ impl Catch2Reader {
             text: String::new(),
             case: None,
             sections: Vec::new(),
+            entered: Vec::new(),
             failures: Vec::new(),
             info: Vec::new(),
             skip: None,
@@ -360,6 +477,45 @@ impl Catch2Reader {
         }
     }
 
+    /// A failure, the case's and that of every section around it.
+    fn fail(&mut self, failure: Pending) {
+        for ix in &self.sections {
+            self.entered[*ix].failures.push(self.failures.len());
+        }
+        self.failures.push(failure);
+    }
+
+    /// The case's sections as tests that ended.
+    fn end_sections(&mut self, out: &mut Vec<TestEvent>) {
+        self.sections.clear();
+        for section in std::mem::take(&mut self.entered) {
+            // One that told no result (cut short) failed where it says so.
+            let failed =
+                section.failed || section.skipped.is_none() && !section.failures.is_empty();
+            let outcome = match (failed, section.skipped) {
+                (true, _) => Outcome::Failed,
+                (false, Some(true)) => Outcome::Ignored,
+                (false, _) => Outcome::Passed,
+            };
+            let failures = || section.failures.iter().map(|ix| &self.failures[*ix]);
+            out.push(TestEvent::Finished {
+                suite: 0,
+                name: section.name.clone(),
+                outcome,
+                duration: section.duration,
+                output: Some(failures().map(Pending::block).collect()),
+                message: None,
+            });
+            if let (Some(first), Outcome::Failed) = (failures().next(), outcome) {
+                out.push(TestEvent::Failure {
+                    suite: 0,
+                    name: section.name.clone(),
+                    failure: first.failure(),
+                });
+            }
+        }
+    }
+
     fn read(&mut self, what: Reading) {
         self.reading = what;
         self.text.clear();
@@ -386,6 +542,7 @@ impl Catch2Reader {
             "TestCase" => {
                 let case = token.attr("name").unwrap_or_default().to_string();
                 self.sections.clear();
+                self.entered.clear();
                 self.failures.clear();
                 self.info.clear();
                 self.skip = None;
@@ -409,11 +566,56 @@ impl Catch2Reader {
             // itself.
             _ if self.case.is_none() => {}
             "Section" if !empty => {
-                self.sections
-                    .push(token.attr("name").unwrap_or_default().trim().to_string());
+                let own = token.attr("name").unwrap_or_default().trim();
+                let outer = match (self.sections.last(), &self.case) {
+                    (Some(ix), _) => self.entered[*ix].name.as_str(),
+                    (None, Some(case)) => case.as_str(),
+                    (None, None) => "",
+                };
+                let name = format!("{outer}{SECTION}{own}");
+                let ix = match self.entered.iter().position(|s| s.name == name) {
+                    Some(ix) => ix,
+                    None => {
+                        out.push(TestEvent::Discovered {
+                            suite: 0,
+                            name: name.clone(),
+                            ignored: false,
+                            message: None,
+                            location: Self::place(token),
+                        });
+                        out.push(TestEvent::Started {
+                            suite: 0,
+                            name: name.clone(),
+                        });
+                        self.entered.push(Section {
+                            name,
+                            ..Section::default()
+                        });
+                        self.entered.len() - 1
+                    }
+                };
+                self.sections.push(ix);
+            }
+            // A section's own end (a case's is `OverallResult`).
+            "OverallResults" => {
+                if let Some(ix) = self.sections.last() {
+                    let count = |key: &str| {
+                        token
+                            .attr(key)
+                            .and_then(|n| n.parse::<u64>().ok())
+                            .unwrap_or(0)
+                    };
+                    let section = &mut self.entered[*ix];
+                    section.failed |= count("failures") > 0;
+                    let skipped = token.attr("skipped") == Some("true");
+                    section.skipped = Some(section.skipped.unwrap_or(true) && skipped);
+                    if let Some(time) = seconds(token) {
+                        section.duration = Some(section.duration.unwrap_or_default() + time);
+                    }
+                }
             }
             "Expression" if token.attr("success") == Some("false") => {
-                self.failures.push(Pending {
+                self.fail(Pending {
                     kind: token.attr("type").unwrap_or("CHECK").to_string(),
                     location: Self::place(token),
                     ..Pending::default()
@@ -427,7 +629,7 @@ impl Catch2Reader {
                     "FatalErrorCondition" => "due to a fatal error condition:",
                     _ => "explicitly with message:",
                 };
-                self.failures.push(Pending {
+                self.fail(Pending {
                     kind: kind.to_string(),
                     location: Self::place(token),
                     ..Pending::default()
@@ -451,12 +653,7 @@ impl Catch2Reader {
                     .attr("skips")
                     .and_then(|s| s.parse::<u32>().ok())
                     .is_some_and(|s| s > 0);
-                let time = token
-                    .attr("durationInSeconds")
-                    .and_then(|t| t.parse::<f64>().ok())
-                    .filter(|t| t.is_finite() && *t >= 0.0)
-                    .map(Duration::from_secs_f64);
-                self.outcome = Some((success, skipped, time));
+                self.outcome = Some((success, skipped, seconds(token)));
             }
             _ => {}
         }
@@ -522,6 +719,7 @@ impl Catch2Reader {
 
     fn end_case(&mut self, out: &mut Vec<TestEvent>) {
         let Some(name) = self.case.take() else { return };
+        self.end_sections(out);
         let (success, skipped, duration) = self.outcome.take().unwrap_or((false, false, None));
         let outcome = match (success, skipped) {
             (true, true) => Outcome::Ignored,
@@ -536,21 +734,7 @@ impl Catch2Reader {
         // The output as Catch2's console reporter would print it.
         let mut output = String::new();
         for f in &self.failures {
-            let Some(location) = &f.location else {
-                continue;
-            };
-            if f.original.is_empty() {
-                output.push_str(&format!(
-                    "{}:{}: FAILED:\n{}\n  {}\n",
-                    location.path, location.line, f.kind, f.message
-                ));
-            } else {
-                output.push_str(&catch2_block(location, &f.kind, &f.original, &f.expanded));
-                if !f.message.is_empty() {
-                    output.push_str(&format!("with message:\n  {}\n", f.message));
-                }
-            }
-            output.push('\n');
+            output.push_str(&f.block());
         }
         for text in [&self.stdout, &self.stderr] {
             if !text.is_empty() {
@@ -558,25 +742,7 @@ impl Catch2Reader {
                 output.push('\n');
             }
         }
-        let failure = self.failures.first().map(|f| {
-            let message = if f.original.is_empty() {
-                format!("{}\n  {}", f.kind, f.message)
-            } else {
-                let mut m = format!("{}( {} )", f.kind, f.original);
-                if !f.expanded.is_empty() && f.expanded != f.original {
-                    m.push_str(&format!("\nwith expansion:\n  {}", f.expanded));
-                }
-                if !f.message.is_empty() {
-                    m.push_str(&format!("\nwith message:\n  {}", f.message));
-                }
-                m
-            };
-            Failure {
-                location: f.location.clone(),
-                message,
-                comparison: catch2_comparison(&f.original, &f.expanded),
-            }
-        });
+        let failure = self.failures.first().map(Pending::failure);
         self.finished.insert(name.clone());
         out.push(TestEvent::Finished {
             suite: 0,
@@ -760,6 +926,67 @@ out of adds
 after"#;
 
     #[test]
+    fn a_section_is_a_test_inside_its_case() {
+        assert_eq!(case_of("a › b › c"), ("a", vec!["b", "c"]));
+        assert_eq!(case_of("a > b"), ("a > b", vec![]));
+        assert_eq!(section_path("adds"), None);
+        let path = section_path("a › b › c").unwrap();
+        let within: Vec<(&str, &str)> = path
+            .within
+            .iter()
+            .map(|(o, l)| (o.as_str(), l.as_str()))
+            .collect();
+        assert_eq!(within, [("a › b", "c"), ("a", "b › c")]);
+        assert_eq!(
+            narrowed(&strings(&["old", "-c", "x", "-s"]), "a, b › one"),
+            ["-s", r"a\, b", "-c", "one"]
+        );
+        // `two` runs once for each section inside it: one row, its times
+        // together, failed as one of them did.
+        let section = |name: &str, line: u32, inner: &str, failures: u32| {
+            format!(
+                "<Section name=\"{name}\" filename=\"/w/a.cpp\" line=\"{line}\">\n{inner}\n\
+                 <OverallResults successes=\"1\" failures=\"{failures}\" expectedFailures=\"0\" \
+                 skipped=\"false\" durationInSeconds=\"0.25\"/>\n</Section>\n"
+            )
+        };
+        let bad =
+            "<Expression success=\"false\" type=\"CHECK\" filename=\"/w/a.cpp\" line=\"8\">\n\
+                   <Original>\nx == 1\n</Original>\n<Expanded>\n2 == 1\n</Expanded>\n</Expression>";
+        let run = format!(
+            "<Catch2TestRun name=\"a\">\n<TestCase name=\"c\" filename=\"/w/a.cpp\" line=\"3\">\n\
+             {}{}<OverallResult success=\"false\" skips=\"0\"/>\n</TestCase>\n</Catch2TestRun>",
+            section("two", 5, &section("bad", 7, bad, 1), 1),
+            section("two", 5, &section("good", 9, "", 0), 0),
+        );
+        let mut reader = Catch2Reader::new(Suite::named("a"), false);
+        let mut ends = Vec::new();
+        for event in feed(&mut reader, &run) {
+            match event {
+                TestEvent::Finished {
+                    name,
+                    outcome,
+                    duration,
+                    ..
+                } => ends.push((name, outcome, duration.map(|d| d.as_millis()))),
+                TestEvent::Failure { failure, .. } => {
+                    assert_eq!(failure.location.unwrap().line, 8);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            ends,
+            [
+                ("c › two".to_string(), Outcome::Failed, Some(500)),
+                ("c › two › bad".to_string(), Outcome::Failed, Some(250)),
+                ("c › two › good".to_string(), Outcome::Passed, Some(250)),
+                ("c".to_string(), Outcome::Failed, None),
+            ]
+        );
+    }
+
+    #[test]
     fn a_run_gives_each_case_with_its_failure_and_output() {
         let mut reader = Catch2Reader::new(Suite::named("ca"), false);
         let events = feed(&mut reader, RUN);
@@ -779,6 +1006,7 @@ after"#;
             finished,
             vec![
                 ("adds".into(), Outcome::Passed, None),
+                ("a < b, c › two".into(), Outcome::Failed, None),
                 ("a < b, c".into(), Outcome::Failed, None),
                 ("skipped".into(), Outcome::Ignored, Some("not today".into())),
                 ("throws".into(), Outcome::Failed, None),
@@ -803,7 +1031,10 @@ after"#;
                 _ => None,
             })
             .collect();
-        assert_eq!(failures.len(), 2);
+        // The section's and its case's are the same one.
+        assert_eq!(failures.len(), 3);
+        assert_eq!(failures[0], failures[1]);
+        let failures = &failures[1..];
         assert_eq!(failures[0].location.as_ref().unwrap().line, 13);
         let c = failures[0].comparison.as_ref().unwrap();
         assert_eq!((c.left.as_str(), c.right.as_str()), ("3", "2"));

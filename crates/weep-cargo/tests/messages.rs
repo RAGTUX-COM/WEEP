@@ -21,7 +21,6 @@ const CRLF_RS: &str = if cfg!(windows) {
 
 /// `lib.rs` with LF, `crlf.rs` with CRLF and a BOM; warnings with
 /// machine-applicable fixes on lines with multi-byte chars.
-
 fn fixture() -> Fixture {
     Fixture::new(&[
         (
@@ -82,12 +81,15 @@ fn both_formats_parse_alike() {
     assert_eq!(unused_mut.level, Level::Warning);
     assert_eq!(unused_mut.title(), "Variable does not need to be mutable");
     let span = unused_mut.primary_span().unwrap();
-    // `mut` after "héllo wörld 😀": 1-based char column 34, bytes 4 further.
-    assert_eq!((span.line_start, span.column_start), (4, 34));
+    // After "héllo wörld 😀", in 1-based char columns: `mut` at 34, which
+    // rustc marks up to 1.100, the name after it at 38, which it marks since.
+    assert_eq!(span.line_start, 4);
+    assert!([34, 38].contains(&span.column_start), "{span:?}");
     let fix = &unused_mut.fixes()[0];
     assert_eq!(fix.applicability, Applicability::MachineApplicable);
     assert_eq!(fix.message, "remove this `mut`");
     assert_eq!(fix.replacements[0].text, "");
+    assert_eq!(fix.replacements[0].column_start, 34);
     assert_eq!(unused_mut.machine_applicable_fixes().len(), 1);
 
     let grouped = plain.grouped();

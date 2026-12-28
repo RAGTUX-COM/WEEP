@@ -1,0 +1,13 @@
+# HTTP request files (`docs/http.md`), the format of the JetBrains IDEs'
+# HTTP client: a grammar of WEEP's own (`crates/tree-sitter-http-request`)
+# and `#` comments, no server. Fleet 1.48 has no row for them; the id is
+# VS Code's for these files.
+[[language]]
+id = "http"
+name = "HTTP"
+extensions = ["http", "rest"]
+grammar = "http"
+line_comment = "# "
+# WEEP's own run.json type: a request of a request file, run by WEEP
+# itself as its launcher (`weep_http::rows`).
+run_types = ["weep.http"]

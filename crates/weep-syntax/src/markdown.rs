@@ -112,6 +112,10 @@ pub(crate) const INJECTIONS: &str = r#"
  (#set! injection.combined)
  (#set! weep.named-children))
 
+; Front matter, its `---` lines too: they are YAML's own.
+((minus_metadata) @injection.content
+ (#set! injection.language "yaml"))
+
 ((inline) @injection.content
  (#set! injection.language "markdown_inline")
  (#set! weep.named-children))

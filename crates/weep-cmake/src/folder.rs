@@ -146,8 +146,8 @@ pub fn configured(source: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, _, p)| p).collect()
 }
 
-/// A folder's subfolders, but hidden ones (version control's) and
-/// `node_modules`.
+/// A folder's subfolders, but hidden ones (version control's),
+/// `node_modules` and a coverage run's instrumented build.
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
@@ -157,7 +157,10 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
         .filter(|e| {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            !name.starts_with('.') && name != "node_modules"
+            !name.starts_with('.')
+                && name != "node_modules"
+                // WEEP's own, of a coverage run.
+                && !crate::cover::is_folder(Path::new(&*name))
         })
         .map(|e| e.path())
         .collect();

@@ -18,6 +18,7 @@ use std::time::SystemTime;
 
 mod editorconfig;
 mod git;
+pub mod helix; // Helix mode: WEEP's `weep.helix.*`, and which modal mode acts
 pub mod reset; // the Settings tool's "Reset to default"
 mod snippets;
 mod sql; // the databases pack: WEEP's `weep.database.*`
@@ -383,6 +384,16 @@ impl Settings {
         self.bool("weep.pypi.registryLookups").unwrap_or(false)
     }
 
+    /// `weep.console.keepHistory` (WEEP's own): whether a language's
+    /// console (the Python REPL, F# Interactive) keeps the entries run in
+    /// a file between runs of WEEP (`console-history/` in WEEP's config
+    /// folder, per language and workspace). On by default, as a shell's
+    /// history is; off, nothing is read or written (a file already there
+    /// is left as it is).
+    pub fn weep_console_keep_history(&self) -> bool {
+        self.bool("weep.console.keepHistory").unwrap_or(true)
+    }
+
     /// `weep.nuget.registryLookups` (the C# and F# pack's decision 8):
     /// whether WEEP may ask nuget.org. Rung 5's package help in project
     /// files (`weep_dotnet`'s manifest help, whose `lookups_key` this is,
@@ -393,6 +404,59 @@ impl Settings {
     /// the other lookups keys.
     pub fn weep_nuget_registry_lookups(&self) -> bool {
         self.bool("weep.nuget.registryLookups").unwrap_or(false)
+    }
+
+    // The HTTP client (`docs/http.md`). Read from the user's own settings
+    // alone: a workspace's file never widens what a request may reach.
+
+    /// `weep.http.followRedirects`: whether a request follows a 3xx answer
+    /// (a request's own `@no-redirect` turns it off for that request). On.
+    pub fn weep_http_follow_redirects(&self) -> bool {
+        self.bool("weep.http.followRedirects").unwrap_or(true)
+    }
+
+    /// `weep.http.timeout`: seconds to wait for a connection and for the
+    /// answer; the client's own 60 where unset or not a positive number.
+    pub fn weep_http_timeout(&self) -> Option<u64> {
+        self.get("weep.http.timeout")
+            .and_then(Value::as_f64)
+            .filter(|n| *n >= 1.0)
+            .map(|n| n as u64)
+    }
+
+    /// `weep.http.filesOutsideWorkspace`: whether a request's `< file` body
+    /// may be a file outside the workspace. Off.
+    pub fn weep_http_files_outside_workspace(&self) -> bool {
+        self.bool("weep.http.filesOutsideWorkspace")
+            .unwrap_or(false)
+    }
+
+    /// `weep.http.systemEnvironment`: whether `{{$env.NAME}}` in a request
+    /// reads this machine's environment variables. Off.
+    pub fn weep_http_system_environment(&self) -> bool {
+        self.bool("weep.http.systemEnvironment").unwrap_or(false)
+    }
+
+    /// `weep.http.caFile`: a PEM file of certificate authorities a request
+    /// trusts beside the system's own (a private or development
+    /// authority). None: the bundled roots.
+    pub fn weep_http_ca_file(&self) -> Option<std::path::PathBuf> {
+        self.get("weep.http.caFile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
+    /// Fleet's `docker.executable.path`: the Docker CLI's program; `None`
+    /// for the default, `docker` on `PATH`. It names a program WEEP runs,
+    /// so it is asked of the user's own settings alone, never of ones with
+    /// a workspace's keys over them.
+    pub fn docker_executable_path(&self) -> Option<&str> {
+        self.get("docker.executable.path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
     }
 
     // Packs (`docs/plugins.md`, step 1). Read from the user's own settings
@@ -1320,6 +1384,39 @@ impl Settings {
         self.bool("terminal.bell").unwrap_or(true)
     }
 
+    /// `weep.terminal.programStatus`: a terminal's tab shows what its
+    /// program says it is doing (OSC 7501 and 9;4, M13). Fleet has no such
+    /// key. True.
+    pub fn weep_terminal_program_status(&self) -> bool {
+        self.bool("weep.terminal.programStatus").unwrap_or(true)
+    }
+
+    /// `weep.terminal.statusNotifications`: a system notification when a
+    /// terminal's program waits for the user, fails or is done and no window
+    /// is active. False, the owner's choice of 2026-12-23.
+    pub fn weep_terminal_status_notifications(&self) -> bool {
+        self.bool("weep.terminal.statusNotifications")
+            .unwrap_or(false)
+    }
+
+    /// `weep.terminal.confirmClose`: whether closing a terminal, its window
+    /// or the app asks first: `never`, `automatic` (while something runs in
+    /// it) or `always`. An unknown value is `automatic`.
+    pub fn weep_terminal_confirm_close(&self) -> &str {
+        match self.str("weep.terminal.confirmClose") {
+            Some(s @ ("never" | "automatic" | "always")) => s,
+            _ => "automatic",
+        }
+    }
+
+    /// `weep.terminal.undoCloseSeconds`: how long a closed terminal's shell
+    /// runs on for `tabs/reopen-closed-tab` to get back, 0 (it ends at once)
+    /// to 600. 60, the owner's choice of 2026-12-23.
+    pub fn weep_terminal_undo_close_seconds(&self) -> u64 {
+        self.f64("weep.terminal.undoCloseSeconds")
+            .map_or(60, |s| s.clamp(0., 600.) as u64)
+    }
+
     /// `terminal.clearTerminalOnCmdK`: "Clear terminal on Cmd+K". False.
     pub fn terminal_clear_on_cmd_k(&self) -> bool {
         self.bool("terminal.clearTerminalOnCmdK").unwrap_or(false)
@@ -1737,6 +1834,46 @@ mod tests {
         assert!(web.weep_npm_registry_lookups());
         // The Python pack's: off by default.
         assert!(!s.weep_pypi_registry_lookups());
+        // The HTTP client's keys and their defaults.
+        assert!(s.weep_http_follow_redirects());
+        assert_eq!(s.weep_http_timeout(), None);
+        assert!(!s.weep_http_files_outside_workspace());
+        assert!(!s.weep_http_system_environment());
+        assert_eq!(s.weep_http_ca_file(), None);
+        assert_eq!(s.docker_executable_path(), None);
+        let docker = |text: &str| {
+            let s = Settings::parse(&format!(r#"{{"docker.executable.path": "{text}"}}"#));
+            s.unwrap().docker_executable_path().map(str::to_string)
+        };
+        assert_eq!(docker(" /opt/docker "), Some("/opt/docker".into()));
+        assert_eq!(docker(" "), None);
+        assert_eq!(
+            Settings::parse(r#"{"weep.http.caFile": " /home/u/ca.pem "}"#)
+                .unwrap()
+                .weep_http_ca_file(),
+            Some("/home/u/ca.pem".into())
+        );
+        assert_eq!(
+            Settings::parse(r#"{"weep.http.caFile": ""}"#)
+                .unwrap()
+                .weep_http_ca_file(),
+            None
+        );
+        let http = Settings::parse(
+            r#"{"weep.http.followRedirects": false, "weep.http.timeout": 5,
+                "weep.http.filesOutsideWorkspace": true, "weep.http.systemEnvironment": true}"#,
+        )
+        .unwrap();
+        assert!(!http.weep_http_follow_redirects());
+        assert_eq!(http.weep_http_timeout(), Some(5));
+        assert!(http.weep_http_files_outside_workspace());
+        assert!(http.weep_http_system_environment());
+        assert_eq!(
+            Settings::parse(r#"{"weep.http.timeout": 0}"#)
+                .unwrap()
+                .weep_http_timeout(),
+            None
+        );
         assert!(Settings::parse(r#"{"weep.pypi.registryLookups": true}"#)
             .unwrap()
             .weep_pypi_registry_lookups());
@@ -1916,6 +2053,28 @@ mod tests {
             level(r#"{"weep.html.obsoleteAttributes": false}"#),
             "warning"
         );
+    }
+
+    #[test]
+    fn a_terminals_status_and_its_closing() {
+        let read = |json: &str| Settings::parse(json).unwrap();
+        let none = read("{}");
+        assert!(none.weep_terminal_program_status());
+        assert!(!none.weep_terminal_status_notifications());
+        assert_eq!(none.weep_terminal_confirm_close(), "automatic");
+        assert_eq!(none.weep_terminal_undo_close_seconds(), 60);
+        for (json, policy) in [
+            ("\"never\"", "never"),
+            ("\"x\"", "automatic"),
+            ("1", "automatic"),
+        ] {
+            let settings = read(&format!(r#"{{"weep.terminal.confirmClose": {json}}}"#));
+            assert_eq!(settings.weep_terminal_confirm_close(), policy);
+        }
+        for (json, seconds) in [("0", 0), ("-5", 0), ("90", 90), ("1e9", 600), ("true", 60)] {
+            let settings = read(&format!(r#"{{"weep.terminal.undoCloseSeconds": {json}}}"#));
+            assert_eq!(settings.weep_terminal_undo_close_seconds(), seconds);
+        }
     }
 
     #[test]

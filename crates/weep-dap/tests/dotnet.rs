@@ -796,6 +796,170 @@ fn a_test_host_waiting_for_its_debugger_is_attached_to() {
     assert_eq!(child.0.wait().unwrap().code(), Some(0));
 }
 
+/// Stop on a debugged test run (2026-12-24, `debugger.rs`' `stop_ends`):
+/// the session ends the `dotnet test` it started beside itself as
+/// `weep_run::Run::kill` does (SIGTERM, then SIGCONT, to its group) and
+/// then says `disconnect` to netcoredbg, which only detaches from the
+/// test host it was attached to. The host, stopped at a breakpoint, must
+/// go with its run, and nothing of the run may stay.
+#[cfg(target_os = "linux")]
+#[test]
+fn stopping_a_debugged_test_run_ends_the_run_and_its_host() {
+    use std::os::unix::process::CommandExt;
+    let Some(adapter) = adapter() else { return };
+    let Some(packages) = std::env::var_os("WEEP_TEST_NUGET_PACKAGES").map(PathBuf::from) else {
+        eprintln!("skipped: WEEP_TEST_NUGET_PACKAGES names no folder of test packages");
+        return;
+    };
+    let version = |package: &str| -> Option<String> {
+        let mut versions: Vec<String> = std::fs::read_dir(packages.join(package))
+            .ok()?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        versions.sort_by_key(|v| {
+            v.split(['.', '-'])
+                .map(|p| p.parse::<u64>().unwrap_or(0))
+                .collect::<Vec<_>>()
+        });
+        versions.pop()
+    };
+    let (Some(sdk), Some(xunit), Some(runner)) = (
+        version("microsoft.net.test.sdk"),
+        version("xunit"),
+        version("xunit.runner.visualstudio"),
+    ) else {
+        eprintln!("skipped: {} lacks xUnit's packages", packages.display());
+        return;
+    };
+    let (_dir, root) = folder();
+    let csproj = format!(
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><IsPackable>false</IsPackable></PropertyGroup><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"{sdk}\" /><PackageReference Include=\"xunit\" Version=\"{xunit}\" /><PackageReference Include=\"xunit.runner.visualstudio\" Version=\"{runner}\" /></ItemGroup></Project>"
+    );
+    let nuget = [("NUGET_PACKAGES", packages.as_path())];
+    project_with(
+        &root,
+        "XTests",
+        "csproj",
+        &csproj,
+        &[("Tests.cs", TESTS)],
+        &nuget,
+    );
+    let source = root.join("XTests").join("Tests.cs");
+    // The line WEEP's row makes: no `--disable-build-servers`.
+    let mut cmd = std::process::Command::new("dotnet");
+    cmd.args([
+        "test",
+        "--no-restore",
+        "--filter",
+        "FullyQualifiedName=Demo.X.MathTests.Adds",
+        "--logger",
+        "console;verbosity=normal",
+    ])
+    .current_dir(root.join("XTests"))
+    .env("NUGET_PACKAGES", &packages)
+    .env(dotnet::HOST_DEBUG, "1")
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    // A group of its own, as a run of WEEP's is a session of its own.
+    .process_group(0);
+    for (k, v) in weep_toolchain::dotnet::environment_at(&root) {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    let mut child = Reaped(cmd.spawn().unwrap());
+    let group = child.0.id();
+    let (tx, lines) = channel::<String>();
+    let out = child.0.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let mut seen = Vec::new();
+    let pid = loop {
+        let line = lines
+            .recv_timeout(TIMEOUT)
+            .unwrap_or_else(|_| panic!("the host never named itself: {seen:#?}"));
+        if let Some(pid) = dotnet::host_pid(&line) {
+            break pid;
+        }
+        seen.push(line);
+    };
+    let start = dotnet::attach_pid("Adds", pid, &root, false);
+    let mut s = Session::start(&adapter, start, vec![(source, vec![at(TEST_LINE)])], &[]);
+    let (reason, _, _) = s.stopped().expect("the test's breakpoint");
+    assert_eq!(reason, "breakpoint");
+    assert!(!gone(pid));
+    // Stop: the run's group first, then the adapter's detach.
+    let status = |args: &[&str]| {
+        std::process::Command::new("kill")
+            .args(args)
+            .status()
+            .unwrap()
+    };
+    status(&["-TERM", "--", &format!("-{group}")]);
+    status(&["-CONT", "--", &format!("-{group}")]);
+    s.client.stop();
+    s.next("the end", |e| matches!(e, Event::Terminated).then_some(()));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !gone(pid) || child.0.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "after Stop: the test host gone: {}, `dotnet test` ended: {}",
+            gone(pid),
+            child.0.try_wait().unwrap().is_some()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Nothing of the run's group is left (a build node, the compiler's
+    // server, the collector).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = group_members(group);
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "left running after Stop: {left:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The live processes of a process group, each as its command line.
+#[cfg(target_os = "linux")]
+fn group_members(group: u32) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // After the name's `)`: the state, the parent, the group.
+        let Some(rest) = stat.rsplit(')').next() else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        let state = fields.next().unwrap_or("");
+        let pgrp = fields.nth(1).and_then(|g| g.parse::<u32>().ok());
+        if state != "Z" && pgrp == Some(group) {
+            let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            found.push(format!(
+                "{pid}: {}",
+                String::from_utf8_lossy(&line).replace('\0', " ")
+            ));
+        }
+    }
+    found
+}
+
 /// Whether a process is gone (or a zombie no one reaped yet).
 #[cfg(target_os = "linux")]
 fn gone(pid: u32) -> bool {

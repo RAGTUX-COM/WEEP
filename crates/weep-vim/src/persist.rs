@@ -142,17 +142,18 @@ pub(crate) fn write(vim: &Vim) -> String {
 }
 
 /// [`Vim::restore`].
-pub(crate) fn read(vim: &mut Vim, text: &str) {
+pub(crate) fn read(vim: &mut Vim, text: &str) -> bool {
     let mut lines = text
         .split_inclusive('\n')
         .filter_map(|l| l.strip_suffix('\n'))
         .map(|l| l.strip_suffix('\r').unwrap_or(l));
     if lines.next() != Some(HEADER) {
-        return;
+        return false;
     }
     for line in lines {
         let _ = record(vim, line);
     }
+    true
 }
 
 /// One line; `None` when it cannot be read.

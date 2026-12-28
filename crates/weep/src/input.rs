@@ -158,6 +158,9 @@ pub struct TextInput {
     /// The tui skin: keep the cell before the text for the `›` shown while
     /// focused (true by default; a field with its own prompt turns it off).
     pub tui_prompt: bool,
+    /// The tui skin: a blank cell after the prompt's, as the prompts of
+    /// the popups have (`› query`).
+    pub tui_blank: bool,
     /// A password's field: every char is painted as `•` and nothing is
     /// copied or cut out of it (the Database tool's password dialog).
     pub masked: bool,
@@ -266,6 +269,7 @@ impl TextInput {
             is_selecting: false,
             mono: false,
             tui_prompt: true,
+            tui_blank: false,
             masked: false,
             pass_tab: false,
             vim: None,
@@ -277,6 +281,16 @@ impl TextInput {
         self.last_layout = None;
         if let Some(state) = self.multiline.as_mut() {
             state.invalidate(&self.content);
+        }
+    }
+
+    /// The cells before the text in the tui skin: the prompt's, and the
+    /// blank one after it.
+    fn tui_lead(&self) -> usize {
+        match (self.tui_prompt, self.tui_blank) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
         }
     }
 
@@ -980,7 +994,8 @@ struct InputPrepaint {
 struct TuiPaint {
     cell: Cell,
     focused: bool,
-    prompt: bool,
+    /// The cells before the text ([`TextInput::tui_lead`]).
+    lead: usize,
     shape: CaretShape,
     /// The char under a block caret, shaped in the field's background.
     under_caret: Option<ShapedLine>,
@@ -1092,8 +1107,8 @@ impl Element for InputElement {
         // Keep the caret in view: the text shifts left once it is longer
         // than the field (whole cells in the tui skin).
         let lead = match tui {
-            Some(cell) if input.tui_prompt => cell.w,
-            _ => 0.,
+            Some(cell) => input.tui_lead() as f32 * cell.w,
+            None => 0.,
         };
         let field_w = f32::from(bounds.size.width) - lead;
         let head_x = if placeholder {
@@ -1178,13 +1193,13 @@ impl Element for InputElement {
                     };
                     shape_one(c.to_string(), ink, window)
                 });
-            let prompt = input.tui_prompt;
-            let mark = (focused && prompt)
+            let lead = input.tui_lead();
+            let mark = (focused && lead > 0)
                 .then(|| shape_one("›".to_string(), theme.input_focus_border, window));
             TuiPaint {
                 cell,
                 focused,
-                prompt,
+                lead,
                 shape,
                 under_caret,
                 mark,
@@ -1291,7 +1306,7 @@ impl InputElement {
         let m = *cx.global::<Metrics>();
         let cell = tui.cell;
         window.paint_quad(fill(bounds, theme.input_bg));
-        let lead = if tui.prompt { px(cell.w) } else { px(0.) };
+        let lead = cell.cols(tui.lead);
         let text_bounds = Bounds::new(
             point(bounds.origin.x + lead, bounds.origin.y),
             size((bounds.size.width - lead).max(px(0.)), bounds.size.height),

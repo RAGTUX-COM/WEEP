@@ -18,8 +18,10 @@
 //! server says it answers with `typeHierarchyProvider`
 //! ([`types_provided`], on the raw capabilities: `lsp_types` 0.95 has no
 //! field for it) or by registering the prepare request; asked through
-//! `Client::provides`. What the real servers do is in `web.rs`'s and
-//! `client.rs`'s tests.
+//! `Client::provides`. What the real servers do is in the tests
+//! of `web.rs`, `client.rs`, `jvm.rs`, `live.rs` (clangd), `go.rs`,
+//! `csharp.rs` and `python.rs`: an item's `data` must go back as it came
+//! (clangd answers from it), and a level with nothing in it is `[]` or `null`.
 
 use crate::edits::LineIndex;
 use crate::position::Encoding;

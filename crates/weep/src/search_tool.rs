@@ -1212,6 +1212,8 @@ impl Render for SearchTool {
 const TUI_LABEL: usize = 7;
 /// The sliders menu's group labels in the tui skin (" Group By" and a gap).
 const TUI_MENU_LABEL: usize = 10;
+/// The sliders button on the results' rule in the tui skin.
+const TUI_SLIDERS: &str = "[≡]";
 
 impl SearchTool {
     /// The tool in the tui skin: the find and replace fields, and the folder
@@ -1400,7 +1402,7 @@ impl SearchTool {
                         cx.notify();
                     })
                 })
-                .child("[≡]");
+                .child(TUI_SLIDERS);
             crate::focus_cycle::tui_fill(
                 crate::focus_cycle::stop(mark, &self.sliders_focus, move |_, cx| {
                     press.update(cx, |this, cx| {
@@ -1418,6 +1420,7 @@ impl SearchTool {
             if counter.is_empty() {
                 Vec::new()
             } else {
+                let counter = skin::section_title(&counter, cols, Cell::text_cols(TUI_SLIDERS));
                 vec![skin::title(counter, counter_color)]
             },
             theme.border,

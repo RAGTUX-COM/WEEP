@@ -186,8 +186,10 @@ fn a_fence_is_its_languages() {
     // The info string as Fleet paints it, the fences the text's colour.
     assert_eq!(keys("rust"), ["markup.heading"]);
     assert_eq!(keys("```rust"), ["punctuation", "markup.heading"]);
+    assert_eq!(keys("echo hi"), ["identifier.function.call"]);
     // A language WEEP has no grammar for stays the code block's colour.
-    assert_eq!(keys("echo hi"), ["markup.code.block"]);
+    let other = "```brainfuck\n+++\n```\n";
+    assert_eq!(keys_at(other, "+++", 0), ["markup.code.block"]);
     // A quote's text, as Fleet paints it, its marks Fleet's marks'.
     assert_eq!(keys("quote "), ["markup.code.block"]);
     assert_eq!(keys_at(DOC, "it*", 1)[0], "markup.code.block+markup.italic");
@@ -223,8 +225,10 @@ fn every_fence_names_its_layer() {
         ("md", Some(Language::Markdown)),
         ("Rust", Some(Language::Rust)),
         ("rust,ignore", Some(Language::Rust)),
-        ("sh", None),
-        ("yaml", None),
+        ("sh", Some(Language::Bash)),
+        ("zsh", Some(Language::Bash)),
+        ("yaml", Some(Language::Yaml)),
+        ("yml", Some(Language::Yaml)),
         ("text", None),
     ] {
         let text = format!("```{info}\nx\n```\n");
@@ -252,7 +256,9 @@ fn the_caret_is_in_the_layers_language() {
     assert_eq!(at("let s"), Language::Rust);
     assert_eq!(at("align"), Language::Html);
     assert_eq!(at("italic*"), Language::MarkdownInline);
-    assert_eq!(at("echo"), Language::Markdown);
+    assert_eq!(at("echo"), Language::Bash);
+    let other = "```brainfuck\n+++\n```\n";
+    assert_eq!(tree(other).language_at(14), Language::Markdown);
     // A paragraph's comment marks are Markdown's.
     assert_eq!(
         Language::MarkdownInline.block_comment(),

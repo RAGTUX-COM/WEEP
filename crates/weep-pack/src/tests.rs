@@ -86,19 +86,22 @@ fn the_bundled_packs_pass_their_own_checks() {
         let read = read_folder(&folder, &[]).unwrap();
         let (owned, refused) = bundled_owned(|b| b != pack.id);
         // Without the web pack the frameworks' is refused (it names its
-        // servers); every other pack stands alone.
+        // servers), and without YAML's Docker's (its Compose files); every
+        // other pack stands alone.
         let refused: Vec<&str> = refused.iter().map(|r| r.id.as_str()).collect();
         if pack.id == "web" {
             assert_eq!(refused, ["web-frameworks"]);
+        } else if pack.id == "yaml" {
+            assert_eq!(refused, ["docker"]);
         } else {
             assert!(refused.is_empty(), "{}: {refused:?}", pack.id);
         }
         let problems = claims::problems(pack.id, &read.rows, &owned, true, &[]);
         assert!(problems.is_empty(), "{}: {problems:?}", pack.id);
-        // `weep --check-pack packs/jig` says it would load (beside a note
+        // `weep --check-pack packs/toml` says it would load (beside a note
         // that the bundled one must be disabled first).
         let checked = check_folder(&folder, &[]);
-        if pack.id == "jig" {
+        if pack.id == "toml" {
             assert!(checked.problems.is_empty(), "{:?}", checked.problems);
         }
         assert!(checked
@@ -117,8 +120,9 @@ fn a_disabled_bundled_pack_leaves_the_table() {
 }
 
 /// Each bundled pack disabled alone: its rows leave, every other pack
-/// loads, but the frameworks' without the web pack, which is refused with
-/// the reason (its rows name the web pack's servers) and leaves no row.
+/// loads, but the frameworks' without the web pack and Docker's without
+/// YAML's, which are refused with the reason (their rows name the other
+/// pack's servers) and leave no row.
 #[test]
 fn disabling_each_bundled_pack_leaves_the_others_or_refuses_with_the_reason() {
     let all = Rows::bundled(|_| false);
@@ -126,6 +130,8 @@ fn disabling_each_bundled_pack_leaves_the_others_or_refuses_with_the_reason() {
         let loaded = load(&on(&[], &[pack.id]), None, &[]);
         let gone: Vec<&str> = if pack.id == "web" {
             vec!["web", "web-frameworks"]
+        } else if pack.id == "yaml" {
+            vec!["yaml", "docker"]
         } else {
             vec![pack.id]
         };
@@ -168,8 +174,9 @@ fn disabling_each_bundled_pack_leaves_the_others_or_refuses_with_the_reason() {
     // tools: ESLint's fix runs on its own server.
     let loaded = load(&on(&[], &["web-frameworks", "json"]), None, &[]);
     assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
-    // The web pack's three and the C# and F# pack's CSharpier.
-    assert_eq!(loaded.rows.formatters.len(), 4);
+    // The web pack's three, the C# and F# pack's CSharpier and the Go
+    // pack's imports.
+    assert_eq!(loaded.rows.formatters.len(), 5);
     assert!(!ids(&loaded.rows).contains(&"vue") && !ids(&loaded.rows).contains(&"json"));
 }
 
@@ -217,6 +224,31 @@ fn a_user_pack_loads_only_when_enabled() {
     assert_eq!(ids(&loaded.rows).last(), Some(&"zig"));
     assert_eq!(loaded.rows.servers.last().unwrap().id, "zls");
     assert_eq!(loaded.user[0].manifest.id, "zig");
+}
+
+/// The YAML pack's grammar and server in another pack's row, as a row for
+/// the Compose files writes it (`docs/yaml.md`, "Another pack's YAML
+/// files"): the file named whole is that row's, the rest stay YAML's.
+#[test]
+fn another_packs_row_takes_the_yaml_grammar_and_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = "[[language]]\nid = \"dockercompose\"\nname = \"Compose\"\nfile_names = [\"compose.yaml\", \"compose.yml\"]\ngrammar = \"yaml\"\nline_comment = \"# \"\nservers = [\"yaml\"]\n";
+    write(dir.path(), "compose", &manifest("compose"), row);
+    let loaded = load(&on(&["compose"], &["docker"]), Some(dir.path()), &[]);
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    let row = loaded.rows.languages.last().unwrap();
+    assert_eq!((row.id, row.servers), ("dockercompose", &["yaml"][..]));
+    assert_eq!(
+        weep_syntax::Language::from_grammar(row.grammar.unwrap()),
+        Some(weep_syntax::Language::Yaml)
+    );
+    // Without the YAML pack there is no such server, and it is refused.
+    let loaded = load(
+        &on(&["compose"], &["docker", "yaml"]),
+        Some(dir.path()),
+        &[],
+    );
+    assert_eq!(loaded.refused.len(), 1);
 }
 
 #[test]
@@ -338,30 +370,28 @@ fn what_a_folder_may_not_be() {
     assert_eq!(loaded.rows, Rows::bundled(|_| false));
 }
 
-/// A user's jig pack stands in for the bundled one only once that one is
+/// A user's TOML pack stands in for the bundled one only once that one is
 /// disabled.
 #[test]
 fn a_user_pack_may_replace_a_disabled_bundled_one() {
     let dir = tempfile::tempdir().unwrap();
-    let jig = weep_lang::bundled_packs()
+    let toml = weep_lang::bundled_packs()
         .iter()
-        .find(|p| p.id == "jig")
+        .find(|p| p.id == "toml")
         .unwrap();
-    let newer = jig
-        .languages
-        .replace("[\"jig\"]\nfile_names", "[\"jig\", \"jg\"]\nfile_names");
-    write(dir.path(), "jig", &manifest("jig"), &newer);
-    let loaded = load(&on(&["jig"], &[]), Some(dir.path()), &[]);
+    let newer = toml.languages.replace("[\"toml\"]", "[\"toml\", \"tml\"]");
+    write(dir.path(), "toml", &manifest("toml"), &newer);
+    let loaded = load(&on(&["toml"], &[]), Some(dir.path()), &[]);
     assert!(loaded.refused[0].reasons[0].contains("weep.packs.disabled"));
-    let loaded = load(&on(&["jig"], &["jig"]), Some(dir.path()), &[]);
+    let loaded = load(&on(&["toml"], &["toml"]), Some(dir.path()), &[]);
     assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
     let row = loaded
         .rows
         .languages
         .iter()
-        .find(|l| l.id == "jig")
+        .find(|l| l.id == "toml")
         .unwrap();
-    assert_eq!(row.extensions, ["jig", "jg"]);
+    assert_eq!(row.extensions, ["toml", "tml"]);
 }
 
 /// Only the user's own settings enable a pack; a workspace's
@@ -784,6 +814,12 @@ fn the_bundled_grammars_are_unchanged() {
             "kotlin",
             "groovy",
             "properties",
+            "http",
+            "yaml",
+            "dockerfile",
+            "bash",
+            "fish",
+            "powershell",
             "markdown_inline"
         ]
     );

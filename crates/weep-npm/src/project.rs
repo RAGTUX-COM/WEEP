@@ -15,6 +15,10 @@
 //! the project uses, detected when it starts. Its Debug starts the same
 //! row under the language's debug adapter, which debugs the command line
 //! and every Node process it starts (the app's `js_debug`).
+//!
+//! A package's own row starts the checker the project has
+//! (`weep_run::web_check`: `tsc`, `vue-tsc`, `svelte-check` or `astro
+//! check`), its findings read by [`crate::check`].
 
 use crate::manifest::Manifest;
 use serde_json::Value;
@@ -25,6 +29,7 @@ use weep_cargo::build::{
     Action, ActionKind, Choices, Icon, Launch, Loaded, Node, Place, Project, Words,
 };
 use weep_run::node::{package_manager, script_row, Detected};
+use weep_run::web_check::{check_row, Checker};
 
 /// The file a project is read from.
 pub const MANIFEST: &str = "package.json";
@@ -32,6 +37,8 @@ pub const MANIFEST: &str = "package.json";
 /// No more members than this are read (an estimate: a monorepo of
 /// hundreds of packages would fill the tool with rows nobody scrolls).
 const MEMBER_LIMIT: usize = 200;
+/// The action of a package's row that starts its checker.
+const CHECK: &str = "check";
 /// How deep a `**` looks.
 const GLOB_DEPTH: usize = 6;
 
@@ -59,6 +66,8 @@ pub struct Package {
     pub version: String,
     /// Each script's name and command line, in the file's order.
     pub scripts: Vec<(String, String)>,
+    /// The project's own checker, where it has one installed.
+    pub checker: Option<Checker>,
 }
 
 impl Package {
@@ -86,6 +95,7 @@ impl Package {
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(folder),
             version: manifest.version.clone().unwrap_or_default(),
+            checker: Checker::of(dir),
             scripts: manifest
                 .scripts
                 .iter()
@@ -207,6 +217,15 @@ impl NpmProject {
                 rel
             }),
             file: Some(package.file()),
+            actions: package
+                .checker
+                .map(|checker| Action {
+                    id: CHECK.into(),
+                    kind: ActionKind::Run,
+                    label: format!("Check '{}' ({})", package.name, checker.name()),
+                })
+                .into_iter()
+                .collect(),
             children,
             ..Node::default()
         }
@@ -238,6 +257,13 @@ impl Project for NpmProject {
     }
 
     fn launch(&self, _: &Choices, node: &str, action: &str) -> Option<Launch> {
+        if let Some(rel) = node.strip_prefix("package:").filter(|_| action == CHECK) {
+            let package = self.packages().find(|p| self.rel(p) == rel)?;
+            return Some(Launch {
+                row: check_row(&package.name, package.checker?, &package.dir),
+                debug: false,
+            });
+        }
         // Run and Debug start the same row: the debugger debugs what it
         // runs.
         if action != "run" && action != "debug" {
@@ -654,6 +680,59 @@ mod tests {
             })
             .collect();
         assert_eq!(roots, ["", "examples/one", "packages/old"]);
+    }
+
+    #[test]
+    fn a_packages_row_starts_the_checker_it_has() {
+        let dir = monorepo();
+        let root = dir.path();
+        // Nothing installed: no package offers one.
+        let bare = NpmProject::read(root).unwrap();
+        let tree = bare.tree(&Value::Null);
+        assert!(tree[0].actions.is_empty() && tree[0].children[2].actions.is_empty());
+        assert!(bare.launch(&Value::Null, "package:.", "check").is_none());
+
+        // The monorepo's TypeScript, for the packages with a tsconfig.
+        write(
+            root,
+            "package.json",
+            r#"{"name": "mono", "workspaces": ["packages/*"], "devDependencies": {"typescript": "6"}}"#,
+        );
+        let typescript = "node_modules/typescript";
+        write(
+            root,
+            &format!("{typescript}/package.json"),
+            r#"{"version": "6.0.3", "bin": {"tsc": "./bin/tsc"}}"#,
+        );
+        write(root, &format!("{typescript}/bin/tsc"), "");
+        write(root, "packages/app/tsconfig.json", "{}");
+        let project = NpmProject::read(root).unwrap();
+        let tree = project.tree(&Value::Null);
+        assert!(tree[0].actions.is_empty(), "no tsconfig at the root");
+        let app = find(&tree, "package:packages/app").unwrap();
+        assert_eq!(app.actions.len(), 1);
+        assert_eq!(app.actions[0].label, "Check '@mono/app' (tsc)");
+        let launch = project
+            .launch(&Value::Null, &app.id, &app.actions[0].id)
+            .unwrap();
+        assert!(!launch.debug);
+        let config: weep_run::RunConfig = serde_json::from_value(launch.row).unwrap();
+        assert_eq!(config.name, "Check @mono/app");
+        let command = config.command(Path::new("/elsewhere"), None).unwrap();
+        assert_eq!(command.program, "node");
+        assert_eq!(command.cwd, root.join("packages/app"));
+        assert_eq!(command.display, "tsc --noEmit -p tsconfig.json");
+        for (node, action) in [
+            ("package:packages/lib", "check"),
+            ("package:packages/app", "run"),
+            ("package:none", "check"),
+            ("script:.\tbuild", "check"),
+        ] {
+            assert!(
+                project.launch(&Value::Null, node, action).is_none(),
+                "{node}"
+            );
+        }
     }
 
     #[test]

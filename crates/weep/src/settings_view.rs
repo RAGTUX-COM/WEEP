@@ -3240,8 +3240,11 @@ enum TuiLine {
 const TUI_TREE_COLS: usize = 24;
 /// A dropdown's or a field's width in cells.
 const TUI_VALUE_COLS: usize = 24;
-/// The search field's least width in cells (M10, estimate).
-const TUI_MIN_FIELD_COLS: usize = 12;
+/// The search field's least width in cells, the prompt's two in it (M10,
+/// estimate).
+const TUI_MIN_FIELD_COLS: usize = 13;
+/// Below this the field's prompt has no blank cell after it (estimate).
+const TUI_BLANK_FIELD_COLS: usize = 8;
 
 /// The workspace chip's name in cells on row 0 of a view `cols` wide, the
 /// rest of the row taking `others` (the other chips, the name's padding and
@@ -3433,6 +3436,10 @@ impl SettingsView {
         let scope_cols =
             Cell::text_cols(&global) + Cell::text_cols(&root) + Cell::text_cols(plugins);
         let field_cols = cols.saturating_sub(scope_cols + 3);
+        // A field of a few cells gives the query the prompt's blank one.
+        self.search.update(cx, |input, _| {
+            input.tui_blank = field_cols >= TUI_BLANK_FIELD_COLS
+        });
         let searching = self.search.read(cx).is_focused(window);
         let search = div()
             .h(px(cell.h))
@@ -4535,8 +4542,8 @@ mod tests {
     fn the_workspace_name_gives_way_to_the_field() {
         // " Global " and " Plugins" (16) and the name's padding (2).
         assert_eq!(tui_name_cols(120, 18), 20);
-        // A 50-cell pane: 50 - 3 - 18 - 12 = 17 for the name.
-        assert_eq!(tui_name_cols(50, 18), 17);
+        // A 50-cell pane: 50 - 3 - 18 - 13 = 16 for the name.
+        assert_eq!(tui_name_cols(50, 18), 16);
         assert_eq!(tui_name_cols(20, 18), 4);
     }
 }

@@ -426,6 +426,22 @@ pub enum RowId {
     Half(Side, usize),
 }
 
+/// Whether tab row `row` has the keyboard focus, so that its selected tab
+/// takes the focused fill. `holder` is the row whose active tab's own
+/// focus handle is the window's focused one, asked directly; with none (the
+/// focus is deeper inside a tab, or on no tab) the answer is what the last
+/// drawn frame says of the row's island (`in_last_frame`, gpui's
+/// `contains_focused`). The last frame alone is late by a frame whenever
+/// the focus moves with the layout: a tool's tab dropped into a new half
+/// was drawn with the plain selected fill until something else repainted
+/// (the quiet test of 2026-12-24), and the row it left kept the focused one.
+pub fn row_holds_focus(row: RowId, holder: Option<RowId>, in_last_frame: bool) -> bool {
+    match holder {
+        Some(holder) => holder == row,
+        None => in_last_frame,
+    }
+}
+
 /// A tab row the dragged tab's ghost can lie on: the row's area (the
 /// island's width by the row's height) and the line its tabs lie on (their
 /// top and height).
@@ -959,6 +975,29 @@ impl SplitTree {
         }
     }
 
+    /// The two splits change places, each taking the other's room (WEEP's
+    /// own, for a modal mode's swap keys). False when one is not there or
+    /// they are the same.
+    pub fn swap(&mut self, a: usize, b: usize) -> bool {
+        let leaves = self.leaves();
+        if a == b || !leaves.contains(&a) || !leaves.contains(&b) {
+            return false;
+        }
+        fn walk(node: &mut Node, a: usize, b: usize) {
+            match node {
+                Node::Leaf(id) if *id == a => *id = b,
+                Node::Leaf(id) if *id == b => *id = a,
+                Node::Leaf(_) => {}
+                Node::Split { first, second, .. } => {
+                    walk(first, a, b);
+                    walk(second, a, b);
+                }
+            }
+        }
+        walk(&mut self.root, a, b);
+        true
+    }
+
     /// The split beside `id` across `edge`: of those touching that side,
     /// the first one level with `id`'s own start.
     pub fn neighbour(&self, id: usize, edge: Edge) -> Option<usize> {
@@ -1179,6 +1218,28 @@ impl RowScroll {
         self.clamp(to)
     }
 
+    /// The scroll of a row as just laid out, whose view was `was` wide when
+    /// its selected tab (from `start` to `end`) was last brought in: the tab
+    /// is brought in again when it became the selected one (`chosen`) or
+    /// when the row's width changed, narrower or wider, even if the wheel
+    /// had scrolled it away (Fleet's rows, `docs/fleet-probe.md`, "A tab row
+    /// that changes its width"). Otherwise the row stays where it is.
+    pub fn follow(
+        &self,
+        was: f32,
+        chosen: bool,
+        scroll: f32,
+        (start, end): (f32, f32),
+        pad: f32,
+    ) -> f32 {
+        // A tenth of a pixel is the layout's rounding, no resize.
+        if chosen || (self.view - was).abs() > 0.1 {
+            self.reveal(scroll, start, end, pad)
+        } else {
+            self.clamp(scroll)
+        }
+    }
+
     /// The scroll after the wheel turned `notches` (positive: up, which
     /// brings the row's start back, as Fleet's does), `step` a notch.
     pub fn wheel(&self, scroll: f32, notches: f32, step: f32) -> f32 {
@@ -1271,6 +1332,40 @@ mod row_scroll_tests {
     }
 
     #[test]
+    fn a_row_that_changes_its_width_brings_its_selected_tab_back() {
+        // Fleet's editor row, 896 px in the 1280 px window; the last of its
+        // tabs selected, the row at its end.
+        let at = |view: f32| RowScroll {
+            view,
+            content: 1096.,
+        };
+        let last = (971., 1090.);
+        assert_eq!(at(896.).follow(896., false, 200., last, 6.), 200.);
+        // The window 280 px narrower: the row's new end. Wider again: back.
+        assert_eq!(at(616.).follow(896., false, 200., last, 6.), 480.);
+        assert_eq!(at(896.).follow(616., false, 480., last, 6.), 200.);
+        // A tab in the middle: still whole, nothing moves; cut, the least
+        // move that shows it with its pad.
+        let middle = (614., 738.);
+        assert_eq!(at(716.).follow(896., false, 200., middle, 6.), 200.);
+        assert_eq!(at(528.).follow(896., false, 200., middle, 6.), 216.);
+        // The first one never leaves a row at its start.
+        assert_eq!(at(528.).follow(896., false, 0., (6., 122.), 6.), 0.);
+        // Scrolled away by the wheel, the row left alone: it stays away.
+        assert_eq!(at(896.).follow(896., false, 0., last, 6.), 0.);
+        // Any change of the width brings it back, a wider row's too.
+        assert_eq!(at(886.).follow(896., false, 0., last, 6.), 210.);
+        assert_eq!(at(906.).follow(896., false, 0., last, 6.), 190.);
+        assert_eq!(at(886.).follow(896., false, 210., (6., 122.), 6.), 0.);
+        // The layout's rounding is no change.
+        assert_eq!(at(896.05).follow(896., false, 0., last, 6.), 0.);
+        // A tab that became the selected one, whatever the width.
+        assert_eq!(at(896.).follow(896., true, 0., last, 6.), 200.);
+        // Tabs that fit again: the row's start.
+        assert_eq!(at(1200.).follow(896., false, 200., last, 6.), 0.);
+    }
+
+    #[test]
     fn the_wheel_moves_a_step_a_notch_and_stops_at_the_ends() {
         assert_eq!(ROW.wheel(137.5, 1., 30.), 107.5);
         assert_eq!(ROW.wheel(107.5, 6., 30.), 0.);
@@ -1322,6 +1417,23 @@ mod row_scroll_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_row_whose_active_tab_is_focused_holds_the_focus() {
+        let new = RowId::Half(Side::Right, 7);
+        let old = RowId::Half(Side::Left, 0);
+        // A tab just dropped into a new half: the last frame knows nothing
+        // of the half, and still has the tool under the row it left.
+        assert!(row_holds_focus(new, Some(new), false));
+        assert!(!row_holds_focus(old, Some(new), true));
+        assert!(!row_holds_focus(RowId::Pane(0), Some(new), true));
+        // The focus deeper in a tab (a list under the field), or on no
+        // tab: what the last frame drew.
+        assert!(row_holds_focus(old, None, true));
+        assert!(!row_holds_focus(old, None, false));
+        // A split and a half of the same number are different rows.
+        assert!(!row_holds_focus(RowId::Pane(7), Some(new), false));
+    }
 
     #[test]
     fn a_panel_holds_at_its_minimum_before_it_collapses() {
@@ -2170,5 +2282,20 @@ mod tests {
         let js = junctions(&gaps(&islands, &SplitTree::new(1), 1., true), 0.);
         assert_eq!(js.len(), 1);
         assert_eq!(js[0].hit, Rect::new(21., 19., 1., 1.));
+    }
+
+    #[test]
+    fn two_splits_change_places() {
+        let mut tree = SplitTree::new(1);
+        tree.split(1, Edge::Right, 2);
+        tree.split(2, Edge::Bottom, 3);
+        assert_eq!(tree.leaves(), [1, 2, 3]);
+        assert_eq!(tree.neighbour(1, Edge::Right), Some(2));
+        assert!(tree.swap(1, 2));
+        assert_eq!(tree.leaves(), [2, 1, 3]);
+        assert_eq!(tree.neighbour(2, Edge::Right), Some(1));
+        assert_eq!(tree.neighbour(1, Edge::Bottom), Some(3));
+        assert!(!tree.swap(1, 1) && !tree.swap(1, 9));
+        assert_eq!(tree.leaves(), [2, 1, 3]);
     }
 }

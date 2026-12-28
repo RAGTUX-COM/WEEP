@@ -27,6 +27,7 @@
 pub mod counterpart;
 pub mod everywhere;
 pub mod files;
+pub mod followed;
 pub mod fuzzy;
 pub mod grep;
 pub mod position;

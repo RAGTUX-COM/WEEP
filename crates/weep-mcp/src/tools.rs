@@ -1019,6 +1019,7 @@ fn run_one(cx: &Context, connection: &str, sql: &str, size: usize) -> Answered {
             answer
         }
         Outcome::Changed(count) => json!({ "rowsChanged": count }),
+        Outcome::Plan(plan) => json!({ "plan": plan.raw }),
         Outcome::Done => json!({ "done": true }),
     })
 }

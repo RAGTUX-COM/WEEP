@@ -932,3 +932,80 @@ int main() { return 0; }
         assert_eq!(key_at(&spans, &text, cast), Some("keyword"), "{cast}");
     }
 }
+
+/// The gutter's inheritance marks (2026-12-24): which of a C++ file's
+/// declarations a server is asked about, and how.
+#[test]
+fn cpps_classes_and_virtual_functions_mark_their_relations() {
+    use weep_syntax::relations::{super_via, SuperVia};
+    const SHAPES: &str = r#"struct Shape {
+  virtual ~Shape() = default;
+  virtual double area() const = 0;
+  virtual std::string name() const { return "s"; }
+  virtual Shape* clone() const = 0;
+  int sides() const;
+  static int count();
+  int n;
+};
+template <typename T>
+class Base : public Shape, private Other<T> {
+ public:
+  Base();
+  double area() const override { return 4; }
+  double area(int scale) const;
+  std::string name() const final;
+  void draw(int x);
+  bool operator==(const Base&) const;
+  friend void swap(Base&, Base&);
+};
+namespace n { class Leaf final : public Base<int> { void draw(int) override; }; }
+double Shape::helper() const { return 1; }
+struct Plain { int size() const { return 0; } };
+struct Forward;
+"#;
+    assert_eq!(super_via(Language::Cpp), Some(SuperVia::Supertypes));
+    assert_eq!(super_via(Language::C), None);
+    let tree = SyntaxTree::parse(Language::Cpp, SHAPES).unwrap();
+    let seen: Vec<String> = tree
+        .declarations(SHAPES)
+        .into_iter()
+        .map(|d| {
+            assert_eq!(&SHAPES[d.name_range.clone()], d.name);
+            let within = d.container.map(|c| &SHAPES[c]).unwrap_or("-");
+            format!("{:?} {} {within} {}", d.role, d.name, d.concrete)
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            // A type with a pure virtual function has no body of its own.
+            "Type Shape - false",
+            "Member area Shape false",
+            "Member name Shape true",
+            "Member clone Shape false",
+            // `sides` is not virtual and `count` static: nobody overrides them.
+            "Type Base - true",
+            // Overloads once; a member of a class with a base both ways.
+            "Member area Base true",
+            "Inheriting area Base true",
+            // `final`: overriding, never overridden.
+            "Inheriting name Base true",
+            "Member draw Base true",
+            "Inheriting draw Base true",
+            "Type Leaf - true",
+            "Member draw Leaf true",
+            "Inheriting draw Leaf true",
+            "Type Plain - true",
+        ]
+    );
+    // What a derived class's member overrides: looked up in the base's
+    // text from the base's name.
+    let shape = SHAPES.find("Shape").unwrap();
+    let area = tree.member_named(SHAPES, shape, "area").unwrap();
+    assert!(!area.concrete);
+    assert!(tree.member_named(SHAPES, shape, "name").unwrap().concrete);
+    assert_eq!(tree.member_named(SHAPES, shape, "sides"), None);
+    // C has no classes.
+    let c = SyntaxTree::parse(Language::C, "struct s { int (*f)(void); };\n").unwrap();
+    assert!(c.declarations("struct s { int (*f)(void); };\n").is_empty());
+}

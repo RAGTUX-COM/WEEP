@@ -250,6 +250,7 @@ pub struct NameMenu {
     pub bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
     pub open: bool,
     pub rename: Option<gpui::Entity<crate::input::TextInput>>,
+    #[allow(clippy::type_complexity)] // a click's callback
     pub on_click: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
 }
 

@@ -97,6 +97,12 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::GoMod => tree_sitter_go_modules::LANGUAGE_GOMOD.into(),
         Language::GoSum => tree_sitter_go_modules::LANGUAGE_GOSUM.into(),
         Language::GoWork => tree_sitter_go_modules::LANGUAGE_GOWORK.into(),
+        Language::Http => tree_sitter_http_request::LANGUAGE.into(),
+        Language::Yaml => tree_sitter_yaml::LANGUAGE.into(),
+        Language::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
+        Language::Bash => tree_sitter_bash::LANGUAGE.into(),
+        Language::Fish => tree_sitter_fish::LANGUAGE.into(),
+        Language::PowerShell => tree_sitter_pwsh::LANGUAGE.into(),
         Language::Pack(grammar) => grammar.language().clone(),
     })
 }
@@ -286,7 +292,7 @@ impl SyntaxTree {
     /// expression -> statement -> block -> ... -> whole file. None once
     /// `range` is the root's range. Anonymous nodes (punctuation) do not count,
     /// and a node with the same range as `range` is skipped.
-    fn expand_in(tree: &Tree, range: Range<usize>) -> Option<Range<usize>> {
+    pub(crate) fn expand_in(tree: &Tree, range: Range<usize>) -> Option<Range<usize>> {
         let root = tree.root_node();
         let mut node = root.descendant_for_byte_range(range.start, range.end)?;
         loop {
@@ -303,7 +309,7 @@ impl SyntaxTree {
     /// largest named child of that node that contains `byte` (the caret) or,
     /// when none does, the first named child. None when `range` is not a
     /// node's range or the node has no named children.
-    fn shrink_in(tree: &Tree, range: Range<usize>, byte: usize) -> Option<Range<usize>> {
+    pub(crate) fn shrink_in(tree: &Tree, range: Range<usize>, byte: usize) -> Option<Range<usize>> {
         let root = tree.root_node();
         let mut node = root.descendant_for_byte_range(range.start, range.end)?;
         // The deepest node with exactly this range; if it is anonymous (a
@@ -421,6 +427,9 @@ impl SyntaxTree {
         if !root.has_error() || !language.reports_syntax_errors() {
             return Vec::new();
         }
+        if language == Language::Yaml && crate::yaml::is_template(root) {
+            return Vec::new();
+        }
         let mut errors = Vec::new();
         walk(root, |node| {
             if node.is_error() || node.is_missing() {
@@ -498,6 +507,9 @@ impl SyntaxTree {
     fn problems_in(language: Language, tree: &Tree) -> Vec<SyntaxProblem> {
         let root = tree.root_node();
         if !root.has_error() || !language.reports_syntax_errors() {
+            return Vec::new();
+        }
+        if language == Language::Yaml && crate::yaml::is_template(root) {
             return Vec::new();
         }
         let mut problems = Vec::new();
@@ -953,6 +965,18 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             line_region_fold(node, text)
         }
         (Language::Toml, "table" | "table_array_element") => line_region_fold(node, text),
+        // A Dockerfile's instruction over several lines.
+        (Language::Dockerfile, kind) if kind.ends_with("_instruction") => {
+            line_region_fold(node, text)
+        }
+        // A request file's requests and its scripts over several lines.
+        (Language::Http, _) => crate::http::fold(node, text),
+        // The shells: functions, loops, branches and here-documents.
+        (Language::Bash, _) => crate::shell::fold(node, text),
+        (Language::Fish, _) => crate::shell::fold_fish(node, text),
+        (Language::PowerShell, _) => crate::shell::fold_powershell(node, text),
+        // YAML: a pair, a list's item and a document over several lines.
+        (Language::Yaml, _) => crate::yaml::fold(node, text),
         // The Go pack: a `go.mod`'s or `go.work`'s directive block between
         // its parentheses (`require (` … `)`).
         (

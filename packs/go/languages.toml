@@ -86,12 +86,40 @@ root_markers = ["go.work", "go.mod"]
 roots = "workspace"
 settings = "weep.gopls"
 section = "gopls"
+# It watches nothing itself: a file, a `go.mod` or a `go.work` another
+# program changed (`go mod tidy` too) stays as it was, through edits and
+# saves, until it is told (`docs/go.md`, "The files gopls is told of").
+watched_files = true
 # Its vulnerability lenses on a `go.mod` fetch the Go vulnerability
 # database on their click: off unless the user's own settings turn them on.
-defaults = '{"codelenses": {"run_govulncheck": false, "vulncheck": false}}'
+# `vulncheck` is "Prompt" by gopls' own default: a question at each change
+# of the dependencies ("Run govulncheck to check for vulnerabilities?"),
+# whose answers WEEP does not offer.
+defaults = '{"codelenses": {"run_govulncheck": false, "vulncheck": false}, "vulncheck": "Off"}'
 init_from_settings = true
 environment = "go"
 # Rung 2: the workspace's chosen Go (its `bin` first on `PATH`, `GOROOT`).
 toolchain = "go"
 program_folders = ["$GOBIN", "$GOPATH/bin", "~/go/bin"]
 install = { line = "go install golang.org/x/tools/gopls@latest", into_folder = { manager = "go", packages = ["golang.org/x/tools/gopls@latest"] } }
+
+# Fleet's `go.imports` ("Enable on the fly files formatting with goimports
+# tool") and `go.imports.params` ("Extra arguments to pass to goimports
+# tool"): gopls runs no goimports, it organises imports itself, as its code
+# action `source.organizeImports` (goimports' own code inside gopls). So the
+# key is an "On reformat" row whose mode is a boolean: on, a reformat (and a
+# save with `editor.formatOnSave`) asks gopls for that action after its
+# formatting. Fleet's default was not seen; off is WEEP's estimate (the text
+# changes beyond gofmt's form only when asked). Of goimports' arguments
+# gopls has `-local` alone, as its setting `local` (`pack.rs`'
+# `server_settings`).
+[[formatter]]
+id = "goimports"
+name = "gopls (imports)"
+mode_key = "go.imports"
+mode_default = "disabled"
+mode_switch = true
+glob_default = "{**/*,*}.go"
+params_key = "go.imports.params"
+params = [{ flag = "-local", setting = "local" }]
+runs = { server = { server = "gopls", kind = "source.organizeImports" } }

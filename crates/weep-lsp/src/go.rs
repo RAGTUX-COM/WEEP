@@ -12,7 +12,7 @@
 //! downloaded (`GOPROXY=off`, and the module needs nothing outside it).
 
 use crate::client::{no_progress, text_position, Event};
-use crate::live::{targets_of, Harness};
+use crate::live::{targets_of, tell, Harness};
 use crate::servers;
 use lsp_types::notification::DidOpenTextDocument;
 use lsp_types::request::{
@@ -499,6 +499,44 @@ fn gopls_fixes_formats_hints_and_draws_hierarchies() {
     assert_eq!(via, Some(weep_syntax::relations::SuperVia::Supertypes));
     let names: Vec<&str> = targets.iter().map(|(t, _)| t.name.as_str()).collect();
     assert_eq!(names, ["Shape", "Area", "Area"]);
+    // The tree from its two ends (2026-12-24): a level with nothing in it
+    // is `null`, the items carry no `data`, and on a method's name gopls
+    // refuses ("not a type name").
+    use crate::live::types::{self, File};
+    let file = File {
+        uri: main.clone(),
+        text: MAIN,
+        language: weep_syntax::Language::Go,
+    };
+    let square = types::prepare(&mut h, &main, Position::new(10, 6), 30);
+    assert_eq!(square[0].kind, lsp_types::SymbolKind::CLASS);
+    assert_eq!(square[0].data, None);
+    assert!(types::subtypes(&mut h, &square[0]).is_empty());
+    let above = types::supertypes(&mut h, &square[0]);
+    assert_eq!(types::names(&above), ["Shape"]);
+    assert_eq!(above[0].kind, lsp_types::SymbolKind::INTERFACE);
+    assert!(types::supertypes(&mut h, &above[0]).is_empty());
+    let below = types::subtypes(&mut h, &above[0]);
+    assert_eq!(types::names(&below), ["Square"]);
+    assert_eq!(below[0].selection.start, Position::new(10, 5));
+    let id = h
+        .client
+        .request::<TypeHierarchyPrepare>(crate::hierarchy::type_prepare_params(
+            main.clone(),
+            types::spot(MAIN, "Area()", 0),
+        ));
+    assert!(h.response(id, 30).is_err());
+    assert_eq!(
+        types::below(&mut h, &file),
+        [
+            "Shape:5 Implemented main.go:10",
+            "Area:6 Implemented main.go:13"
+        ]
+    );
+    assert_eq!(
+        types::above(&mut h, &file, std::slice::from_ref(&file)),
+        ["Area:13 Implements main.go:6"]
+    );
 }
 
 /// A `go.mod` gopls reads: a module required and not in the cache is said
@@ -608,6 +646,106 @@ fn one_gopls_serves_every_module_below_the_workspace() {
     assert!(seen_a && seen_b, "a: {seen_a}, b: {seen_b}");
 }
 
+/// A file whose imports want organising: one never used, one missing, and
+/// the module's own package among the standard library's.
+const IMPORTS: &str = "package main
+
+import (
+\t\"example.com/probe/lib\"
+\t\"example.com/probe/other\"
+\t\"fmt\"
+\t\"os\"
+)
+
+func shout(s string) { fmt.Println(strings.ToUpper(s), lib.Name, other.Name) }
+";
+
+const OTHER: &str = "package other\n\n// Name is a name.\nconst Name = \"other\"\n";
+
+const LIB: &str = "package lib\n\n// Name is a name.\nconst Name = \"lib\"\n";
+
+/// Fleet's `go.imports` (`docs/go.md`, "Imports"): the "On reformat" row
+/// `goimports` names gopls' code action, asked for as the app asks a
+/// server's tool (`format_fix_all`: the whole text, `only` its kind, the
+/// automatic trigger); its answer carries the edit. With goimports'
+/// `-local` under `go.imports.params` (the row's `params`, gopls' `local`)
+/// the imports under that prefix come last in a group of their own.
+#[test]
+fn gopls_organizes_imports_as_the_on_reformat_row_asks() {
+    let files = [
+        ("go.mod", GO_MOD),
+        ("main.go", MAIN),
+        ("imports.go", IMPORTS),
+        ("lib/lib.go", LIB),
+        ("other/other.go", OTHER),
+    ];
+    let row = weep_lang::formatters::formatter("goimports").unwrap();
+    let weep_lang::formatters::Runs::Server { server, kind } = row.runs else {
+        panic!("the row runs a server's code action");
+    };
+    assert_eq!(server, "gopls");
+    let organized = |params: &[&str]| -> Option<String> {
+        let fx = fixture(&files)?;
+        let server_row = weep_lang::server(server).unwrap();
+        let mut command = servers::find(server_row, &fx.root, None).ok()?;
+        command.env.extend(fx.scratch_env());
+        let mut config = servers::config(server_row, &serde_json::Map::new());
+        for (setting, value) in row.server_params(params) {
+            config[setting] = value.into();
+        }
+        let mut h = Harness::start_command(&command, &fx.root, config, Vec::new());
+        let uri = fx.uri("imports.go");
+        open(&mut h, &uri, IMPORTS);
+        diagnostics(&mut h, &uri, 90, |d| {
+            d.iter().any(|d| d.message.contains("strings"))
+        });
+        let actions = h.ask::<CodeActionRequest>(
+            30,
+            || CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::new(Position::new(0, 0), Position::new(9, 0)),
+                context: CodeActionContext {
+                    diagnostics: Vec::new(),
+                    only: Some(vec![lsp_types::CodeActionKind::from(kind.to_string())]),
+                    trigger_kind: Some(lsp_types::CodeActionTriggerKind::AUTOMATIC),
+                },
+                work_done_progress_params: no_progress(),
+                partial_result_params: Default::default(),
+            },
+            |v| v.as_array().is_some_and(|a| !a.is_empty()),
+        );
+        let action = actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["kind"] == kind)
+            .unwrap_or_else(|| panic!("no {kind} action: {actions}"));
+        // The edit comes with the action (no `codeAction/resolve`), as
+        // versioned document changes of the one file.
+        let changes = action["edit"]["documentChanges"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no edit: {action}"));
+        assert_eq!(changes.len(), 1, "{action}");
+        assert!(changes[0]["textDocument"]["uri"]
+            .as_str()
+            .unwrap()
+            .ends_with("/imports.go"));
+        Some(apply(IMPORTS, &changes[0]["edits"]))
+    };
+    let Some(plain) = organized(&[]) else {
+        eprintln!("skipped: no go or gopls on PATH");
+        return;
+    };
+    // `os` went, `strings` came; goimports' groups: the standard
+    // library's, then the others.
+    let std = "import (\n\t\"fmt\"\n\t\"strings\"\n\n";
+    let both = "\t\"example.com/probe/lib\"\n\t\"example.com/probe/other\"\n)";
+    assert!(plain.contains(&format!("{std}{both}")), "{plain}");
+    let local = organized(&["-local", "example.com/probe/lib"]).unwrap();
+    let apart = "\t\"example.com/probe/other\"\n\n\t\"example.com/probe/lib\"\n)";
+    assert!(local.contains(&format!("{std}{apart}")), "{local}");
+}
+
 fn labels(items: &Value) -> Vec<String> {
     let list = items
         .get("items")
@@ -662,4 +800,88 @@ fn walk(dir: &std::path::Path) -> Vec<String> {
         }
     }
     out
+}
+
+/// The files gopls is told of (`docs/go.md`, "The files gopls is told
+/// of"): it registers its watchers, watches nothing itself, and takes what
+/// another program did to a source file, a `go.mod` and a `go.work` from
+/// the notification; no question about vulnerabilities comes with it.
+#[test]
+fn gopls_follows_the_files_it_is_told_of() {
+    const USES: &str = "package main
+
+import \"example.com/lib\"
+
+func main() {
+\tprintln(extra(2), lib.One())
+}
+";
+    const EXTRA: &str = "package main\n\nfunc extra(x int) int { return x * 2 }\n";
+    let fx = fixture_or_skip!(&[
+        ("go.mod", GO_MOD),
+        ("main.go", USES),
+        ("lib/go.mod", "module example.com/lib\n\ngo 1.22\n"),
+        ("lib/lib.go", "package lib\n\nfunc One() int { return 1 }\n"),
+    ]);
+    let mut h = started!(fx, json!({}));
+    let main = fx.uri("main.go");
+    open(&mut h, &main, USES);
+    let error = |d: &[Diagnostic], text: &str| d.iter().any(|d| d.message.contains(text));
+    let (extra, lib) = ("undefined: extra", "could not import example.com/lib");
+    assert!(!diagnostics(&mut h, &main, 60, |d| error(d, extra) && error(d, lib)).is_empty());
+    h.settle(1);
+    let watchers: Vec<String> = h
+        .client
+        .file_watchers()
+        .map(|w| serde_json::to_string(w).unwrap())
+        .collect();
+    assert!(
+        watchers
+            .iter()
+            .any(|w| w.contains("**/*.{go,mod,sum,work}")),
+        "{watchers:?}"
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(crate::live::inotify_watches(h.client.pid()), 0);
+
+    let published = |h: &mut Harness, what: &str, has_extra: bool, has_lib: bool| {
+        let found = h.wait(30, |e| match e {
+            Event::Diagnostics(p) if same(&p.uri, &main) => {
+                (error(&p.diagnostics, extra) == has_extra && error(&p.diagnostics, lib) == has_lib)
+                    .then_some(())
+            }
+            _ => None,
+        });
+        assert!(found.is_some(), "{what}");
+        h.settle(1);
+    };
+    let at = |name: &str| fx.root.join(name);
+    let write = |name: &str, text: &str| std::fs::write(at(name), text).unwrap();
+    write("extra.go", EXTRA);
+    tell(&mut h, &[(&at("extra.go"), 1)]);
+    published(&mut h, "created", false, true);
+    write("extra.go", &EXTRA.replace("extra", "other"));
+    tell(&mut h, &[(&at("extra.go"), 2)]);
+    published(&mut h, "changed", true, true);
+    write("extra.go", EXTRA);
+    tell(&mut h, &[(&at("extra.go"), 2)]);
+    published(&mut h, "changed back", false, true);
+    let required =
+        format!("{GO_MOD}\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ./lib\n");
+    write("go.mod", &required);
+    tell(&mut h, &[(&at("go.mod"), 2)]);
+    published(&mut h, "go.mod", false, false);
+    write("go.mod", GO_MOD);
+    tell(&mut h, &[(&at("go.mod"), 2)]);
+    published(&mut h, "go.mod back", false, true);
+    write("go.work", "go 1.22\n\nuse .\nuse ./lib\n");
+    tell(&mut h, &[(&at("go.work"), 1)]);
+    published(&mut h, "go.work", false, false);
+    std::fs::remove_file(at("extra.go")).unwrap();
+    tell(&mut h, &[(&at("extra.go"), 3)]);
+    published(&mut h, "deleted", true, false);
+    assert!(
+        !format!("{:?}", h.events).contains("govulncheck"),
+        "asked about vulnerabilities"
+    );
 }

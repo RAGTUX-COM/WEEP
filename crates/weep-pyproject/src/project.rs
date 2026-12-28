@@ -32,6 +32,7 @@
 
 use serde_json::{json, Value};
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use toml::Table;
@@ -48,6 +49,10 @@ pub const REQUIREMENTS: &str = "requirements.txt";
 /// No more uv workspace members than this are read (an estimate, as
 /// npm's).
 const MEMBER_LIMIT: usize = 200;
+/// No more environments than this are made of a project's Hatch matrices
+/// (an estimate): the product of a few short lists in a file is millions,
+/// and the file is read when a folder is opened.
+const MATRIX_LIMIT: usize = 100;
 /// How deep a `**` in a member pattern looks.
 const GLOB_DEPTH: usize = 6;
 
@@ -156,6 +161,9 @@ pub struct Package {
     pub tasks: Vec<Task>,
     /// `[tool.hatch.envs]`, `default` first where it is named.
     pub hatch_envs: Vec<HatchEnv>,
+    /// How many combinations of Hatch's matrices were left out for
+    /// [`MATRIX_LIMIT`].
+    pub unmade_envs: usize,
 }
 
 impl Package {
@@ -202,6 +210,7 @@ impl Package {
                 optional_groups: Vec::new(),
                 tasks: Vec::new(),
                 hatch_envs: Vec::new(),
+                unmade_envs: 0,
             });
         }
         let text =
@@ -377,7 +386,7 @@ impl Package {
                 })
             })
             .collect();
-        let hatch_envs = hatch_envs(tool_table(table, &["hatch", "envs"]));
+        let (hatch_envs, unmade_envs) = hatch_envs(tool_table(table, &["hatch", "envs"]));
         Package {
             dir: dir.to_path_buf(),
             name: text("name")
@@ -395,6 +404,7 @@ impl Package {
             optional_groups,
             tasks,
             hatch_envs,
+            unmade_envs,
         }
     }
 }
@@ -426,13 +436,37 @@ fn tool_table<'a>(table: &'a Table, path: &[&str]) -> Option<&'a Table> {
 }
 
 /// Hatch's environments out of its `envs` table (`[tool.hatch.envs]`, or
-/// a `hatch.toml`'s `[envs]`), `default` first where it is named.
-pub fn hatch_envs(envs: Option<&Table>) -> Vec<HatchEnv> {
-    let mut found: Vec<HatchEnv> = envs
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, env)| {
-            let env = env.as_table()?;
+/// a `hatch.toml`'s `[envs]`), `default` first where it is named. An
+/// environment with a matrix (`[[tool.hatch.envs.<env>.matrix]]`) is the
+/// environments Hatch makes of it, by Hatch's names ([`matrix_names`]),
+/// each with the table's dependencies, features and scripts; the name
+/// written is no environment then. All the matrices together make no more
+/// than [`MATRIX_LIMIT`]; with the environments comes how many combinations
+/// were left out.
+pub fn hatch_envs(envs: Option<&Table>) -> (Vec<HatchEnv>, usize) {
+    let mut found: Vec<HatchEnv> = Vec::new();
+    let mut room = MATRIX_LIMIT;
+    let mut unmade = 0usize;
+    for (name, env) in envs.into_iter().flatten() {
+        let Some(env) = env.as_table() else {
+            continue;
+        };
+        let features: Vec<String> = env
+            .get("features")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str().map(str::to_string))
+            .collect();
+        let dependencies = env.get("dependencies").map_or(0, count_value)
+            + env.get("extra-dependencies").map_or(0, count_value);
+        let mut made = Vec::new();
+        let (names, left_out) = matrix_names(name, env, room);
+        if env.contains_key("matrix") {
+            room -= names.len().min(room);
+        }
+        unmade = unmade.saturating_add(left_out);
+        for name in names {
             let scripts = env
                 .get("scripts")
                 .and_then(toml::Value::as_table)
@@ -446,27 +480,139 @@ pub fn hatch_envs(envs: Option<&Table>) -> Vec<HatchEnv> {
                     })
                 })
                 .collect();
-            let features = env
-                .get("features")
-                .and_then(toml::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|f| f.as_str().map(str::to_string))
-                .collect();
-            Some(HatchEnv {
-                name: name.clone(),
-                dependencies: env.get("dependencies").map_or(0, count_value)
-                    + env.get("extra-dependencies").map_or(0, count_value),
-                features,
+            made.push(HatchEnv {
+                name,
+                dependencies,
+                features: features.clone(),
                 scripts,
-            })
-        })
-        .collect();
-    if let Some(ix) = found.iter().position(|e| e.name == "default") {
-        let default = found.remove(ix);
-        found.insert(0, default);
+            });
+        }
+        // `default`'s (a matrix of it has no `default.` before its names).
+        if name == "default" {
+            found.splice(0..0, made);
+        } else {
+            found.extend(made);
+        }
     }
-    found
+    (found, unmade)
+}
+
+/// The names of the environments Hatch makes of the table `env` named
+/// `name`: the name alone without a matrix, else one per combination of
+/// each `[[matrix]]` table's variables, as Hatch 1.16 names them (checked
+/// against `hatch env show --json`): the values joined with `-`, the
+/// `python` (or `py`) variable first whatever its place and led by `py`
+/// unless it starts with it, each other value through
+/// `matrix-name-format` (`{value}` by default, `{variable}` too), and
+/// `<name>.` before it all unless the environment is `default`. A
+/// variable's last value changes fastest. Hatch's `overrides` change what
+/// an environment holds, not its name, and are not read. The first `limit`
+/// names are made, no more, and with them comes how many combinations were
+/// not looked at.
+pub fn matrix_names(name: &str, env: &Table, limit: usize) -> (Vec<String>, usize) {
+    let matrices: Vec<&Table> = env
+        .get("matrix")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+        .collect();
+    if matrices.is_empty() {
+        return (vec![name.to_string()], 0);
+    }
+    let format = env
+        .get("matrix-name-format")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("{value}");
+    let mut names: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    // Combinations looked at, a limit of their own over the names': values
+    // written twice make the same name again and again.
+    let mut looks = limit.saturating_mul(10);
+    let mut left_out = 0usize;
+    for matrix in matrices {
+        let mut variables: Vec<(&str, Vec<&str>)> = matrix
+            .iter()
+            .map(|(variable, values)| {
+                let values = values
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(toml::Value::as_str)
+                    .collect();
+                (variable.as_str(), values)
+            })
+            .collect();
+        let python = variables
+            .iter()
+            .position(|(v, _)| *v == "py")
+            .or_else(|| variables.iter().position(|(v, _)| *v == "python"));
+        if let Some(ix) = python {
+            let python = variables.remove(ix);
+            variables.insert(0, python);
+        }
+        if variables.is_empty() || variables.iter().any(|(_, values)| values.is_empty()) {
+            continue;
+        }
+        let mut left = variables
+            .iter()
+            .fold(1usize, |n, (_, values)| n.saturating_mul(values.len()));
+        let mut at = vec![0usize; variables.len()];
+        loop {
+            if names.len() >= limit || looks == 0 {
+                left_out = left_out.saturating_add(left);
+                break;
+            }
+            looks -= 1;
+            left -= 1;
+            let parts: Vec<String> = variables
+                .iter()
+                .zip(&at)
+                .enumerate()
+                .map(|(i, ((variable, values), ix))| {
+                    let value = values[*ix];
+                    if i == 0 && python.is_some() {
+                        if value.starts_with("py") {
+                            value.to_string()
+                        } else {
+                            format!("py{value}")
+                        }
+                    } else {
+                        format
+                            .replace("{variable}", variable)
+                            .replace("{value}", value)
+                    }
+                })
+                .collect();
+            let made = match name {
+                "default" => parts.join("-"),
+                _ => format!("{name}.{}", parts.join("-")),
+            };
+            if seen.insert(made.clone()) {
+                names.push(made);
+            }
+            // The next combination, the last variable first.
+            let mut i = variables.len();
+            loop {
+                if i == 0 {
+                    break;
+                }
+                i -= 1;
+                at[i] += 1;
+                if at[i] < variables[i].1.len() {
+                    break;
+                }
+                at[i] = 0;
+            }
+            if at.iter().all(|ix| *ix == 0) {
+                break;
+            }
+        }
+    }
+    if names.is_empty() && left_out == 0 {
+        names.push(name.to_string());
+    }
+    (names, left_out)
 }
 
 /// How many requirements a list or a table of them holds (PEP 621's
@@ -698,7 +844,8 @@ impl PyProject {
         if let Ok(text) = std::fs::read_to_string(dir.join(HATCH)) {
             let file = dir.join(HATCH);
             let hatch = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-            package.hatch_envs = hatch_envs(hatch.get("envs").and_then(toml::Value::as_table));
+            (package.hatch_envs, package.unmade_envs) =
+                hatch_envs(hatch.get("envs").and_then(toml::Value::as_table));
         }
         let workspace = table
             .as_ref()
@@ -1656,6 +1803,16 @@ impl Project for PyProject {
             notes.push(format!(
                 "{} more workspace members not read (the first {MEMBER_LIMIT} are)",
                 self.unread
+            ));
+        }
+        let unmade = std::iter::once(&self.package)
+            .chain(&self.members)
+            .fold(0usize, |n, p| n.saturating_add(p.unmade_envs));
+        if unmade > 0 {
+            // estimate: the words.
+            notes.push(format!(
+                "{unmade} more combinations of Hatch's matrix not shown (the first \
+                 {MATRIX_LIMIT} environments of a project are)"
             ));
         }
         notes

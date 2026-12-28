@@ -216,5 +216,5 @@ again.
 
 ## Out
 
-- `astro check` (decision 10), content collections' IntelliSense (`contentIntellisense`), the
+- `astro check` (decision 10; built since, `docs/web/checkers.md`), content collections' IntelliSense (`contentIntellisense`), the
   Markdown and MDX files Astro's server could also read.

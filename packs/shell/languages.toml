@@ -1,0 +1,71 @@
+# The shells (`docs/shell.md`). A row a shell: each has a grammar of its own
+# and its own marks. The ids are VS Code's where it has one (`shellscript`,
+# `powershell`), the extensions and
+# names those its extensions list and the shells' own start files.
+# `interpreters` are the programs a script with no extension names on its
+# `#!` line.
+[[language]]
+id = "shellscript"
+name = "Shell Script"
+extensions = ["sh", "bash", "ksh", "bats", "ebuild", "eclass"]
+file_names = [
+    ".bashrc",
+    ".bash_aliases",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".profile",
+    ".xprofile",
+    ".xsession",
+    ".envrc",
+    "APKBUILD",
+    "PKGBUILD",
+]
+interpreters = ["sh", "bash", "dash", "ash", "ksh", "mksh", "bats"]
+grammar = "bash"
+line_comment = "# "
+servers = ["bash"]
+
+[[language]]
+id = "fish"
+name = "fish"
+extensions = ["fish"]
+interpreters = ["fish"]
+grammar = "fish"
+line_comment = "# "
+
+[[language]]
+id = "powershell"
+name = "PowerShell"
+extensions = ["ps1", "psm1", "psd1", "pssc", "psrc"]
+interpreters = ["pwsh", "powershell"]
+grammar = "powershell"
+line_comment = "# "
+block_comment = ["<#", "#>"]
+
+# bash-language-server (MIT; `docs/shell.md`, "The Bash server"): completion,
+# hover, navigation and rename, ShellCheck's warnings and shfmt's formatting
+# where those two are installed. Optional. fish has no server: fish-lsp runs the
+# completions of the tools a script names, and `make`'s run the Makefile.
+#
+# Its settings are pushed: it fails on a change that carries none.
+# ShellCheck follows no `source` line out of the text
+# (`shellcheckExternalSources`, on by the server's own default), and does
+# not say so on each one (SC1091). What names a program, its arguments or
+# an address is the user's own alone (`weep_lsp::servers::USER_ONLY`).
+[[server]]
+id = "bash"
+name = "Bash"
+programs = [{ name = "bash-language-server", args = ["start"] }]
+settings = "weep.bash"
+section = "bashIde"
+defaults = '''{
+        "shellcheckExternalSources": false,
+        "shellcheckArguments": ["--exclude=SC1091"],
+        "explainshellEndpoint": ""
+    }'''
+push_settings = true
+# It starts them by their bare names: never one in the workspace.
+environment = "path.only"
+optional = true
+install = { line = "npm install -g bash-language-server", into_folder = { manager = "npm", packages = ["bash-language-server"] } }

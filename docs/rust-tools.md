@@ -579,13 +579,15 @@ configuration's run replaces the tree instead of joining it.
 
 **Left**
 
-- `run/rerun`, `run/stop` and `stop-run-configurations` (in `workspace/runs.rs`) know run
-  tabs only: they neither rerun nor stop a test run. The tool's own buttons do.
-- Closing the window or quitting does not ask about a running test run as it asks about
-  running run tabs (`workspace/closing.rs`); the run is stopped.
-- No filter or sort of the rows, no fold-all, no following of the console's end.
-- A running test's own elapsed time; a line diff inside the output pane.
-- Windows: the helper is WEEP itself (wired 2026-12-03); not run there yet.
+- No filter or sort of the rows, no following of the console's end.
+- A line diff inside the output pane.
+- Windows: the helper is WEEP itself (wired 2026-12-03); its tests passed there with a program
+  that calls `helper_main` as WEEP does (`docs/platform-checks.md`), the release build's own
+  not.
+
+Done since: the three run actions and the question before closing or quitting, a running
+test's own time, Expand All and Collapse All ("A test run and a coverage run as every other
+run" below).
 
 **Requests**
 
@@ -598,8 +600,6 @@ configuration's run replaces the tree instead of joining it.
   last result. The tool can hand over, per file, the 1-based lines of tests with their
   `State` (from `TestTree`: `jump` for a failed test, `TestData::location` after the
   listing); the element would paint the mark in place of the run triangle. Not built.
-- whoever owns `workspace/runs.rs`: `run/rerun` and the stop actions reaching the Tests tool
-  when it ran last (`TestTool::rerun`, `TestTool::stop` are public).
 - A note for every lane: the session scratchpad is shared between lanes. `look/look.sh`
   there was written by two lanes in turn (this one and the crates lane) and each ran the
   other's once; this lane now keeps to `tests-lane/`. The recipe's `L` should be a folder
@@ -1146,9 +1146,9 @@ Done in `cargo_tool.rs`, `coverage.rs`, `workspace/cargo.rs`, `run_tool.rs`, wit
   on save, `feat-b`'s ran it without.
 - **Coverage.** `weep/coverage/run` covers the run icon's configuration at the caret when it
   tests, else the last run icon run when it tested, else `cargo test --workspace`; `detect`
-  and `run_blocking` on the background executor (no live output: the tool says it runs, then
-  shows the result, or the tests' failure over the table, or why it cannot run as the empty
-  tool); the report into `CoverageStore` (`store_files`, tested: 0-based lines, a line with an
+  and `run_blocking` on the background executor (the output live in a run tab since
+  2026-12-27, below; the tool says it runs, then shows the result, or the tests' failure over
+  the table, or why it cannot run as the empty tool); the report into `CoverageStore` (`store_files`, tested: 0-based lines, a line with an
   untaken branch partial) and the table (`coverage::table`, tested) with totals; a row opens
   its file at the first missed line. `weep/coverage/clear` clears both.
 - **Apply fix.** A `cargo` row whose subcommand compiles runs with
@@ -1175,16 +1175,85 @@ are bound once from the tools themselves (`cargo_tool::bind_keys_once`) to leave
 **Light theme** (M10, 2026-12-02, both skins): the Cargo tool unfolded with its feature check
 boxes (the locked ones at half opacity) and a target's Run on hover, a bin run's output with
 its "Apply fix" row, a coverage run's table with the stripes. Nothing to fix. Seen on the way,
-not the light theme's: with cargo-llvm-cov on `PATH` a run whose tests fail ends in "Coverage
-cannot run" (cargo llvm-cov stops at the failing test and writes no report), where the bare
+not the light theme's: with cargo-llvm-cov on `PATH` a run whose tests fail ended in "Coverage
+cannot run" (cargo llvm-cov stops at the failing test and writes no report; mended since,
+`--ignore-run-fail`), where the bare
 route gives the table with "Tests failed; the table covers what ran."; and a workspace opened
 through a path with `..` in it gets no stripes and absolute folders in the table (the report's
 paths are cargo's resolved ones, the workspace root is kept as typed).
 
-**Left.** Live output of a coverage run (it would need a run tab of its own: `add_run_tab` is
-private to `runs.rs`); a per-workspace settings file for the feature keys; "defaults but one"
-for a feature only `default` enables; refreshing on a `Cargo.toml` changed outside WEEP; the
-light theme; Debug started from the tool on a machine with lldb-dap.
+**Left.** "Defaults but one" for a feature only `default` enables; Debug started from the tool
+on a machine with lldb-dap. Done since, checked in the code on 2026-12-27: a coverage run's
+live output (below), the feature keys in the workspace's own settings (M10), the light theme
+(M10), a `Cargo.toml` changed outside WEEP (the editor corner's Reload Projects,
+`manifests_changed` in `workspace/cargo.rs`).
+
+#### A test run and a coverage run as every other run (2026-12-27)
+
+All of it common code: no language is named.
+
+**Which run `run/rerun` and `run/stop` mean** (`to_rerun` and `to_stop` in
+`workspace/runs.rs`, tested; they replace the closing pass's `run_target`). Run tabs (a
+configuration's, a debug session's, a coverage run's) and the Tests tool's run are one list,
+each with the number of its last start (`run_tool::next_start`; the user's starts only: not a
+chain's later step, nor a test run that falls back to the text format by itself).
+
+- Rerun: the run with the keyboard, else the one on screen (the front tab of an open panel or
+  of a split; of two, the later started), else the one started last of all. Before, with
+  neither on screen, it was the run tab opened last, never the Tests tool, and a run tab
+  started again in its old tab did not count as later.
+- Stop: the same order among those still running. With only ended runs on screen it does
+  nothing, so a second press never ends a run the user does not see; with none on screen it is
+  the last started that runs (before: nothing).
+- `stop-run-configurations` ends them all, as before.
+
+**The question before closing and quitting** (`Ending` in `workspace/terminal_close.rs`): the
+dialog that names the programs running in terminals names a running test run and a running
+coverage run too, "The test run ‘unit’ is still running and will be stopped.", alone or after
+the unsaved files' sentence, for every window when quitting. On yes the run is stopped with its
+process group (its Job Object on Windows), on Cancel it goes on. Configurations' run tabs are
+still not asked about, and never were: a closed window leaves them going, and a quit stops them
+without a word (`docs/fleet-probe.md`, "M10: a walk through the merged tree"). Whether a quit
+should name those too is the owner's to say.
+
+**A coverage run's output** shows in a run tab, "Coverage: <what>", as it comes:
+
+- A coverer (`weep_cargo::build::Coverer`) no longer starts its processes itself but through
+  the `weep_cargo::command::Processes` it is handed, saying what of the output is the user's
+  (`Show`: not the lcov `llvm-cov export` prints, nor the lines of WEEP's Gradle script). So
+  every build tool's coverage has it: cargo's two routes, npm's runners, pytest and unittest,
+  `go test`, `dotnet test`, JaCoCo through Gradle and Maven.
+- `weep_run::watched` runs them for the app: each a `Run` (its own process group or Job
+  Object), its lines sent on as they come and collected for the coverer. A stop ends the one
+  running whole and lets no other start.
+- The tab (`RunView::run_job`) opens a block a command. Stop, `run/stop`, closing the tab,
+  the window or WEEP end the run; Rerun runs the same again in the same tab. Why a run measured
+  nothing stands under its output in full, in `text.dangerous`, and the tab has the error
+  badge; a stopped run leaves the last table as it was, with "X was stopped" over it.
+- Short look-ups before the run (rustc's and LLVM's versions, whether Python has pytest-cov)
+  still run unseen.
+
+**In the Tests tool**: a running test's own time beside it, in tenths of a second, a group's with it
+(`TestTree::running_for`); "Expand All" and "Collapse All" in the tree's right-click menu (the
+build tool's tool has the two; Fleet has no id for either). Collapse All leaves the run's own
+row open.
+
+**Tested**, beside the rules and the sentences: with real processes, that a stop ends a test
+run's binary and not cargo alone, that a coverage run through cargo's coverer shows its output
+while it runs, ends whole on a stop and starts no later step (`weep-run`), and every other
+coverer through its real tools (`go test`, pytest and unittest, Jest, Vitest, Mocha, Node's
+runner, `dotnet test`, Gradle's and Maven's JaCoCo).
+
+**Seen** on Linux (`xprobe.py`, a fixture with a test that sleeps, the processes checked with
+`ps`): Stop beside an ended run tab leaving the tests alone, then stopping them; Rerun of the
+tests on screen; the questions of a closed window and of a quit, Cancel leaving the run going,
+yes ending it, a test run and a coverage run in one sentence; a coverage run live, stopped, run
+again to its table, its build failing with the compiler's message; its tab closed; the times and
+Collapse All. The runs, their times and the question in the tui skin too.
+
+**Left.** A run tab does not follow its output's end, so a long failed run's reason has to be
+scrolled to (the Coverage tool shows it as well); with no table yet, a stopped run leaves the
+Coverage tool empty without a word; Windows and macOS not run, nor compiled for here.
 
 ### Lane crates
 
@@ -1444,11 +1513,10 @@ and the matching "Left" lines above where it says served.
   and message) and asks again when that changes, for servers and manifests alike; the
   manifest module's workaround is gone.
 - tests: `run/rerun` and `run/stop` go to the Tests tool while it has the keyboard, or
-  while a panel shows it and no run tab is the shown one (`run_target` in
-  `workspace/runs.rs`, tested); `stop-run-configurations` stops its run too. A quit stops a
-  test run with the run tabs (`stop_runs`), and so does closing its window. There is no
-  question to ask as for run tabs: `workspace/closing` asks about unsaved files only and has
-  never asked about a running run.
+  while a panel shows it and no run tab is the shown one (the rule of 2026-12-27 replaced
+  this one: "A test run and a coverage run as every other run"); `stop-run-configurations`
+  stops its run too. A quit stops a test run with the run tabs (`stop_runs`), and so does
+  closing its window (asked about since 2026-12-27).
 - lsp: turning `weep.editor.showGutterMarks` on asks for the open files' marks at once
   (`watch_gutter_marks` in `workspace/smart/marks.rs`).
 - Every `#[allow(dead_code)]` M9 added is gone. What they covered and nothing used was
@@ -1542,8 +1610,8 @@ changes the dark look too.) Two defects, both fixed at the cause:
 tool): nothing wrong. Its file has no `icon.primary` or `icon.secondary`, so icons take the
 fallbacks (`text.primary`, `#7A7F86`); they read well on its background.
 
-**Seen and not the light theme's** (left): cargo-llvm-cov's route ends in "Coverage cannot
-run" when a test fails (see the cargo lane); a workspace opened through a path with `..` gets
+**Seen and not the light theme's** (left): cargo-llvm-cov's route ended in "Coverage cannot
+run" when a test fails (mended since, see the cargo lane); a workspace opened through a path with `..` gets
 no coverage stripes; the tui Call Hierarchy leaves out "2 calls"; the Debug tool still shows
 the legacy `::h<hash>` that Parallel Stacks strips; of the keys above,
 `problem.warning.weak` touches the notes: weak warnings take the fallback `#7A7F86`, where

@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use weep_cargo::build::{Coverage, Coverer, FileHits, LineHits};
+use weep_cargo::command::{CargoCommand, Processes, Show};
 use weep_run::testing::cc::xml::{tokens, Token};
 
 /// The collector's name on `dotnet test`'s line.
@@ -221,7 +222,12 @@ fn only_target(root: &Path) -> Option<PathBuf> {
 /// Runs `dotnet test` under coverlet's collector in `root` with `args`
 /// and reads its reports. Blocking. The tests failing still gives the
 /// lines that ran.
-pub fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Coverage, String> {
+pub fn cover(
+    root: &Path,
+    _output: Option<&Path>,
+    args: &[String],
+    processes: &dyn Processes,
+) -> Result<Coverage, String> {
     let results = scratch();
     let named = target(root, args);
     let rest = if named.is_some() { &args[1..] } else { args };
@@ -236,19 +242,20 @@ pub fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Cov
     line.extend(["--nologo".to_string(), "-tl:off".to_string()]);
     // The workspace's chosen SDK, under WEEP's .NET environment, the
     // resolver's switch included: as every .NET run.
-    let mut command = weep_toolchain::command(weep_run::dotnet::PROGRAM, &line, root);
-    command.current_dir(root).stdin(std::process::Stdio::null());
-    for (key, value) in weep_run::dotnet::line_environment(&line, root) {
-        command.env(key, value);
-    }
-    let output = command
-        .output()
-        .map_err(|e| format!("{}: {e}", weep_run::dotnet::PROGRAM))?;
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let command = CargoCommand {
+        program: weep_run::dotnet::PROGRAM.into(),
+        args: line.clone(),
+        cwd: root.to_path_buf(),
+        env: weep_run::dotnet::line_environment(&line, root),
+    };
+    let output = match processes.run(&command, Show::All) {
+        Ok(output) => output,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&results);
+            return Err(e);
+        }
+    };
+    let said = format!("{}{}", output.stdout, output.stderr);
     let mut found = Vec::new();
     reports(&results, &mut found);
     found.sort();
@@ -275,7 +282,7 @@ pub fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Cov
         {
             return Err(words);
         }
-        if said.contains("Unable to find a datacollector") || output.status.success() {
+        if said.contains("Unable to find a datacollector") || output.success {
             let project = tested
                 .as_ref()
                 .map(|p| p.display().to_string())
@@ -306,7 +313,7 @@ pub fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Cov
             })
             .collect(),
         through: "dotnet test (coverlet)".into(),
-        tests_failed: (!output.status.success()).then(|| {
+        tests_failed: (!output.success).then(|| {
             said.lines()
                 .rev()
                 .find(|l| l.trim_start().starts_with("Failed!"))

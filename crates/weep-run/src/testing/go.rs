@@ -238,9 +238,11 @@ pub fn bench_line(line: &str) -> Option<(String, f64, Option<f64>)> {
     Some((name.to_string(), ns?, mbs.map(|m| m * 1e6 / 1_048_576.0)))
 }
 
-/// The top-level tests a package's `_test.go` files declare, each with its
-/// place: `func TestX(`, `BenchmarkX`, `ExampleX`, `FuzzX` at the start of
-/// a line.
+/// The tests a package's `_test.go` files declare, each with its place:
+/// the top-level ones, `func TestX(`, `BenchmarkX`, `ExampleX`, `FuzzX` at
+/// the start of a line, and under each the subtests with a literal name
+/// ([`literal_subtests`]), by the name `go test` reports
+/// (`TestArea/level_one`).
 pub fn declared(dir: &Path) -> HashMap<String, Location> {
     let mut out = HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -260,25 +262,184 @@ pub fn declared(dir: &Path) -> HashMap<String, Location> {
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
         };
+        let path = file.display().to_string();
         for (ix, line) in text.lines().enumerate() {
-            let Some(rest) = line.strip_prefix("func ") else {
-                continue;
-            };
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            let kind = ["Test", "Benchmark", "Example", "Fuzz"]
-                .iter()
-                .any(|k| name.starts_with(k));
-            if kind && rest[name.len()..].starts_with(['(', '[']) {
-                out.entry(name).or_insert_with(|| Location {
-                    path: file.display().to_string(),
+            if let Some(name) = top_level_test(line) {
+                out.entry(name.to_string()).or_insert_with(|| Location {
+                    path: path.clone(),
                     line: ix as u32 + 1,
                     column: 6,
                 });
             }
         }
+        for (name, line, column) in literal_subtests(&text) {
+            out.entry(name).or_insert_with(|| Location {
+                path: path.clone(),
+                line,
+                column,
+            });
+        }
+    }
+    out
+}
+
+/// The test a line declares at its start (`func TestX(`), by its name.
+fn top_level_test(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("func ")?;
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    let kind = ["Test", "Benchmark", "Example", "Fuzz"]
+        .iter()
+        .any(|k| name.starts_with(k));
+    (kind && rest[end..].starts_with(['(', '['])).then_some(name)
+}
+
+/// The subtests of a `_test.go` file's text whose name is written as a
+/// string literal, `<x>.Run("name", …)` inside a top-level test, nested to
+/// any depth: each by the name `go test` reports it under
+/// (`TestNested/level_one/level_two`, blanks as `_`) with the line and
+/// column (from 1) of its name's first char. A scan of the text, no
+/// parser: comments, strings and runes are stepped over and brackets
+/// counted, so a subtest belongs to the `Run` whose call it is written
+/// inside. A name built at run time has no place here (the run names it),
+/// nor has a literal one written inside such a `Run`; of two literal subtests of one name in one test the first is kept (`go
+/// test` reports the second as `name#01`).
+pub fn literal_subtests(text: &str) -> Vec<(String, u32, u32)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    // The top-level test the scan is in, and the `Run` calls open around
+    // it: each with the bracket depth its call's `(` opened at.
+    let mut top: Option<String> = None;
+    let mut open: Vec<(usize, Option<String>)> = Vec::new();
+    let mut depth = 0usize;
+    let (mut line, mut line_start) = (1u32, 0usize);
+    let mut at = 0;
+    // A string literal starting at `from`: its text and the index after it.
+    let literal = |from: usize| -> Option<(String, usize)> {
+        match *chars.get(from)? {
+            '`' => {
+                let len = chars[from + 1..].iter().position(|c| *c == '`')?;
+                let end = from + 1 + len;
+                Some((chars[from + 1..end].iter().collect(), end + 1))
+            }
+            '"' => {
+                let mut value = String::new();
+                let mut i = from + 1;
+                loop {
+                    match *chars.get(i)? {
+                        '"' => return Some((value, i + 1)),
+                        '\n' => return None,
+                        '\\' => {
+                            // The escapes a name is likely to hold; any
+                            // other leaves the subtest to the run.
+                            match *chars.get(i + 1)? {
+                                c @ ('"' | '\\') => value.push(c),
+                                _ => return None,
+                            }
+                            i += 2;
+                        }
+                        c => {
+                            value.push(c);
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            _ => None,
+        }
+    };
+    while at < chars.len() {
+        let c = chars[at];
+        match c {
+            '\n' => {
+                line += 1;
+                line_start = at + 1;
+                if depth == 0 {
+                    let rest: String = chars[at + 1..].iter().take_while(|c| **c != '\n').collect();
+                    if rest.starts_with("func ") {
+                        top = top_level_test(&rest).map(str::to_string);
+                        open.clear();
+                    }
+                }
+            }
+            '/' if chars.get(at + 1) == Some(&'/') => {
+                while at + 1 < chars.len() && chars[at + 1] != '\n' {
+                    at += 1;
+                }
+            }
+            '/' if chars.get(at + 1) == Some(&'*') => {
+                at += 2;
+                while at < chars.len() && !(chars[at] == '*' && chars.get(at + 1) == Some(&'/')) {
+                    if chars[at] == '\n' {
+                        line += 1;
+                        line_start = at + 1;
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
+            '"' | '\'' => {
+                at += 1;
+                while at < chars.len() && chars[at] != c && chars[at] != '\n' {
+                    if chars[at] == '\\' {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+                if chars.get(at) == Some(&'\n') {
+                    continue;
+                }
+            }
+            '`' => {
+                at += 1;
+                while at < chars.len() && chars[at] != '`' {
+                    if chars[at] == '\n' {
+                        line += 1;
+                        line_start = at + 1;
+                    }
+                    at += 1;
+                }
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                while open.last().is_some_and(|(d, _)| *d >= depth) {
+                    open.pop();
+                }
+            }
+            '.' if chars[at + 1..].starts_with(&['R', 'u', 'n', '(']) => {
+                let mut from = at + 5;
+                while chars.get(from).is_some_and(|c| *c == ' ' || *c == '\t') {
+                    from += 1;
+                }
+                let found = literal(from).filter(|(name, end)| {
+                    let next = chars[*end..].iter().find(|c| !c.is_whitespace());
+                    !name.is_empty() && !name.contains('\n') && next == Some(&',')
+                });
+                // A `Run` named at run time (a table's row) is the run's to
+                // name: what is written inside it has no name here.
+                let known = open.iter().all(|(_, name)| name.is_some());
+                let name = found.map(|(name, _)| crate::go_test::reported_name(&name));
+                if let (Some(top), Some(name), true) = (&top, &name, known) {
+                    let mut full = top.clone();
+                    for outer in open.iter().filter_map(|(_, name)| name.as_ref()) {
+                        full.push('/');
+                        full.push_str(outer);
+                    }
+                    full.push('/');
+                    full.push_str(name);
+                    out.push((full, line, (from + 1 - line_start) as u32 + 1));
+                }
+                // The call's `(` is the next bracket counted.
+                open.push((depth, name));
+                // The `(` itself is counted at its own turn.
+                at += 3;
+            }
+            _ => {}
+        }
+        at += 1;
     }
     out
 }
@@ -557,7 +718,10 @@ impl GoReader {
             "run" => {
                 self.packages[at].tests = true;
                 self.packages[at].open.push(name.clone());
-                if !name.contains('/') {
+                // A top-level test's place, and a literal subtest's own
+                // (`t.Run("name", …)`'s line); one named at run time has
+                // none and opens its test's.
+                {
                     let dir = self.packages[at].info.dir.clone();
                     let declared = self.packages[at]
                         .declared
@@ -910,6 +1074,7 @@ pub const GO_TEST: Runner = Runner {
         Some(Box::new(GoPlan::new(command)) as Box<dyn Plan>)
     }),
     debug_one,
+    debug_ask: None,
     claims_source,
     from_source,
 };

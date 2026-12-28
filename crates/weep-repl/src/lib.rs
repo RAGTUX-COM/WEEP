@@ -18,7 +18,9 @@
 //! - [`session`]: the process under the workspace's toolchain.
 //! - [`sentinel`]: a REPL with no driver: its prompt taken out, the end of
 //!   an entry from both streams.
-//! - [`history`]: the entries typed, walked with Up and Down.
+//! - [`history`]: the entries typed, walked with Up and Down, and kept in
+//!   a file between runs.
+//! - [`complete`]: completion in the field, from the running process.
 //! - [`transcript`]: what the console shows, as plain data.
 //! - [`python`]: Python's driver, the command that starts it, when an
 //!   entry needs another line, the indent of that line, the statement at a
@@ -26,6 +28,7 @@
 //! - [`fsharp`]: F# Interactive's command, its sentinel, the same reading
 //!   of F# text.
 
+pub mod complete;
 pub mod frame;
 pub mod fsharp;
 pub mod history;
@@ -34,6 +37,7 @@ pub mod sentinel;
 pub mod session;
 pub mod transcript;
 
+pub use complete::Completion;
 pub use frame::{Event, Status};
 pub use history::History;
 pub use session::{Protocol, Session, Spec};
@@ -68,4 +72,18 @@ pub fn dedent(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The first line at or after `from` (0-based) of `text` that starts a
+/// statement by `starts` (the language's own rule: for each line the first
+/// line of the statement at it, read in one pass): where the caret goes
+/// after the statement before it was sent to the console. `None` at the
+/// text's end.
+pub fn next_statement(
+    text: &str,
+    from: usize,
+    starts: fn(&str) -> Vec<Option<usize>>,
+) -> Option<usize> {
+    let starts = starts(text);
+    (from..starts.len()).find(|line| starts[*line].is_some_and(|start| start >= from))
 }

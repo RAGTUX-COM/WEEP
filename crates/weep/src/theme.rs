@@ -4330,8 +4330,9 @@ impl VimColors {
     /// The pill a mode's word (`VimView::mode_name`) is painted in.
     pub fn for_mode(&self, name: &str) -> PillColors {
         match name {
-            "INSERT" | "(INSERT)" => self.insert,
-            "VISUAL" | "V-LINE" | "V-BLOCK" => self.visual,
+            // Helix mode's words (`HelixView::mode_name`): NOR is normal's.
+            "INSERT" | "(INSERT)" | "INS" => self.insert,
+            "VISUAL" | "V-LINE" | "V-BLOCK" | "SEL" => self.visual,
             "SELECT" | "S-LINE" | "S-BLOCK" => self.select,
             "REPLACE" => self.replace,
             "COMMAND" => self.cmd_line,

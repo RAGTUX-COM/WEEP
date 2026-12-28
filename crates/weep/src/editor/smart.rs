@@ -293,7 +293,11 @@ pub struct SmartState {
     /// view (the sweep, live 19-24: the completion stayed drawn over the
     /// editor after the focus went to the terminal and the file reloaded).
     /// Made on the first frame, the first place a window is at hand.
-    blur: Option<gpui::Subscription>,
+    blur: Option<[gpui::Subscription; 2]>,
+    /// The focus has left the view: an answer still on its way opens
+    /// nothing (one asked for in a split opened there after the caret had
+    /// gone to the other, beside that one's own).
+    away: bool,
 }
 
 impl SmartState {
@@ -559,6 +563,9 @@ impl EditorView {
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.smart.away {
+            return;
+        }
         // The snippets are matched by a typed prefix: with no word before
         // the caret only Ctrl+Space lists them (a space typed in a comment,
         // where the server answers nothing, opened all of them; M10
@@ -714,7 +721,7 @@ impl EditorView {
 
     pub fn show_signature(&mut self, help: Option<SignatureHelp>, cx: &mut Context<Self>) {
         self.smart.signature = help
-            .filter(|h| !h.signatures.is_empty())
+            .filter(|h| !h.signatures.is_empty() && !self.smart.away)
             .map(|help| SignaturePopup { help });
         cx.notify();
     }
@@ -833,14 +840,18 @@ impl EditorView {
             return;
         }
         let handle = self.focus_handle.clone();
-        self.smart.blur = Some(cx.on_focus_out(&handle, window, |this, _, _, cx| {
+        let out = cx.on_focus_out(&handle, window, |this, _, _, cx| {
+            this.helix_flush(cx);
+            this.smart.away = true;
+            this.smart.auto_epoch += 1;
             if this.smart.completion.is_some() || this.smart.signature.is_some() {
                 this.smart.completion = None;
                 this.smart.signature = None;
-                this.smart.auto_epoch += 1;
                 cx.notify();
             }
-        }));
+        });
+        let back = cx.on_focus_in(&handle, window, |this, _, _| this.smart.away = false);
+        self.smart.blur = Some([out, back]);
     }
 
     pub fn close_smart_popups(&mut self, cx: &mut Context<Self>) {
@@ -982,6 +993,7 @@ impl EditorView {
     /// typed prefix) and its additional edits in one undo step, a snippet
     /// as plain text with its first tabstop selected.
     fn accept_completion(&mut self, cx: &mut Context<Self>) -> bool {
+        self.helix_flush(cx);
         let Some(popup) = self.smart.completion.take() else {
             return false;
         };
@@ -1039,6 +1051,10 @@ impl EditorView {
         let mut shift: isize = 0;
         for change in &candidate.additional {
             let r = self.adjust_range(change.range.clone(), popup.version, cx);
+            // The protocol forbids one over the word itself: it is left out.
+            if r.start < range.end && range.start < r.end {
+                continue;
+            }
             if r.end <= range.start {
                 shift += change.text.chars().count() as isize - (r.end - r.start) as isize;
             }

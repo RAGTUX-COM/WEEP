@@ -66,25 +66,44 @@ pub fn offline_option() -> String {
 }
 
 /// The option that gives a guarded JVM's Gradle clients a daemon registry
-/// of their own in `dir`; none for a folder whose name a variable's words
-/// cannot carry (white space or a quote in it).
+/// of their own in `dir`; none only for a folder whose name is not text.
 ///
-/// On Windows, where a user name (and so `%LOCALAPPDATA%`) often has a
-/// space, a folder with white space or `'` is said as one double-quoted
-/// word: the JVM reads `JAVA_TOOL_OPTIONS`' quotes (seen on Windows 11
-/// with JDK 21: `"-D…=C:\Users\a b\…"` read whole, and Gradle 8.14.4 then
-/// listing its daemon in that folder). A Windows path holds no `"`. The
-/// quoted form is a word of `JAVA_TOOL_OPTIONS`, not a program argument.
+/// A folder with white space or a quote in its name (a Windows user name
+/// with a space, and so `%LOCALAPPDATA%`, is the usual case) is said as
+/// one quoted word: the JVM itself reads `JAVA_TOOL_OPTIONS`' quotes, `"`
+/// and `'` alike, each literal inside the other and a word made of several
+/// quoted runs. Seen on Linux with OpenJDK 8, 11, 17, 21 and 25 and on
+/// Windows 11 with JDK 21 (`"-D…=C:\Users\a b\…"` read whole, and Gradle
+/// 8.14.4 then listing its daemon in that folder); the test below asks a
+/// real JVM. The quoted form is a word of `JAVA_TOOL_OPTIONS`, not a
+/// program argument. (An `@argfile` is no way: the JVM reads none in
+/// `JAVA_TOOL_OPTIONS` and refuses to start, "Unrecognized option".)
 pub fn registry_option(dir: &Path) -> Option<String> {
     let dir = dir.to_str()?;
     if dir.is_empty() {
         return None;
     }
-    let plain = !dir.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'');
-    if plain {
-        return Some(format!("{REGISTRY}{dir}"));
+    Some(quoted(&format!("{REGISTRY}{dir}")))
+}
+
+/// `option` as one word of `JAVA_TOOL_OPTIONS`: as it is where nothing in
+/// it ends a word, else in double quotes, a `"` of its own in single ones.
+fn quoted(option: &str) -> String {
+    if !option.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+        return option.to_string();
     }
-    (cfg!(windows) && !dir.contains('"')).then(|| format!("\"{REGISTRY}{dir}\""))
+    let mut out = String::new();
+    for (i, run) in option.split('"').enumerate() {
+        if i > 0 {
+            out.push_str("'\"'");
+        }
+        if !run.is_empty() {
+            out.push('"');
+            out.push_str(run);
+            out.push('"');
+        }
+    }
+    out
 }
 
 /// `JAVA_TOOL_OPTIONS`' words as the JVM splits them: at white space
@@ -206,27 +225,39 @@ mod tests {
             tool_options(Some(&both), false, None),
             Some("-Xmx2g".into())
         );
-        #[cfg(not(windows))]
-        assert_eq!(registry_option(Path::new("/Users/a b/cache")), None);
-        // Windows: a folder with a space (a user name with one) is said as
+        // A folder with a space (a Windows user name with one) is said as
         // one quoted word, which the JVM reads whole; said once.
-        #[cfg(windows)]
-        {
-            let spaced = Path::new(r"C:\Users\a b\AppData\Local\weep\gradle-daemons");
-            let quoted = registry_option(spaced).unwrap();
+        let spaced = Path::new(r"C:\Users\a b\AppData\Local\weep\gradle-daemons");
+        let said = registry_option(spaced).unwrap();
+        assert_eq!(
+            said,
+            r#""-Dorg.gradle.daemon.registry.base=C:\Users\a b\AppData\Local\weep\gradle-daemons""#
+        );
+        let both = tool_options(Some("-Xmx2g"), true, Some(spaced)).unwrap();
+        assert_eq!(both, format!("-Xmx2g {ours} {said}"));
+        assert_eq!(tool_options(Some(&both), true, Some(spaced)).unwrap(), both);
+        assert_eq!(
+            tool_options(Some(&both), false, None),
+            Some("-Xmx2g".into())
+        );
+        // Either quote in the name, and both: each run in the quotes it
+        // does not hold, the word read back as the option.
+        for dir in [
+            "/Users/o'brien/cache",
+            "/c/a \"b\" c",
+            "/c/it's \"x\"",
+            "/c/\"",
+            "/c/a\tb",
+        ] {
+            let said = registry_option(Path::new(dir)).unwrap();
+            assert_eq!(words(&said), vec![said.clone()], "{dir}");
+            assert_eq!(unquoted(&said), format!("{REGISTRY}{dir}"));
+            let both = tool_options(None, true, Some(Path::new(dir))).unwrap();
             assert_eq!(
-                quoted,
-                r#""-Dorg.gradle.daemon.registry.base=C:\Users\a b\AppData\Local\weep\gradle-daemons""#
+                tool_options(Some(&both), true, Some(Path::new(dir))),
+                Some(both.clone())
             );
-            let both = tool_options(Some("-Xmx2g"), true, Some(spaced)).unwrap();
-            assert_eq!(both, format!("-Xmx2g {ours} {quoted}"));
-            assert_eq!(tool_options(Some(&both), true, Some(spaced)).unwrap(), both);
-            assert_eq!(
-                tool_options(Some(&both), false, None),
-                Some("-Xmx2g".into())
-            );
-            let o = Path::new(r"C:\Users\o'brien\AppData\Local\weep\gradle-daemons");
-            assert!(registry_option(o).unwrap().starts_with('"'));
+            assert_eq!(tool_options(Some(&both), false, None), None);
         }
         // A user's own quoted option is one word, kept as written.
         assert_eq!(
@@ -239,5 +270,67 @@ mod tests {
         assert!(named[0].1.as_deref().unwrap().contains(&ours));
         let online = crate::environment_of("jvm.online");
         assert!(!online[0].1.as_deref().unwrap_or_default().contains(&ours));
+    }
+
+    /// A real JVM reads the quoted word whole (`WEEP_TEST_JDK` names a
+    /// JDK's home, else `PATH`'s `java`; skipped without one): a registry
+    /// folder with a space, with either quote and with both arrives as the
+    /// system property, the guard's other option beside it, and the user's
+    /// own options stay. And an `@argfile` there is no way out: the JVM
+    /// does not start.
+    #[test]
+    fn a_real_jvm_reads_a_registry_folder_with_white_space() {
+        let java = std::env::var_os("WEEP_TEST_JDK")
+            .map(|home| PathBuf::from(home).join("bin").join("java"))
+            .or_else(|| {
+                // macOS' `/usr/bin/java` is there without a JDK, and fails.
+                crate::find_on("java", std::env::var_os("PATH").as_deref()).filter(|java| {
+                    std::process::Command::new(java)
+                        .arg("-version")
+                        .output()
+                        .is_ok_and(|out| out.status.success())
+                })
+            });
+        let Some(java) = java else {
+            eprintln!("skipped: no JDK (WEEP_TEST_JDK, or a java on PATH)");
+            return;
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = |options: &str| {
+            let out = std::process::Command::new(&java)
+                .args(["-XshowSettings:properties", "-version"])
+                .env("JAVA_TOOL_OPTIONS", options)
+                .output()
+                .unwrap();
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+        let user = format!("-Duser.home={} -Dweep.test.own=1", home.display());
+        let names: &[&str] = if cfg!(windows) {
+            &["a b", "o'brien", "a b 'c'"]
+        } else {
+            &["a b", "o'brien", "say \"x\"", "it's \"a  b\""]
+        };
+        for name in names {
+            let dir = scratch.path().join(name).join("gradle-daemons");
+            let options = tool_options(Some(&user), true, Some(&dir)).unwrap();
+            let (started, text) = settings(&options);
+            assert!(started, "{options}: {text}");
+            let line = format!(
+                "org.gradle.daemon.registry.base = {}",
+                dir.to_str().unwrap()
+            );
+            assert!(text.lines().any(|l| l.trim() == line), "{options}: {text}");
+            assert!(text.contains(&format!("jdk.net.hosts.file = {NO_HOSTS}")));
+            assert!(text.contains("weep.test.own = 1"));
+        }
+        let file = scratch.path().join("options");
+        std::fs::write(&file, "-Dweep.test.own=2\n").unwrap();
+        let (started, text) = settings(&format!("{user} @{}", file.display()));
+        assert!(!started && text.contains("Unrecognized option"), "{text}");
     }
 }

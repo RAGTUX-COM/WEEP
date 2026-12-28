@@ -50,6 +50,8 @@ use weep_search::{counter, result_rows, FileMatches, ResultRow};
 /// How long an open file rests after an edit before it is scanned again
 /// (estimate, `docs/fleet-probe.md`, "M12: the TODO tool").
 const RESCAN_MS: u64 = 300;
+/// The tui skin's button on the heading's rule.
+const TUI_REFRESH: &str = "[Refresh]";
 
 #[derive(Clone, Debug)]
 pub enum TodoEvent {
@@ -526,13 +528,14 @@ impl TodoTool {
             .text_color(theme.icon_primary)
             .hover(|s| s.bg(theme.list_bg_hovered))
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-            .child("[Refresh]");
+            .child(TUI_REFRESH);
         let heading = skin::section(
             cell,
             cols,
             if counter.is_empty() {
                 Vec::new()
             } else {
+                let counter = skin::section_title(&counter, cols, Cell::text_cols(TUI_REFRESH));
                 vec![skin::title(counter, counter_color)]
             },
             theme.border,

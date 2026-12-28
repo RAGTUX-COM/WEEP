@@ -3,7 +3,9 @@
 //! `weep-run`, the Run & Debug popup (`run-and-debug`), `run/run-in-context`
 //! (the configuration at the caret in run.json, or of the source file's run
 //! icon on the caret's row, else the last run),
-//! `run/rerun`, `stop-run-configurations` and `run/stop`, the gutter's run
+//! `run/rerun`, `stop-run-configurations` and `run/stop` (which run they
+//! mean among the run tabs and the Tests tool's: [`to_rerun`],
+//! [`to_stop`]), the gutter's run
 //! icons, "Edit Run Configurations..." and `run/delete-configuration`; one
 //! run tool tab per started configuration in the bottom panel. The popup's
 //! Debug button and Alt+Enter hand a row to `debug.rs` (M8), whose session
@@ -99,36 +101,60 @@ fn stop_and_rerun_question(name: &str) -> (String, String) {
     )
 }
 
-/// What `run/rerun` and `run/stop` act on (M9: the Tests tool has a run of
-/// its own beside the run tabs).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RunTarget {
-    /// The Tests tool's run.
-    Tests,
-    /// The run tab the bottom panel shows.
-    ShownRun,
-    /// The latest run tab, shown or not.
-    LastRun,
-    /// Nothing that ran: `run/rerun` runs in context instead.
-    None,
+/// The title a start that cannot be made is said under.
+fn cannot(then: Option<Then>) -> &'static str {
+    match then {
+        Some(Then::Debug) => "Cannot debug",
+        _ => "Cannot run",
+    }
 }
 
-/// Which it is. The Tests tool comes first while it has the keyboard and
-/// can do what is asked (`tests_focused`); then the shown run tab; then the
-/// Tests tool when a panel shows it (`tests_shown`, also only when it can);
-/// then the latest run tab, if the action wants one.
-fn run_target(tests_focused: bool, run_shown: bool, tests_shown: bool, any_run: bool) -> RunTarget {
-    if tests_focused {
-        RunTarget::Tests
-    } else if run_shown {
-        RunTarget::ShownRun
-    } else if tests_shown {
-        RunTarget::Tests
-    } else if any_run {
-        RunTarget::LastRun
-    } else {
-        RunTarget::None
-    }
+/// A run `run/rerun` and `run/stop` can act on: a run tab (a
+/// configuration's, a debug session's, a coverage run's), or the Tests
+/// tool's run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunId {
+    Tab(usize),
+    Tests,
+}
+
+/// One as it is when the action is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RunNow {
+    id: RunId,
+    /// Its last start among all of them (`run_tool::next_start`).
+    started: u64,
+    running: bool,
+    /// It has the keyboard.
+    focused: bool,
+    /// It is on screen: the front tab of an open panel or of a split.
+    shown: bool,
+}
+
+/// What `run/rerun` starts again: the run with the keyboard, else the one
+/// on screen started last, else the one started last of all, whatever its
+/// kind. A start is the user's: a chain's later step and a run that fell
+/// back to another form by itself are none.
+fn to_rerun(runs: &[RunNow]) -> Option<RunId> {
+    let last = |of: &dyn Fn(&&RunNow) -> bool| runs.iter().filter(of).max_by_key(|r| r.started);
+    last(&|r| r.focused)
+        .or_else(|| last(&|r| r.shown))
+        .or_else(|| last(&|_| true))
+        .map(|r| r.id)
+}
+
+/// What `run/stop` ends: the same order among those still running. But
+/// with an ended run on screen and none running there, nothing: a second
+/// press never ends what the user does not see.
+fn to_stop(runs: &[RunNow]) -> Option<RunId> {
+    let at_hand = |r: &RunNow| r.focused || r.shown;
+    let seen = runs.iter().any(at_hand);
+    let going: Vec<RunNow> = runs
+        .iter()
+        .filter(|r| r.running && (at_hand(r) || !seen))
+        .copied()
+        .collect();
+    to_rerun(&going)
 }
 
 /// What a gutter run icon stands for.
@@ -326,6 +352,14 @@ impl Workspace {
         if config.kind == weep_run::dotnet::BUILD {
             Self::dotnet_build_settings(&mut command, cx);
         }
+        // The HTTP client: the workspace's chosen environment and the
+        // user's own `weep.http.*` keys on a `weep.http` row's call.
+        if weep_run::http::is_row(&config.kind) {
+            weep_run::http::apply(&mut command, &self.http_start(cx));
+        }
+        // Docker: the program the user's own settings name.
+        let docker = Self::settings(cx).docker_executable_path();
+        weep_run::docker::apply(&config.kind, &mut command, docker);
         Ok(command)
     }
 
@@ -340,10 +374,17 @@ impl Workspace {
         let mut configs = self.run_configurations(cx)?;
         // The row as the file has it, else (edited meanwhile) by name, else
         // on its own after the file's rows.
+        // (one with arguments or an answer given at its start stays as it
+        // is: the file's own would ask again).
+        let asks = |c: &RunConfig| crate::pack::run_asks(c, &self.root).is_some();
         let target = configs
             .iter()
             .position(|c| c == config)
-            .or_else(|| configs.iter().position(|c| c.name == config.name))
+            .or_else(|| {
+                configs
+                    .iter()
+                    .position(|c| c.name == config.name && !asks(c))
+            })
             .unwrap_or_else(|| {
                 configs.push(config.clone());
                 configs.len() - 1
@@ -366,41 +407,119 @@ impl Workspace {
             .collect()
     }
 
+    /// What every start and every rerun of `config` goes through before
+    /// anything runs: its toolchain found again, its refusal to be
+    /// debugged, its chain ordered from run.json as it is now, every
+    /// command resolved with the settings and the choices as they are now,
+    /// and the request files the chain sends from written. The chain (less
+    /// `config` where `then` starts it) and its steps.
+    fn prepare_run(
+        &mut self,
+        config: &RunConfig,
+        then: Option<Then>,
+        cx: &mut Context<Self>,
+    ) -> Result<(Vec<RunConfig>, Vec<RunStep>), String> {
+        self.toolchains_before_start(cx);
+        if then == Some(Then::Debug) {
+            if let Some(refusal) = self.debug_refusal(config, cx) {
+                return Err(refusal);
+            }
+        }
+        let mut chain = self.plan_chain(config, cx)?;
+        if then.is_some() {
+            chain.pop();
+        }
+        let steps = self.chain_steps(&chain, cx)?;
+        // The HTTP client: the launcher reads the files.
+        self.http_save_request_files(&steps, cx)?;
+        Ok((chain, steps))
+    }
+
     /// Starts `config` after its dependencies; debugs it or runs its
     /// tests after them when `then` says (its own refusals checked first).
-    /// Whether it started.
+    /// Whether it started or waits on what it asks first
+    /// (`pack::run_asks`).
     pub(super) fn launch_chain(
         &mut self,
         config: &RunConfig,
         then: Option<Then>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.toolchains_before_start(cx);
-        let debug = then == Some(Then::Debug);
-        let title = if debug { "Cannot debug" } else { "Cannot run" };
-        let refusal = if debug {
-            self.debug_refusal(config, cx)
-        } else {
-            None
+        let Some(ask) = crate::pack::run_asks(config, &self.root) else {
+            return self.launch_answered(config, config, then, cx);
         };
-        let planned = match refusal {
-            Some(e) => Err(e),
-            None => self.plan_chain(config, cx).and_then(|mut chain| {
-                if then.is_some() {
-                    chain.pop();
+        let kept = config.clone();
+        self.ask_run(ask, config, cx, move |this, config, cx| {
+            this.launch_answered(&kept, &config, then, cx);
+        });
+        true
+    }
+
+    /// Asks what a start of `config` must know: its arguments in the
+    /// prompt, which starts the row they make; whether to run it in
+    /// Fleet's confirm dialog, `yes` then given the row with the answer.
+    fn ask_run(
+        &mut self,
+        ask: crate::pack::RunAsk,
+        config: &RunConfig,
+        cx: &mut Context<Self>,
+        yes: impl FnOnce(&mut Self, RunConfig, &mut Context<Self>) + 'static,
+    ) {
+        match ask {
+            crate::pack::RunAsk::Arguments { hint, needs } => {
+                let kind = PromptKind::RunArguments {
+                    config: Box::new(config.clone()),
+                    hint: hint.into(),
+                    needs: needs.into(),
+                };
+                self.prompt_later(None, kind, Vec::new(), cx);
+            }
+            crate::pack::RunAsk::Confirm { title, message } => {
+                let answered = crate::pack::run_confirmed(config);
+                self.confirm(
+                    title,
+                    message.map(Into::into),
+                    vec![
+                        DialogButton::primary("Run"),
+                        DialogButton::secondary("Cancel"),
+                    ],
+                    cx,
+                    move |this, choice, cx| {
+                        if choice == 0 {
+                            yes(this, answered, cx);
+                        }
+                    },
+                );
+                // Enter cancels: its author wants it asked.
+                if let Some(dialog) = self.dialog.clone() {
+                    dialog.update(cx, |dialog, cx| dialog.focus_button(1, cx));
                 }
-                let steps = self.chain_steps(&chain, cx)?;
-                Ok((chain, steps))
-            }),
-        };
-        let (chain, steps) = match planned {
-            Ok(planned) => planned,
+            }
+        }
+    }
+
+    /// Starts `config`, `kept` with what it asks answered: a rerun of the
+    /// tab asks again.
+    fn launch_answered(
+        &mut self,
+        kept: &RunConfig,
+        config: &RunConfig,
+        then: Option<Then>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let debug = then == Some(Then::Debug);
+        let (chain, steps) = match self.prepare_run(config, then, cx) {
+            Ok(prepared) => prepared,
             Err(e) => {
-                self.notify_error(title, e, cx);
+                self.notify_error(cannot(then), e, cx);
                 return false;
             }
         };
-        let replan = (!config.depends_on.is_empty()).then(|| (config.clone(), then));
+        // A request is prepared again too: its file, the chosen
+        // environment and the settings may be others by then.
+        let again =
+            !config.depends_on.is_empty() || weep_run::http::is_row(&config.kind) || kept != config;
+        let replan = again.then(|| (kept.clone(), then));
         let then = then.map(|t| (config.clone(), t));
         let parallel: Vec<(&str, bool)> = chain
             .iter()
@@ -491,8 +610,9 @@ impl Workspace {
         }
     }
 
-    /// Rerun on a tab a `dependsOn` start made: the row ordered again from
-    /// run.json, in the same tab.
+    /// Rerun on a tab a `dependsOn` start or a request made: the row
+    /// prepared again as a start is ([`Workspace::prepare_run`]), in the
+    /// same tab.
     fn rerun_chain(
         &mut self,
         id: usize,
@@ -500,25 +620,34 @@ impl Workspace {
         then: Option<Then>,
         cx: &mut Context<Self>,
     ) {
-        let planned = self.plan_chain(&config, cx).and_then(|mut chain| {
-            if then.is_some() {
-                chain.pop();
-            }
-            self.chain_steps(&chain, cx)
+        let Some(ask) = crate::pack::run_asks(&config, &self.root) else {
+            return self.rerun_answered(id, config, None, then, cx);
+        };
+        let kept = config.clone();
+        self.ask_run(ask, &config, cx, move |this, answered, cx| {
+            this.rerun_answered(id, kept, Some(answered), then, cx)
         });
-        match planned {
-            Ok(steps) => {
+    }
+
+    fn rerun_answered(
+        &mut self,
+        id: usize,
+        config: RunConfig,
+        answered: Option<RunConfig>,
+        then: Option<Then>,
+        cx: &mut Context<Self>,
+    ) {
+        let prepared = self.http_row_now(&config, cx).and_then(|config| {
+            let run = answered.as_ref().unwrap_or(&config);
+            let (_, steps) = self.prepare_run(run, then, cx)?;
+            Ok((self.http_started(config, cx), steps))
+        });
+        match prepared {
+            Ok((config, steps)) => {
                 let after = then.map(|t| (config.clone(), t));
                 self.put_steps(id, steps, Some((config, then)), after, cx);
             }
-            Err(e) => {
-                let title = if then == Some(Then::Debug) {
-                    "Cannot debug"
-                } else {
-                    "Cannot run"
-                };
-                self.notify_error(title, e, cx);
-            }
+            Err(e) => self.notify_error(cannot(then), e, cx),
         }
     }
 
@@ -566,13 +695,14 @@ impl Workspace {
         self.add_run_tab(view, cx);
     }
 
-    fn add_run_tab(&mut self, view: Entity<RunView>, cx: &mut Context<Self>) {
+    /// Its id.
+    pub(super) fn add_run_tab(&mut self, view: Entity<RunView>, cx: &mut Context<Self>) -> usize {
         let id = self.next_run;
         self.next_run += 1;
         cx.subscribe(
             &view,
             move |this, view, event: &RunViewEvent, cx| match event {
-                RunViewEvent::Exited(_) => {
+                RunViewEvent::Exited(code) => {
                     // M12: a build's messages for the Problems tool.
                     this.problems_from_run(&view, cx);
                     // C and C++: a CMake row's configure leaves the reply
@@ -586,7 +716,18 @@ impl Workspace {
                     // The Java and Kotlin pack: a reload's or a download's
                     // end is told to the server that imports the project.
                     if installed {
-                        this.servers_import_again();
+                        this.import_projects_again(cx);
+                    }
+                    // The C# and F# pack: a server that loaded a project
+                    // without its packages does not see them come.
+                    let restoring = view
+                        .read(cx)
+                        .step_command()
+                        .filter(|c| weep_run::dotnet::restores(&c.program, &c.args))
+                        .filter(|_| *code == Some(0))
+                        .cloned();
+                    if let Some(command) = restoring {
+                        this.servers_after_restore(&command, cx);
                     }
                     cx.notify()
                 }
@@ -595,6 +736,7 @@ impl Workspace {
                 }
                 // M9: the cargo lane's (`workspace/cargo.rs`).
                 RunViewEvent::ApplyFix(request) => this.apply_compiler_fix(request.clone(), cx),
+                RunViewEvent::RerunJob => this.coverage_again(cx),
                 RunViewEvent::Rerun { config, then } => {
                     this.rerun_chain(id, config.clone(), *then, cx)
                 }
@@ -620,6 +762,9 @@ impl Workspace {
                 RunViewEvent::Said(text) => {
                     this.notify_restorable(Level::Info, "The run failed", text.clone(), cx)
                 }
+                // What a step that ended offered was clicked: a request's
+                // response opened as a document (`workspace/http.rs`).
+                RunViewEvent::Offered => this.http_open_response(&view, cx),
             },
         )
         .detach();
@@ -641,11 +786,12 @@ impl Workspace {
         panel.open = true;
         self.chooser = None;
         self.show_run_tab(id, cx);
+        id
     }
 
     /// Shows run tab `id` in the bottom panel and gives it the focus (batch
     /// 11: the tab turns blue as the run starts).
-    fn show_run_tab(&mut self, id: usize, cx: &mut Context<Self>) {
+    pub(super) fn show_run_tab(&mut self, id: usize, cx: &mut Context<Self>) {
         // The run's tab may have been dragged: among the editor's tabs it
         // is shown there, in another panel or half there.
         let this = |t: &ToolTab| t.tool == Tool::Run && t.instance == id;
@@ -677,7 +823,7 @@ impl Workspace {
     }
 
     /// The run tab the bottom panel shows, when it is one.
-    fn active_run(&self, cx: &App) -> Option<Entity<RunView>> {
+    pub(super) fn active_run(&self, cx: &App) -> Option<Entity<RunView>> {
         let panel = self.panel(Side::Bottom);
         let tab = panel.tools.get(panel.active)?;
         if tab.tool != Tool::Run {
@@ -911,11 +1057,8 @@ impl Workspace {
             let Some(line) = self.write_offered_run(&config, cx) else {
                 return;
             };
-            self.open_path(self.run_file().write.clone(), false, cx);
-            if let Some(editor) = self.active_editor().cloned() {
-                editor.update(cx, |e, cx| e.goto(line, 0, cx));
-            }
-            self.focus_active_editor(cx);
+            let path = self.run_file().write.clone();
+            self.show_run_line(&path, Some(line), cx);
             return;
         }
         let file = self.run_file();
@@ -934,13 +1077,19 @@ impl Workspace {
             self.files_changed(cx);
         }
         let line = ix.and_then(|ix| self.run_configurations(cx).ok()?.get(ix)?.line);
-        self.open_path(path, false, cx);
-        if let Some(line) = line {
-            if let Some(editor) = self.active_editor().cloned() {
-                editor.update(cx, |e, cx| e.goto(line, 0, cx));
+        self.show_run_line(&path, line, cx);
+    }
+
+    /// Opens the run file, its editor taking the focus, the caret on `line`.
+    fn show_run_line(&mut self, path: &Path, line: Option<usize>, cx: &mut Context<Self>) {
+        let place = |e: &mut EditorView, cx: &mut Context<EditorView>| {
+            if let Some(line) = line {
+                e.goto(line, 0, cx);
             }
+        };
+        if let Some(handle) = self.open_at(path, false, cx, place) {
+            self.focus_later(handle, cx);
         }
-        self.focus_active_editor(cx);
     }
 
     pub(super) fn run_edit_configurations(
@@ -1013,7 +1162,11 @@ impl Workspace {
                 return;
             }
         }
-        let at_caret = self.run_icon_at_caret(cx).map(|g| g.config);
+        // In a request file, the request the caret is in.
+        let at_caret = self
+            .run_icon_at_caret(cx)
+            .map(|g| g.config)
+            .or_else(|| self.http_request_at_caret(cx));
         if let Some(config) = at_caret.or_else(|| self.run_icons.last_run.clone()) {
             self.run_generated(config, cx);
             return;
@@ -1049,51 +1202,70 @@ impl Workspace {
             .or(if configs.is_empty() { None } else { Some(0) })
     }
 
-    /// `run/rerun` (Ctrl+Alt+R): the shown run tab's command again in the
-    /// same tab (batch 11), else the last run.
+    /// Whether a tool tab is on screen: the front one of an open panel's
+    /// half, or of a split.
+    pub(super) fn in_front(&self, this: impl Fn(&ToolTab) -> bool) -> bool {
+        let front = |h: &Half| h.tools.get(h.active).is_some_and(&this);
+        self.panels
+            .iter()
+            .any(|p| p.open && p.halves.iter().any(front))
+            || self
+                .hosted_tool(&this)
+                .is_some_and(|(p, ix)| self.panes[p].active == Some(ix))
+    }
+
+    /// Every run there is, for `run/rerun` and `run/stop`.
+    fn runs_now(&self, window: &Window, cx: &App) -> Vec<RunNow> {
+        let mut runs: Vec<RunNow> = self
+            .runs
+            .iter()
+            .map(|(id, view)| {
+                let v = view.read(cx);
+                RunNow {
+                    id: RunId::Tab(*id),
+                    started: v.started(),
+                    running: v.running(cx),
+                    focused: v.focus_handle(cx).contains_focused(window, cx),
+                    shown: self.in_front(|t| t.tool == Tool::Run && t.instance == *id),
+                }
+            })
+            .collect();
+        let tests = self.rust_tools.tests.read(cx);
+        if tests.can_rerun() {
+            runs.push(RunNow {
+                id: RunId::Tests,
+                started: tests.started(),
+                running: tests.running(),
+                focused: tests.focus_handle(cx).contains_focused(window, cx),
+                shown: self.in_front(|t| t.tool == Tool::Tests),
+            });
+        }
+        runs
+    }
+
+    /// `run/rerun` (Ctrl+Alt+R): the run at hand or the last one again, in
+    /// its own place ([`to_rerun`]; batch 11: the shown tab's).
     pub(super) fn rerun(&mut self, _: &Rerun, window: &mut Window, cx: &mut Context<Self>) {
-        // M9: the Tests tool's run when that is what the user is at.
-        let tests = self.rust_tools.tests.clone();
-        let (focused, shown) = self.tests_tool_at(window, cx);
-        let can = tests.read(cx).can_rerun();
-        let target = run_target(
-            focused && can,
-            self.active_run(cx).is_some(),
-            shown && can,
-            !self.runs.is_empty(),
-        );
-        match target {
-            RunTarget::Tests => tests.update(cx, |t, cx| t.rerun(cx)),
-            RunTarget::ShownRun => {
-                if let Some(view) = self.active_run(cx) {
+        match to_rerun(&self.runs_now(window, cx)) {
+            Some(RunId::Tests) => {
+                let tests = self.rust_tools.tests.clone();
+                tests.update(cx, |t, cx| t.rerun(cx));
+                // Without the focus, as any start of tests.
+                self.reveal_tests_tool(cx);
+            }
+            Some(RunId::Tab(id)) => {
+                if let Some(view) = self.run_view(id).cloned() {
+                    let at_hand = self.active_run(cx).as_ref() == Some(&view)
+                        || view.focus_handle(cx).contains_focused(window, cx);
                     view.update(cx, |v, cx| v.restart(cx));
+                    if !at_hand {
+                        self.show_run_tab(id, cx);
+                    }
                     cx.notify();
                 }
             }
-            RunTarget::LastRun => {
-                if let Some((id, view)) = self.runs.last().cloned() {
-                    view.update(cx, |v, cx| v.restart(cx));
-                    self.show_run_tab(id, cx);
-                }
-            }
-            RunTarget::None => self.run_in_context(&RunInContext, window, cx),
+            None => self.run_in_context(&RunInContext, window, cx),
         }
-    }
-
-    /// Whether the Tests tool has the keyboard, and whether it is the tab
-    /// an open panel shows.
-    fn tests_tool_at(&self, window: &Window, cx: &App) -> (bool, bool) {
-        let focused = self
-            .rust_tools
-            .tests
-            .read(cx)
-            .focus_handle(cx)
-            .contains_focused(window, cx);
-        let shown = self.panels.iter().any(|p| {
-            let shows = |h: &Half| h.tools.get(h.active).map(|t| t.tool) == Some(Tool::Tests);
-            p.open && p.halves.iter().any(shows)
-        });
-        (focused, shown)
     }
 
     /// `stop-run-configurations`: every running process.
@@ -1111,27 +1283,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// `run/stop`: the shown run tab's process.
+    /// `run/stop`: the run at hand, else the last one still running
+    /// ([`to_stop`]).
     pub(super) fn run_stop(&mut self, _: &RunStop, window: &mut Window, cx: &mut Context<Self>) {
-        // M9: the Tests tool's run when that is what the user is at.
-        let tests = self.rust_tools.tests.clone();
-        let (focused, shown) = self.tests_tool_at(window, cx);
-        let running = tests.read(cx).running();
-        let target = run_target(
-            focused && running,
-            self.active_run(cx).is_some(),
-            shown && running,
-            false,
-        );
-        match target {
-            RunTarget::Tests => tests.update(cx, |t, cx| t.stop(cx)),
-            RunTarget::ShownRun => {
-                if let Some(view) = self.active_run(cx) {
+        match to_stop(&self.runs_now(window, cx)) {
+            Some(RunId::Tests) => {
+                let tests = self.rust_tools.tests.clone();
+                tests.update(cx, |t, cx| t.stop(cx));
+            }
+            Some(RunId::Tab(id)) => {
+                if let Some(view) = self.run_view(id).cloned() {
                     view.update(cx, |v, cx| v.stop(cx));
                     cx.notify();
                 }
             }
-            RunTarget::LastRun | RunTarget::None => {}
+            None => {}
         }
     }
 
@@ -1162,18 +1328,70 @@ pub(crate) fn extra_python_paths(
 mod tests {
     use super::*;
 
-    /// M9: `run/rerun` and `run/stop` between the Tests tool and the run tabs.
+    fn now(id: RunId, started: u64, state: &str) -> RunNow {
+        RunNow {
+            id,
+            started,
+            running: state.contains("running"),
+            focused: state.contains("focused"),
+            shown: state.contains("shown"),
+        }
+    }
+
+    /// Run tabs, debug sessions (run tabs too), coverage runs and the Tests
+    /// tool's run, mixed.
     #[test]
-    fn rerun_and_stop_go_to_what_the_user_is_at() {
-        // The Tests tool has the keyboard: its run, whatever else shows.
-        assert_eq!(run_target(true, true, true, true), RunTarget::Tests);
-        // A run tab shows and the Tests tool is elsewhere, unfocused.
-        assert_eq!(run_target(false, true, true, true), RunTarget::ShownRun);
-        // Only the Tests tool shows (the editor has the keyboard).
-        assert_eq!(run_target(false, false, true, true), RunTarget::Tests);
-        // Neither shows: the latest run tab, else nothing.
-        assert_eq!(run_target(false, false, false, true), RunTarget::LastRun);
-        assert_eq!(run_target(false, false, false, false), RunTarget::None);
+    fn rerun_goes_to_the_run_at_hand_then_to_the_last_started() {
+        use RunId::*;
+        // Nothing ran.
+        assert_eq!(to_rerun(&[]), None);
+        // Neither on screen: the last started, whichever kind it is, not
+        // the last opened tab.
+        let runs = [now(Tab(1), 5, ""), now(Tab(2), 3, ""), now(Tests, 4, "")];
+        assert_eq!(to_rerun(&runs), Some(Tab(1)));
+        let runs = [now(Tab(1), 1, "running"), now(Tests, 2, "")];
+        assert_eq!(to_rerun(&runs), Some(Tests));
+        // On screen: that one, though another started later.
+        let runs = [now(Tab(1), 1, "shown"), now(Tests, 2, "")];
+        assert_eq!(to_rerun(&runs), Some(Tab(1)));
+        let runs = [now(Tab(1), 2, ""), now(Tests, 1, "shown")];
+        assert_eq!(to_rerun(&runs), Some(Tests));
+        // Both on screen: the later started.
+        let runs = [now(Tab(1), 1, "shown"), now(Tests, 2, "shown")];
+        assert_eq!(to_rerun(&runs), Some(Tests));
+        // The keyboard comes before both.
+        let runs = [now(Tab(1), 1, "shown focused"), now(Tests, 2, "shown")];
+        assert_eq!(to_rerun(&runs), Some(Tab(1)));
+    }
+
+    #[test]
+    fn stop_goes_to_what_runs_at_hand_and_never_past_an_ended_one() {
+        use RunId::*;
+        // The run on screen that still runs, not the ended one beside it.
+        let runs = [now(Tab(1), 2, "shown"), now(Tests, 1, "shown running")];
+        assert_eq!(to_stop(&runs), Some(Tests));
+        let runs = [
+            now(Tab(1), 1, "shown focused"),
+            now(Tests, 2, "shown running"),
+        ];
+        assert_eq!(to_stop(&runs), Some(Tests));
+        // The keyboard before the later started.
+        let runs = [
+            now(Tab(1), 1, "shown focused running"),
+            now(Tests, 2, "shown running"),
+        ];
+        assert_eq!(to_stop(&runs), Some(Tab(1)));
+        // None on screen: the last started of those running.
+        let runs = [
+            now(Tab(1), 1, "running"),
+            now(Tests, 2, "running"),
+            now(Tab(2), 3, ""),
+        ];
+        assert_eq!(to_stop(&runs), Some(Tests));
+        // An ended one on screen: the hidden server goes on.
+        let runs = [now(Tab(1), 1, "running"), now(Tests, 2, "shown")];
+        assert_eq!(to_stop(&runs), None);
+        assert_eq!(to_stop(&[now(Tests, 1, "")]), None);
     }
 
     fn tab(id: usize, running: Option<&str>, start_name: &str) -> TabNow {

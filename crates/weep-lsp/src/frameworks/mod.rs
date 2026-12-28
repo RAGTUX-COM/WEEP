@@ -12,6 +12,7 @@
 //! `npm_config_cache` makes one.
 
 mod astro;
+mod several;
 mod svelte;
 mod tailwind;
 mod vue;

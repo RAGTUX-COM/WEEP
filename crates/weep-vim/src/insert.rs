@@ -204,7 +204,7 @@ impl Exec<'_> {
         if key.is_ctrl('w') || key.is_ctrl('u') {
             let word = key.is_ctrl('w');
             let b = &*self.buf;
-            let edits: Vec<(Range<usize>, String, usize)> = self
+            let pieces: Vec<Range<usize>> = self
                 .heads()
                 .into_iter()
                 .map(|h| {
@@ -231,10 +231,21 @@ impl Exec<'_> {
                             start
                         }
                     };
-                    (from..h, String::new(), 0)
+                    from..h
                 })
                 .collect();
-            let p = self.primary();
+            // Carets in one word take it once, and are one caret then.
+            let mut p = 0;
+            let mut edits: Vec<(Range<usize>, String, usize)> = Vec::new();
+            for (i, piece) in pieces.into_iter().enumerate() {
+                match edits.last_mut() {
+                    Some((last, _, _)) if piece.start < last.end => last.end = piece.end,
+                    _ => edits.push((piece, String::new(), 0)),
+                }
+                if i == self.primary() {
+                    p = edits.len() - 1;
+                }
+            }
             self.cur.replace_ranges_with_carets(self.buf, edits, p);
             self.cur.commit();
             return true;

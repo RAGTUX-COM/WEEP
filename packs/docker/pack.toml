@@ -1,0 +1,6 @@
+# A bundled pack (`docs/plugins.md`): Dockerfiles and Compose files
+# (`docs/docker.md`), in the format a third party writes.
+id = "docker"
+name = "Docker"
+version = "0.1.0"
+description = "Dockerfiles and Compose files: the Dockerfile grammar, comments, build, run and compose configurations"

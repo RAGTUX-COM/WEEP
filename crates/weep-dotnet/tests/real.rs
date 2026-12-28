@@ -16,6 +16,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use weep_cargo::command::Unwatched;
 use weep_run::{Event, Run, RunConfig};
 
 const NUGET_CONFIG: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<configuration>\n  <packageSources>\n    <clear />\n  </packageSources>\n</configuration>\n";
@@ -234,7 +235,7 @@ fn a_solution_is_built_restored_covered_against_the_real_sdk() {
     let tool = weep_dotnet::build_tool("dotnet").unwrap();
     let coverer = tool.coverage.unwrap();
     let all: Vec<String> = coverer.all.1.iter().map(|a| a.to_string()).collect();
-    let coverage = (coverer.run)(root, None, &all).unwrap();
+    let coverage = (coverer.run)(root, None, &all, &Unwatched).unwrap();
     assert_eq!(coverage.tests_failed, None);
     let file = coverage
         .files
@@ -256,7 +257,7 @@ fn a_solution_is_built_restored_covered_against_the_real_sdk() {
     let args = (coverer.args)(&json!({"type": "dotnet-test-experimental", "name": "t",
         "path": "tests/Lib.Tests/Lib.Tests.csproj", "testId": "Lib.Tests.CalcTests.Adds"}))
     .unwrap();
-    let one = (coverer.run)(root, None, &args).unwrap();
+    let one = (coverer.run)(root, None, &args, &Unwatched).unwrap();
     let file = one
         .files
         .iter()
@@ -279,7 +280,7 @@ fn a_solution_is_built_restored_covered_against_the_real_sdk() {
     assert!(!text.contains("coverlet.collector"), "{text}");
     let (lines, code, _) = run(launch(&sln, "restore"), root, &folder);
     assert_eq!(code, Some(0), "{lines:#?}");
-    let said = (coverer.run)(root, None, &all).unwrap_err();
+    let said = (coverer.run)(root, None, &all, &Unwatched).unwrap_err();
     assert!(said.contains("package coverlet.collector"), "{said}");
 
     // An SDK that is nowhere: the line gets the resolver's switch, MSBuild

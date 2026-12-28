@@ -58,6 +58,69 @@ and Win32 as Wine has them; nothing about Windows' own behaviour.
 - The app's own tests, `tools/windows/cross.sh test -p weep --bins`: 895 passed (py_debug's
   two among them, after their expected paths were joined as Windows joins them).
 
+### 2026-12-24: the warnings, the script, the day's gpui-free crates
+
+From Linux, `int/2026-12-24` at `28486327` and the lane `clippy-wine` on it (rustc 1.100,
+MinGW-w64 13 and Wine from nixpkgs).
+
+- The script: it failed at `aws-lc-sys` (`sched.h` not found; ureq 3.6 brings aws-lc-rs) until
+  `CFLAGS_x86_64_pc_windows_gnu` named MinGW's pthreads headers; it sets that itself now, from
+  the same `windows.pthreads` whose library it already linked. With no source tarball of the
+  rustc in the store it ended without its message (`ls` failing under `pipefail`); now it
+  fetches `rustc.src` when `<nixpkgs>`' rustc is the one in use and else names the command
+  that fetches the tarball (the message was seen with a made-up version; the fetch itself was
+  not run through the script, as this machine has the tarball).
+- `tools/windows/cross.sh check --workspace --all-targets` and `… clippy --workspace
+  --all-targets`, with nothing in the environment: both compile, the app included, and print
+  no warning (before: 38 on the cross clippy, 35 on Linux's `cargo clippy --workspace
+  --all-targets`, 39 places between them; Linux's prints none now either). Where the
+  code stays as it was, an `allow` on the item says why: mostly long types and other matters
+  of style, and two more. rustls 0.23.48 deprecates ring's `default_provider` (`weep-db`'s
+  `tls.rs`; the other provider is aws-lc-rs', which ureq 3.6 links already; changing it is
+  the owner's choice), and clippy's `missing_const_for_thread_local` asks windows-gnu for
+  the `const` that is there (`focus_cycle.rs`, `list.rs`).
+- `tools/windows/cross.sh test -p weep-http -p weep-helix -p weep-repl -p weep-toolchain
+  -p weep-pyproject -p weep-terminal -p weep-lang -p weep-pack -p weep-settings -p weep-run
+  --no-fail-fast -- --nocapture` (libraries, integration and doc tests; a skipped test counts
+  as passed, and says so only with `--nocapture`), after the two fixes below:
+
+| Crate | Passed | Failed, and why | Skipped inside (no such tool in the Wine prefix) |
+|---|---|---|---|
+| weep-http (lib, `server`) | 21, 9 | none (the 127.0.0.1 server's tests ran) | none |
+| weep-helix (lib, `app`, `real_hx`, `table`) | 9, 12, 1, 1 | none | 1 (`hx`); the shell keys' three rows are `cfg(unix)` |
+| weep-repl (lib; the history file's tests ran) | 47 | none | 11 (`python3`), 4 (F# Interactive: no .NET) |
+| weep-toolchain (lib) | 106 | 1, Wine's: `rust::this_machines_toolchains` (no Rust in the prefix) | 8 (`jvm::`' quoted `JAVA_TOOL_OPTIONS` among them: no JDK; `jvm::`' other test ran) |
+| weep-pyproject (lib, `installers`) | 58, 4 | none | 6, 4 |
+| weep-terminal (lib; `status` ran) | 64 | 1, Wine's: `terminal::tests::echoes_through_a_shell` (it takes PowerShell, and Wine's `powershell.exe` is a stub that prints nothing; with the stub out of the way it takes `cmd` and passes) | the PTY tests are `cfg(unix)` |
+| weep-lang (lib, `swap`) | 42, 1 | none | none |
+| weep-pack (lib, `reload`) | 39, 1 | 1, Wine's: `install::tests::an_update_over_a_folder_in_use…` (Wine renames a folder with a file open in it, Windows does not; Windows' CI runs it) | none |
+| weep-settings (lib) | 64 | none | none |
+| weep-run (lib, a doc test) | 341, 1 | 2, Wine's: `testing::tests::a_build_that_fails…` and `…reports_as_text_without_a_helper` start `cargo` (none in the prefix) | 52 |
+
+- Found and fixed, both the tests': `weep-run`'s `http::tests::a_row_resolves_to_the_launcher…`
+  expected Unix's join (`/w/api/a.http` where Windows joins `/w\api/a.http`); `weep-helix`'s
+  table ran its three shell rows through `sh`, `tr` and `grep`, now a `cfg(unix)` test of
+  their own. Nothing found in the code.
+
+### 2026-12-25: every crate's tests, the app's too
+
+`int/2026-12-24` at `95d49102`: `tools/windows/cross.sh test --workspace --exclude weep --tests`
+(2743 passed, 24 failed, a crate's shared modules counted once a test program) and
+`tools/windows/cross.sh test -p weep` (1085 passed, 3 failed; 1088 and none after the fixes).
+
+- Found and fixed, all the tests': an F# project's path without a drive
+  (`weep-lsp`, `a_loaded_project_that_was_not_restored_is_said`), a path compared as text
+  (`bookmarks.rs`) and a drive's letter in an address (`hierarchy_tool.rs`, two). They would
+  have failed on Windows' CI too.
+- Wine's, beside those in the tables above: `weep-cargo`'s tests that start `cargo`; two that ask
+  PowerShell, a stub there (`weep-lsp`, `a_servers_whole_tree_ends_with_it`; `weep-mcp`,
+  `the_server_listens_on_the_loopback_alone…`).
+- **Not settled**: `weep-http`'s `a_server_that_never_answers_ends_at_the_time_limit_or_a_cancel`.
+  A cancel is answered at once, but its thread waits on. Under Wine a socket shut down does not
+  wake a thread reading from it (seen with two bare `TcpStream`s; on Linux it wakes in 5 ms).
+  Whether Windows wakes it is for its CI to say. If not, the thread of a cancelled request stays
+  until the request's time limit, and nothing else of it.
+
 ## First, the tests CI leaves out
 
 - **Windows**, with Node.js, js-debug (on `PATH`, or WEEP's install from the notification)
@@ -572,6 +635,21 @@ Ctrl+C (a process group's SIGINT, as Linux), and `sys_platform == "darwin"` for 
 Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100): the console and its Ctrl+C in the app;
 the rest by the library tests only.
 
+14. The console's history and completion (2026-12-24, `docs/python.md`). Run two entries, quit
+    WEEP, start it, open a console: Up brings them back. The file is
+    `%APPDATA%\weep\console-history\python\<folder>-<hash>.txt` on Windows (the root `C:\Users\me\proj`
+    gives `proj-` and 16 hexadecimal digits: check the name is valid), `~/Library/Application Support/weep/...`
+    or wherever WEEP's config folder is on macOS. On Unix its mode is 0600; on Windows it has
+    the folder's ACL (nothing set: note whether `%APPDATA%` is the user's alone, as it is by
+    default). `"weep.console.keepHistory": false` in settings.json: no file grows. Then Tab
+    after `os.pa` (after `import os`): the list over the field, a name taken with Enter; on
+    Windows the driver's answer comes through the same pipes (CRLF must not reach the names:
+    look for a stray box or `\r` at a row's end). F# Interactive: Tab indents, the history file
+    under `console-history\fsharp`. A Hatch project with a `[[tool.hatch.envs.test.matrix]]`:
+    the Python tool lists `test.py3.12-…` rows, by `hatch env show`'s names.
+
+    Not looked at on either system.
+
 ## Packs and the pack index
 
 Windows:
@@ -844,7 +922,20 @@ Windows:
    `conditions_hit_counts_log_points_and_function_breakpoints` says it never does. The
    Debug tool needs the GUI: not looked at.
 
-macOS (Intel and Apple Silicon): items 1 to 5, with Delve's own code signing (`dlv` from
+6. The leftovers pass (2026-12-24, built and seen on Linux only; `docs/go.md`, "The leftovers
+   pass"): with `"go.imports": true`, Reformat Code on a Go file organises its imports through
+   gopls (CRLF files too: the edit is gopls' own, applied as any server's); the run icon on a
+   `//go:generate` line runs that line alone (`go generate -run '^<line>$' <file>`: the pattern
+   is one argument, no shell, but `go generate` itself splits the directive's words and starts
+   the command, which on Windows must be a program on `PATH`, not a shell's builtin; a line
+   holding a `"` or a `\` inside the pattern is the case to try); a literal subtest's row opens
+   its own `t.Run` line (the read takes `\r\n` lines: the column counts chars from the line's
+   start); Run with Coverage in a `go.work` root with a file of one module active covers that
+   module (`Project::part_of` compares paths by prefix: a drive's letter in another case, or a
+   module reached through a link, is the root's run as before); the build constraint's
+   `go:build` in the text's colour and a struct tag's first value pink.
+
+macOS (Intel and Apple Silicon): items 1 to 6, with Delve's own code signing (`dlv` from
 `go install` is unsigned: macOS asks for the developer tools' permission on the first debug,
 `DevToolsSecurity -enable`; note the words), the usual folders `/usr/local/go` and
 `/opt/homebrew/opt/go/libexec`.
@@ -949,8 +1040,15 @@ tools from a lane's worktree, no WEEP window opened. What needs the app stays op
     one link at the line (`links::a_windows_frames_drive_is_part_of_its_path`). The test jump
     joined `tests/FooTests.cs` onto the root with a `/` (fixed: part by part; compiled, not
     seen). The classes from JSON compile (`rung6_tests`); the clipboard was not seen.
+12. Added 2026-12-24 (`docs/csharp.md`, "What was left, taken up"), seen on Linux only: Stop on
+    a debugged `dotnet test` ends the run and its test host (look for `testhost` and `dotnet` in
+    the process list), while Stop after an attach by pid leaves the program running; the Restore
+    link on Roslyn's and FsAutoComplete's notices, and the errors gone once the server has
+    started again; `C:\…\Bad.cs(4,26)` in a build's run tab a link at the place; a completion in
+    `Directory.Packages.props`; whether `DOTNET_CLI_HOME` moves the user's `NuGet.Config` on
+    Windows (WEEP does not follow it there).
 
-macOS (Intel and Apple Silicon): items 1 to 11 with the paths' usual forms (the user's
+macOS (Intel and Apple Silicon): items 1 to 12 with the paths' usual forms (the user's
 `NuGet.Config` is `~/.nuget/NuGet/NuGet.Config`, WEEP's folders under `~/Library`), Ctrl+C in
 F# Interactive as SIGINT, and the short `TMPDIR` .NET's sockets need (104 bytes there). Rung
 4's debugger on Apple Silicon is netcoredbg 3.2.0-1092, installed on the click.
@@ -980,9 +1078,10 @@ Windows:
    `%LOCALAPPDATA%\weep\...\server-state`; **the guard**: `JAVA_TOOL_OPTIONS` holds
    `-Djdk.net.hosts.file=NUL` (check that no host resolves: the server's log says
    `UnknownHostException: services.gradle.org`) and `-Dorg.gradle.daemon.registry.base=<cache>\gradle-daemons`.
-   A cache path with a space in it (a user name with one) leaves the registry option out:
-   a user's Gradle run can then reuse the server's daemon, guard and all (`docs/java.md`,
-   "Left"): note it.
+   A cache path with a space or a `'` in it (a user name with one) is written quoted
+   (`docs/java.md`, "The leftovers, 2026-12-24"): check that the server starts, that
+   `gradle-daemons\<version>\registry.bin` appears under it, and that a user's Gradle run
+   starts a daemon of its own.
 3. Runs: `gradlew.bat` and `mvnw.cmd` once their distribution is under
    `%USERPROFILE%\.gradle\wrapper\dists` or `%USERPROFILE%\.m2\wrapper\dists`, else
    `gradle.bat` and `mvn.cmd` from `PATH` (found through the resolver: a bare `mvn` must start
@@ -995,7 +1094,12 @@ Windows:
 5. Debugging: java-debug's jar installed on the click into `%APPDATA%\weep\adapters`, a
    source file launched to a stop, a Gradle test with `--debug-jvm` attached at "Listening for
    transport dt_socket", `weep.jvm-attach`; the launched program's `JAVA_TOOL_OPTIONS` without
-   the guard.
+   the guard. Since 2026-12-24 (seen on Linux alone): a Maven test debugged with 5005 taken
+   (`mvn.cmd` must pass `-Dmaven.surefire.debug=-agentlib:jdwp=…,address=localhost:<port>`
+   whole: the argument holds `=` and `,`, which `cmd` splits unquoted); Stop on a Gradle or
+   Maven session ending the build with its fork (`taskkill /T` on the wrapper's `cmd`; a
+   process group on macOS) while a `weep.jvm-attach` session's JVM runs on; `java Bad.java`'s
+   `Bad.java:3: error:` a link in the run tab (a drive letter in the path on Windows).
 6. The build tool's tool: Gradle's and Maven's trees, "Reload project" (the listing file in the
    cache), "Download dependencies"; a wrapper not yet downloaded named in the tree.
 
@@ -1054,3 +1158,105 @@ matched no file of the workspace; a debugged program that ended well was marked 
 sending no exit code (every system). Not checked: Homebrew's JDKs. Kotlin's launchers are not
 notarized.
 
+
+## M13: a terminal's program status and safe closing
+
+Built on macOS (2026-12-23) and looked at on Linux (2026-12-24, `docs/roadmap.md`, M13, "Seen
+on Linux"); nothing of it was run on Windows. A reporting program for the checks is one line of
+shell (PowerShell 7: `` "`e]7501;state=working:app=build`a" ``, then `Start-Sleep 600`; a POSIX
+shell: `printf '\033]7501;state=working:app=build\007'; sleep 600`), with `blocked`, `done` and
+`error` for `working`, `:progress=40` after the state for the bar, and `` `e]9;4;1;40`a `` for
+OSC 9;4 in a terminal that has not heard a 7501 report.
+
+Windows (ConPTY may swallow an OSC it does not know; part 1 hangs on this, so look first):
+
+1. In the Terminal tool, the working report: the tab's icon gets the green dot, and the tab's
+   tooltip reads "build: working" before the profile and folder. If nothing shows, try the OSC
+   9;4 line (ConPTY knows that one) and note which of the two reached WEEP.
+2. `progress=40`: a bar along the icon's bottom; `blocked`: a yellow dot; `error`: the red
+   badge; `done`: a blue dot. `done` and `error` go at the first key typed in that terminal.
+3. Windows has no foreground group: after Ctrl+C on the reporting line the green dot is expected
+   to stay until another report or the shell's end (the roadmap's "to be tried"). Note what it
+   does, and whether a `working` left over by a killed program is a nuisance.
+4. The query: `` "`e]7501;?`e\`e[c" `` in PowerShell prints an answer that begins
+   `]7501;?:states=idle,working,done,blocked,error` before the `[?6c`.
+5. Closing: with `ping -t localhost` running, the tab's cross asks "Close the terminal?" naming
+   the program or the profile (a shell is busy while it has a child process: Toolhelp's
+   snapshot); at an empty prompt it closes without a question. Cancel leaves the keyboard in the
+   terminal.
+6. Close Terminal, then `tabs/reopen-closed-tab` (Ctrl+Shift+T) within 60 seconds: the same
+   terminal with `ping` still printing (`$PID` the same); with
+   `"weep.terminal.undoCloseSeconds": 5` and a wait of ten, a new shell in the folder the old one
+   was in.
+7. With `autoSave` off, an unsaved file and `ping` running: closing the window (Alt+F4) and
+   Quit (Ctrl+Q) each ask once, "Save changes before closing?", its text ending with the
+   program that will be ended.
+8. A terminal's tab dragged among the editor's tabs: the same marks in the icon's place, the
+   same question, and reopening puts it back there.
+9. `"weep.terminal.statusNotifications": true`, another program's window active, a `blocked`
+   report after `Start-Sleep 5`: one system notification "<workspace>: Terminal" with the
+   program's words; a click on it brings WEEP forward with that terminal.
+10. `idle` for `working` in the reporting line: while its `Start-Sleep` runs the tab's cross asks
+    (nothing on Windows tells whose word an `idle` is, so an agent at its prompt is asked about
+    too: note whether that is a nuisance), and at the prompt after Ctrl+C it does not.
+
+macOS (the marks, the questions and the undo were seen there when it was built):
+
+1. From the app bundle (`tools/macos/package.sh`), item 9 above: macOS delivers a notification
+   only from a bundle, and asks for permission the first time.
+2. Item 8 above: a terminal among the editor's tabs.
+3. `cmd+q` from the Dock with a program running: it cannot be refused
+   (`workspace/closing.rs`); note what is lost.
+
+## Docker
+
+Built and looked at on Linux (2026-12-27, `docs/docker.md`); nothing of it was run on macOS or
+Windows. Docker Desktop is enough.
+
+1. `WEEP_TEST_DOCKER=1 cargo test -p weep-docker` with a static Linux busybox named by
+   `WEEP_TEST_BUSYBOX`; nothing named `weep-test-` may be left after it.
+2. The tool with Docker Desktop stopped: "Docker is not running", not the raw error alone;
+   started, the tree comes by itself within some seconds.
+3. Stop on a `docker-run` row and on a `docker-compose-up` row: `docker ps` shows neither. On
+   Windows the second goes through `docker compose stop`.
+4. **No console window** on Windows from the lists, `docker events` or a stop.
+5. Open Shell, and an inspection, whose file goes with its tab.
+6. macOS: WEEP started from the Dock has a short `PATH`; is `docker` found?
+
+## Shell
+
+Built on Linux (2026-12-27, `docs/shell.md`); nothing of it was run on macOS or Windows.
+
+1. `cargo test -p weep-syntax --test shell` and `cargo test -p weep-lsp bash::` with
+   bash-language-server and ShellCheck installed (it says "skipped" without them).
+2. Windows: a workspace with a harmless `shellcheck.exe` of your own in its root and a `.sh` file
+   opened. It must **not** be started: the server names `shellcheck` bare, and Node.js looks in
+   the working folder first unless `NoDefaultCurrentDirectoryInExePath` is set, which WEEP
+   sets (`path.only`). Whether the Node.js in use obeys it was not tried.
+3. Windows: no console window from ShellCheck or shfmt; the install on a click finds npm.
+4. A script without an extension (`#!/usr/bin/env bash`) opens as Shell Script, with CRLF too.
+
+## The HTTP client
+
+Built and looked at on Linux (2026-12-24, `docs/http.md`); nothing of it was run on macOS or
+Windows. A server of one's own is enough: `python3 -m http.server 8000 --bind 127.0.0.1`, and a
+file `a.http` with `GET http://127.0.0.1:8000/`.
+
+Both:
+
+1. `cargo test -p weep-http` with `openssl` on `PATH`. `tests/tls.rs` says "skipped" without it;
+   macOS's own is LibreSSL (the arguments name the curve and SHA-256 for it, untried). On
+   Windows the cancel test in `tests/server.rs` says "skipped: a full listen queue does not hold
+   a connect here" where the system refuses such a connect.
+2. The run icon on the request's line, its run (**no console window** on Windows: the launcher
+   is WEEP's own GUI program and its output goes to the run tab), Stop on a server that does
+   not answer: the tab ends at once and the launcher's process is gone.
+3. "Open response" under the output: a read-only tab with the headers folded. Its file is under
+   WEEP's cache (`~/Library/Caches/weep` on macOS, `%LOCALAPPDATA%` on Windows),
+   `http-responses/`, and gone when the tab closes. On Windows a file another program holds
+   open cannot be deleted: note whether one is ever left.
+4. An HTTPS request to a server with a company's or mkcert's certificate, `weep.http.caFile`
+   naming the authority's PEM file: answered. With the key set the roots are the file's and the
+   **system store's** (macOS's keychain, Windows' certificate store): a request to a public
+   host must still be answered.
+5. A request file outside the workspace opened from the command line: its run icon, its run.

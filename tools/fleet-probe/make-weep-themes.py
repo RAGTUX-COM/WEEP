@@ -27,7 +27,7 @@ ATTRS = ["editor.text.scheme","editor.selection","editor.selection.focused","edi
   "identifier.field.static","identifier.function.declaration","identifier.function.call",
   "identifier.type","identifier.type.class","identifier.type.enum","identifier.type.struct",
   "identifier.interface","identifier.typeParameter","identifier.namedArgument","identifier.this",
-  "punctuation","punctuation.operator","key.json","key.yaml","value.yaml","tagName.html",
+  "punctuation","punctuation.operator","key.json","key.yaml","value.yaml","identifier.anchor.yaml","identifier.alias.yaml","punctuation.operator.merge.yaml","schema.yaml","tagName.html",
   "attributeName.html","attributeValue.html","markup.heading","markup.bold","markup.italic",
   "markup.code.block","markup.href","link","link.always.visible","link.hovered","problem.error","problem.warning",
   "problem.info","problem.unused","problem.deprecated","diff.added","diff.deleted","diff.modified",

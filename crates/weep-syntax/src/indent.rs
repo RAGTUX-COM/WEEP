@@ -26,12 +26,34 @@ pub enum Step {
     Deeper,
     /// One level out: the line ends its body.
     Shallower,
+    /// `columns` spaces past the line's own indentation, a level deeper
+    /// still where the line opens a body there, with `text` written: a YAML
+    /// list's item, whose content stands past its dash.
+    Under {
+        columns: usize,
+        deeper: bool,
+        text: &'static str,
+    },
+}
+
+/// The indentation a file of `language` gets where neither its own lines
+/// nor an `.editorconfig` say one: YAML's two spaces (VS Code's for it; an
+/// estimate of Fleet's), whatever `editor.tabSize` says. None: the
+/// settings'.
+pub fn own_width(language: Language) -> Option<usize> {
+    (language == Language::Yaml).then_some(2)
+}
+
+/// Whether `language` is never indented with tabs: YAML forbids them.
+pub fn never_tabs(language: Language) -> bool {
+    language == Language::Yaml
 }
 
 /// What `language` says of the line after `line` (the text of a row before
 /// the caret, its indentation included) when Enter breaks it there. `Same`
 /// for every language but Python, and for a Python line that leaves a
 /// bracket or a string open: the brackets' rule is the indenter's own.
+/// YAML's rule is `crate::yaml`'s (`key:` opens a level, a list goes on).
 /// F#'s offside blocks open one level deeper after a line ending in `=`,
 /// `->` or `<-` or in a word that starts a block (`then`, `else`, `do`,
 /// `with`, `try`, `finally`, `function`; `crate::dotnet`).
@@ -40,6 +62,9 @@ pub fn after_line(language: Language, line: &str) -> Step {
         Language::Python => crate::python::step_after(line),
         Language::FSharp | Language::FSharpSignature => crate::dotnet::fsharp_step_after(line),
         Language::Go => crate::go::step_after(line),
+        Language::Yaml => crate::yaml::step_after(line),
+        Language::Bash => crate::shell::step_after(line),
+        Language::Fish => crate::shell::fish_step_after(line),
         _ => Step::Same,
     }
 }
@@ -52,6 +77,14 @@ pub fn next_indent(language: Language, line: &str, indent: &str, unit: &str) -> 
         Step::Same => indent.to_string(),
         Step::Deeper => format!("{indent}{unit}"),
         Step::Shallower => outdented(indent, unit).to_string(),
+        Step::Under {
+            columns,
+            deeper,
+            text,
+        } => {
+            let more = if deeper { unit } else { "" };
+            format!("{indent}{}{more}{text}", " ".repeat(columns))
+        }
     }
 }
 

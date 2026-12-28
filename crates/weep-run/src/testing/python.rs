@@ -723,6 +723,7 @@ pub const PYTHON_TESTS: Runner = Runner {
         Some(Box::new(PythonPlan::new(command, setup, Form::Reporter)?) as Box<dyn Plan>)
     }),
     debug_one,
+    debug_ask: None,
     claims_source,
     from_source,
 };

@@ -177,14 +177,17 @@ fn shapes_is_painted_as_fleet_paints_it() {
         Language::Go,
         SHAPES,
         &[
-            // Comments, the build constraint's line whole (Fleet paints its
-            // `go:build` apart, in its own Go key).
+            // Comments; the build constraint's `go:build` in Fleet's own Go
+            // key (the text's colour in its themes), the `//` and the
+            // condition the comment's.
+            ("//go:build", "//", 0, Some("comment")),
             (
                 "//go:build",
-                "//go:build linux && amd64",
+                "go:build",
                 0,
-                Some("comment"),
+                Some("comment.buildConstraint.go"),
             ),
+            ("//go:build", " linux && amd64", 0, Some("comment")),
             (
                 "// Package",
                 "// Package shapes draws shapes.",
@@ -284,14 +287,38 @@ fn shapes_is_painted_as_fleet_paints_it() {
             ("Limit = 10", "10", 0, Some("number")),
             ("0x1F", "0x1F", 0, Some("number")),
             ("2.5", "2.5", 0, Some("number")),
-            // A field's tag, Fleet's Go key for it, whole.
+            // A field's tag, Fleet's Go keys for it: the first value pink
+            // as Fleet showed it, the rest the tag's (the text's colour).
+            ("`json", "`json:", 0, Some("metadata.structTag.key.go")),
+            ("`json", "\"side\"", 0, Some("metadata.structTag.value.go")),
             (
                 "`json",
-                "`json:\"side\" xml:\"s,attr\"`",
+                " xml:\"s,attr\"`",
                 0,
                 Some("metadata.structTag.key.go"),
             ),
         ],
+    );
+}
+
+/// What is laid inside a node: only a comment that starts its line with
+/// `//go:build` and a blank, only a raw string's tag of `reflect`'s form.
+#[test]
+fn only_a_build_constraint_and_a_tags_first_value_are_laid_apart() {
+    let source = "//go:build ignore\n//go:buildx no\n\npackage p\n\n\t//go:build indented\n// go:build spaced\ntype T struct {\n\tA int `json:\"a\\\"b\" yaml:\"c\"`\n\tB int \"json:\\\"b\\\"\"\n\tC int `plain text`\n\tD int `  db:\"d\"`\n\tE int `k:\"open`\n}\n\nvar s = `json:\"not a tag\"`\n";
+    let spans = placed(Language::Go, source);
+    let laid: Vec<(&str, &str)> = spans
+        .iter()
+        .filter(|(_, _, key)| key.ends_with("buildConstraint.go") || key.ends_with("value.go"))
+        .map(|(start, end, key)| (&source[*start..*end], *key))
+        .collect();
+    assert_eq!(
+        laid,
+        [
+            ("go:build", "comment.buildConstraint.go"),
+            ("\"a\\\"b\"", "metadata.structTag.value.go"),
+            ("\"d\"", "metadata.structTag.value.go"),
+        ]
     );
 }
 

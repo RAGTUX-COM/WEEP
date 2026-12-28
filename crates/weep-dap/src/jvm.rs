@@ -285,8 +285,56 @@ pub fn listening_port(line: &str) -> Option<u16> {
 }
 
 /// The port Maven's Surefire has its forked JVM wait on under
-/// `-Dmaven.surefire.debug` (its default `address=localhost:5005`).
+/// `-Dmaven.surefire.debug` (its default `address=localhost:5005`), and
+/// Failsafe's under `-Dmaven.failsafe.debug`.
 pub const SUREFIRE_DEBUG_PORT: u16 = 5005;
+
+/// Maven's user properties that make a forked test JVM wait for a
+/// debugger: Surefire's (the `test` phase) and Failsafe's (the
+/// `integration-test` phase). Bare or `true`, the fork waits on
+/// [`SUREFIRE_DEBUG_PORT`]; any other value is the JVM's own debug options
+/// in place of the plugin's.
+pub const SUREFIRE_DEBUG: &str = "maven.surefire.debug";
+pub const FAILSAFE_DEBUG: &str = "maven.failsafe.debug";
+
+/// The value of [`SUREFIRE_DEBUG`] or [`FAILSAFE_DEBUG`] that makes the
+/// fork wait on `port` of this machine: the plugins' own default options
+/// with the port changed (no white space in it, so it is one word of any
+/// command line).
+pub fn forked_debug_options(port: u16) -> String {
+    format!("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:{port}")
+}
+
+/// The port a forked test JVM waits on, from the value a line gives
+/// [`SUREFIRE_DEBUG`] or [`FAILSAFE_DEBUG`]: the plugins' default for no
+/// value or `true`, else the `address=` of the JDWP options it holds
+/// (`localhost:8000`, `*:8000`, `8000`); `None` where it names none (the
+/// JVM would then choose a port nobody knows).
+pub fn forked_debug_port(value: Option<&str>) -> Option<u16> {
+    let value = value.map(str::trim).unwrap_or_default();
+    if value.is_empty() || value == "true" {
+        return Some(SUREFIRE_DEBUG_PORT);
+    }
+    let at = value.find("address=")? + "address=".len();
+    let address = value[at..]
+        .split(|c: char| c == ',' || c.is_whitespace() || c == '"' || c == '\'')
+        .next()?;
+    address.rsplit(':').next()?.parse().ok().filter(|p| *p != 0)
+}
+
+/// A port of this machine's loopback nothing listens on now, for a JVM
+/// WEEP has wait there for its debugger: the system's own choice (a bind
+/// to port 0, let go at once), asked again where the port is taken after
+/// all: on IPv6's loopback, or still held (seen once on a Mac under load).
+/// Another program may take it before the JVM does; the JVM then says so
+/// and its build fails.
+pub fn free_port() -> Option<u16> {
+    let choice = || {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).ok()?;
+        listener.local_addr().ok().map(|a| a.port())
+    };
+    (0..8).filter_map(|_| choice()).find(|p| !port_taken(*p))
+}
 
 /// Whether `line` is Surefire's banner, after which it forks the JVM that
 /// runs the tests: `[INFO]  T E S T S`. Surefire 3 keeps that JVM's own
@@ -473,6 +521,62 @@ mod tests {
         assert!(!port_taken(port));
         assert!(surefire_banner("[INFO]  T E S T S"));
         assert!(!surefire_banner("[INFO] Running demo.CalcTest"));
+    }
+
+    #[test]
+    fn a_forked_test_jvms_port_is_read_from_its_switch_or_chosen() {
+        // Bare or `true`: the plugins' default.
+        assert_eq!(forked_debug_port(None), Some(5005));
+        assert_eq!(forked_debug_port(Some("")), Some(5005));
+        assert_eq!(forked_debug_port(Some("true")), Some(5005));
+        // A row's own options: Surefire's documented form, an address
+        // with a host or a star, the older `-Xrunjdwp`, quotes kept by a
+        // shell-less line.
+        for (value, port) in [
+            (
+                "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:8000",
+                8000,
+            ),
+            (
+                "-agentlib:jdwp=transport=dt_socket,address=*:8001,server=y,suspend=y",
+                8001,
+            ),
+            (
+                "-Xdebug -Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=8002 -Xnoagent",
+                8002,
+            ),
+            (
+                "\"-agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:8003\"",
+                8003,
+            ),
+        ] {
+            assert_eq!(forked_debug_port(Some(value)), Some(port), "{value}");
+        }
+        // No address (the JVM's own choice), or none that is a port.
+        assert_eq!(
+            forked_debug_port(Some("-agentlib:jdwp=transport=dt_socket,server=y")),
+            None
+        );
+        assert_eq!(
+            forked_debug_port(Some("-agentlib:jdwp=address=localhost:0")),
+            None
+        );
+        assert_eq!(forked_debug_port(Some("-agentlib:jdwp=address=x")), None);
+        // WEEP's own value is read back as its port, and is one word.
+        let ours = forked_debug_options(40123);
+        // The words `weep-run`'s test gives the real Surefire.
+        assert_eq!(
+            ours,
+            "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:40123"
+        );
+        assert_eq!(forked_debug_port(Some(&ours)), Some(40123));
+        assert!(!ours.contains(char::is_whitespace));
+        // A free port is free, and two asked while the first is held differ.
+        let port = free_port().unwrap();
+        assert!(!port_taken(port));
+        let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        assert_ne!(free_port(), Some(port));
+        drop(held);
     }
 
     #[test]

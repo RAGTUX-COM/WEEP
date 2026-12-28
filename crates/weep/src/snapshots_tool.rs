@@ -23,6 +23,7 @@
 
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
+use crate::label::fitted;
 use crate::rust_tools::ToolShell;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
@@ -58,6 +59,24 @@ pub struct SnapshotsTool {
     scroll: ScrollHandle,
     tui_scroll: RowScroll,
     reveal: bool,
+}
+
+/// The cells of a tui row's summary and of its time, in a row of `cols`
+/// cells with a button of `button` cells (0: none): ` ● summary time
+/// [ Restore ] `. The button is always whole. The time gives way first,
+/// down to its first five letters and `…`, then goes; the summary is cut
+/// before that only to eight cells (both estimates).
+fn tui_row_cols(cols: usize, summary: usize, time: usize, button: usize) -> (usize, usize) {
+    const LEAST_SUMMARY: usize = 8;
+    const LEAST_TIME: usize = 6;
+    // The mark's three cells, the blanks after the time and the button.
+    let free = cols.saturating_sub(3 + 1 + button + 1);
+    let left = free.saturating_sub(summary.min(LEAST_SUMMARY) + 1);
+    let shown = time.min(left);
+    if shown == 0 || (shown < time && shown < LEAST_TIME) {
+        return (summary.min(free), 0);
+    }
+    (summary.min(free - shown - 1), shown)
 }
 
 impl EventEmitter<SnapshotsEvent> for SnapshotsTool {}
@@ -272,6 +291,7 @@ impl SnapshotsTool {
                     .pr(px(m.debug_row_pad))
                     .flex()
                     .items_center()
+                    .gap(px(m.debug_chevron_gap))
                     .rounded(px(m.tree_row_radius))
                     .cursor_pointer()
                     .when(is_selected && focused, |d| d.bg(theme.list_bg_focused))
@@ -306,7 +326,12 @@ impl SnapshotsTool {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_color(theme.text_primary)
-                                    .child(SharedString::from(weep_history::summary(s))),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .child(fitted(weep_history::summary(s))),
+                                    ),
                             )
                             .child(
                                 div()
@@ -316,7 +341,7 @@ impl SnapshotsTool {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_color(theme.text_secondary)
-                                    .child(SharedString::from(time)),
+                                    .child(div().min_w_0().overflow_hidden().child(fitted(time))),
                             ),
                     )
                     .when(is_selected, |d| {
@@ -382,11 +407,15 @@ impl SnapshotsTool {
                 let restore = entity.clone();
                 let time = weep_history::format_time(s.time, s.offset);
                 let button = if is_selected { "[ Restore ]" } else { "" };
-                let tail = Cell::text_cols(&time) + 1 + Cell::text_cols(button) + 1;
-                // A blank cell between the summary (its `…` when cut) and
-                // the time.
-                let room = cols.saturating_sub(3 + 1 + tail);
-                let summary = skin::fit_text(&weep_history::summary(s), room);
+                let summary = weep_history::summary(s);
+                let (summary_cols, time_cols) = tui_row_cols(
+                    cols,
+                    Cell::text_cols(&summary),
+                    Cell::text_cols(&time),
+                    Cell::text_cols(button),
+                );
+                let summary = skin::fit_text(&summary, summary_cols);
+                let time = skin::fit_text(&time, time_cols);
                 div()
                     .id(ElementId::NamedInteger(
                         "snapshot".into(),
@@ -422,13 +451,14 @@ impl SnapshotsTool {
                             .text_color(theme.list_text)
                             .child(SharedString::from(summary)),
                     )
-                    .child(div().w(px(cell.w)).flex_shrink_0())
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(theme.list_text_secondary)
-                            .child(SharedString::from(time)),
-                    )
+                    .when(!time.is_empty(), |d| {
+                        d.child(div().w(px(cell.w)).flex_shrink_0()).child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.list_text_secondary)
+                                .child(SharedString::from(time)),
+                        )
+                    })
                     .child(div().w(px(cell.w)).flex_shrink_0())
                     .when(is_selected, |d| {
                         d.child(
@@ -460,5 +490,31 @@ impl SnapshotsTool {
             &self.shell.tui_bars(),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tui_row_cols;
+
+    #[test]
+    fn a_narrow_rows_time_gives_way_before_its_summary() {
+        // "External change" (15), "yesterday 10:20" (15), `[ Restore ]`.
+        assert_eq!(tui_row_cols(60, 15, 15, 11), (15, 15));
+        assert_eq!(tui_row_cols(60, 80, 15, 11), (28, 15));
+        // 280 px and the least panel, 200 px.
+        assert_eq!(tui_row_cols(32, 15, 15, 11), (8, 7));
+        assert_eq!(tui_row_cols(22, 15, 15, 11), (6, 0));
+        // A row without the button.
+        assert_eq!(tui_row_cols(22, 15, 15, 0), (8, 8));
+        assert_eq!(tui_row_cols(0, 15, 15, 0), (0, 0));
+        // Whatever the width, the row's cells fit in it.
+        for cols in 16..80 {
+            for button in [0, 11] {
+                let (summary, time) = tui_row_cols(cols, 15, 15, button);
+                let time = if time == 0 { 0 } else { time + 1 };
+                assert!(3 + summary + time + 1 + button < cols, "{cols}");
+            }
+        }
     }
 }

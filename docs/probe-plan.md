@@ -171,6 +171,14 @@ nix-shell -p python3Packages.pillow --run "python3 tools/fleet-probe/compare.py 
   itself (`dolphin --select`), past the stand-ins; it opened on the run's own Xvfb display.
   Don't click it, or add `/tmp` to the sandbox's own mounts and a stand-in for the file
   managers first.
+- **A system notification, seen without the desktop** (M13, 2026-12-24): gpui sends it to
+  `org.freedesktop.Notifications` on the session bus, so on `XPROBE_BUS`'s bus (a `dbus-daemon`
+  with a config of its own that names no service folder) a notification daemon started on the
+  run's display (`DISPLAY=:<N>`, the same bus address, scratch `HOME` and XDG folders; dunst
+  with `mouse_left_click = do_action, close_current` so a click answers) shows it, and
+  `import -window root` on that display takes the shot (`shot` crops to the editor's window).
+  WEEP notifies only while none of its windows is active: any other window on the display
+  (`xmessage`), activated with `xdotool windowactivate` after the keys are typed, does it.
 - **A click is a press, 100 ms and a release** (`XPROBE_CLICK_HOLD_MS`): gpui's
   `InteractiveText` (the Markdown preview's links) drops a click whose press and release land in
   one frame, as xdotool's own `click` does. A double click is still xdotool's. The `editor`,

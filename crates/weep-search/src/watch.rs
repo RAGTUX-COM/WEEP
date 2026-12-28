@@ -16,6 +16,7 @@
 //! made between the two is in the names and, at worst, makes one look list
 //! the folder again; an entry made after both moves the time.
 
+use crate::files::FileIndex;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -207,6 +208,104 @@ impl Stamps {
         changed.sort();
         changed
     }
+}
+
+/// Which file a path led to, whatever it is called since: the file system's
+/// number of it and the time it was made (its number alone is given again
+/// to a new file once it is deleted), or where no such time is kept the
+/// time it was written. Where there is no number (a Windows drive that
+/// gives none) the times and the size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileId {
+    number: Option<(u64, u64)>,
+    made: Option<SystemTime>,
+    written: Option<(SystemTime, u64)>,
+}
+
+impl FileId {
+    /// The file at `path`; none where there is none.
+    pub fn read(path: &Path) -> Option<FileId> {
+        let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+        #[cfg(unix)]
+        let number = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(windows)]
+        let number = number(path);
+        #[cfg(not(any(unix, windows)))]
+        let number = None;
+        let made = meta.created().ok();
+        let written = match number.is_some() && made.is_some() {
+            true => None,
+            false => Some((meta.modified().ok()?, meta.len())),
+        };
+        Some(FileId {
+            number,
+            made,
+            written,
+        })
+    }
+}
+
+/// The volume's serial number and the file's number on it, which the
+/// standard library reads but does not give out. The file is opened for its
+/// attributes alone, so one another program holds is read too.
+#[cfg(windows)]
+fn number(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let file = std::fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+    // SAFETY: the struct is plain numbers, for which zeros are valid.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open while `file` lives, and `info` is ours.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    (index != 0).then_some((u64::from(info.dwVolumeSerialNumber), index))
+}
+
+/// The files of `watched` that were renamed between two walks: gone from
+/// their path, and the same file ([`FileId`]) under one path the second
+/// walk gained. A file moved to where the walk does not go, or one of two
+/// links left, is not told. Reads only the watched files' and, when one is
+/// gone, the gained paths' metadata.
+pub fn renamed(
+    before: &FileIndex,
+    after: &FileIndex,
+    watched: &[PathBuf],
+    ids: &HashMap<PathBuf, FileId>,
+) -> Vec<(PathBuf, PathBuf)> {
+    if before.is_empty() {
+        return Vec::new();
+    }
+    let gone: Vec<(&PathBuf, &FileId)> = watched
+        .iter()
+        .filter_map(|p| Some((p, ids.get(p)?)))
+        .filter(|(p, _)| !p.exists())
+        .collect();
+    if gone.is_empty() {
+        return Vec::new();
+    }
+    // Both lists are sorted.
+    let gained: Vec<(PathBuf, FileId)> = after
+        .entries()
+        .iter()
+        .filter(|e| before.entries().binary_search(e).is_err())
+        .map(|e| after.absolute(e))
+        .filter_map(|p| FileId::read(&p).map(|id| (p, id)))
+        .collect();
+    gone.into_iter()
+        .filter_map(|(from, id)| {
+            let mut same = gained.iter().filter(|(_, new)| new == id);
+            let (to, _) = same.next()?;
+            same.next().is_none().then(|| (from.clone(), to.clone()))
+        })
+        .collect()
 }
 
 impl IntoIterator for Stamps {
@@ -423,5 +522,37 @@ mod tests {
         assert!(!DirStamp::read_tagged(dir.path()).unwrap().1);
         fs::write(dir.path().join(CACHE_TAG), "").unwrap();
         assert!(DirStamp::read_tagged(dir.path()).unwrap().1);
+    }
+
+    #[test]
+    fn a_renamed_file_is_found_under_its_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+            fs::write(at(name), name).unwrap();
+        }
+        let watched: Vec<PathBuf> = ["a.rs", "b.rs", "c.rs"].map(at).to_vec();
+        let ids: HashMap<PathBuf, FileId> = watched
+            .iter()
+            .map(|p| (p.clone(), FileId::read(p).unwrap()))
+            .collect();
+        // Files of one size made in one tick of the clock are told apart.
+        assert_ne!(ids[&watched[0]], ids[&watched[1]]);
+        assert_ne!(ids[&watched[1]], ids[&watched[2]]);
+        let before = FileIndex::build(dir.path(), &[]);
+        assert!(renamed(&before, &before, &watched, &ids).is_empty());
+        // One renamed into a new folder, one deleted and another file made
+        // (which may be given its number; the file system's clock moves on
+        // first), one left.
+        std::thread::sleep(Duration::from_millis(30));
+        fs::create_dir(at("sub")).unwrap();
+        fs::rename(at("a.rs"), at("sub/new.rs")).unwrap();
+        fs::remove_file(at("b.rs")).unwrap();
+        fs::write(at("other.rs"), "b.rs").unwrap();
+        let after = FileIndex::build(dir.path(), &[]);
+        let found = renamed(&before, &after, &watched, &ids);
+        assert_eq!(found, vec![(at("a.rs"), at("sub/new.rs"))]);
+        // Before the first walk nothing is known to be new.
+        assert!(renamed(&FileIndex::default(), &after, &watched, &ids).is_empty());
     }
 }

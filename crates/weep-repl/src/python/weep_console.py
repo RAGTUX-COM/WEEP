@@ -146,12 +146,100 @@ def _weep_console():
         def fileno(self):
             return self.fd
 
+    # The value a dotted name stands for, found without running any code of
+    # the user's: a property (or any other descriptor written in Python) is
+    # not evaluated, `__getattr__` and `__getattribute__` are not asked, so
+    # what such a value has is not completed (LookupError).
+    def value_of(parts):
+        import inspect
+        import types
+
+        names = main if parts[0] in main else vars(builtins)
+        value = names[parts[0]]
+        for part in parts[1:]:
+            found = inspect.getattr_static(value, part)
+            kind = type(found)
+            if kind in (classmethod, staticmethod):
+                found = found.__func__
+            elif kind in (types.MemberDescriptorType, types.GetSetDescriptorType):
+                # A slot, or a field of a type written in C.
+                try:
+                    found = kind.__get__(found, value, type(value))
+                except TypeError:
+                    pass
+            elif kind not in (
+                types.FunctionType,
+                types.MethodDescriptorType,
+                types.WrapperDescriptorType,
+                types.ClassMethodDescriptorType,
+            ) and inspect.getattr_static(kind, "__get__", None) is not None:
+                raise LookupError(part)
+            value = found
+        return value
+
+    # The names that complete `word`, from what this interpreter has now:
+    # globals, builtins and keywords; after a dot what the value before it
+    # lists (`dir`, the one place where the user's code, a `__dir__`, can
+    # run).
+    def names_for(word):
+        import keyword
+
+        before, dot, last = word.rpartition(".")
+        if dot:
+            found = dir(value_of(before.split(".")))
+        else:
+            found = list(main) + list(vars(builtins)) + keyword.kwlist
+            found += getattr(keyword, "softkwlist", [])
+        names = set()
+        for name in found:
+            if type(name) is not str or name == last or not name.startswith(last):
+                continue
+            # Private names only once an underscore is typed.
+            if "\n" in name or (name.startswith("_") and not last.startswith("_")):
+                continue
+            if dot or name != "__builtins__":
+                names.add(before + dot + name)
+        return sorted(names, key=lambda n: (n.lower(), n))
+
+    # What completes the word at the end of `text`. Asked between runs it is
+    # a run of its own to Ctrl+C: an interrupt ends it with no names, and
+    # the namespace and the console stay.
+    def complete(text):
+        end = len(text)
+        start = end
+        while start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_."):
+            start -= 1
+        word = text[start:end]
+        names = []
+        if word and not word[0].isdigit():
+            idle = not running[0]
+            try:
+                try:
+                    if idle:
+                        interruptible()
+                    names = names_for(word)
+                finally:
+                    if idle:
+                        quiet()
+            except Exception:
+                pass
+            except BaseException:
+                # The entry that waits for a line is interrupted as ever.
+                if not idle:
+                    raise
+                quiet()
+        frame("c", "\n".join([word] + names[:500]).encode("utf-8", "backslashreplace"))
+
     def ask(prompt):
         frame("i", str(prompt).encode("utf-8", "backslashreplace"))
-        kind, data = read_frame()
-        if kind is None:
-            raise EOFError
-        return data
+        while True:
+            kind, data = read_frame()
+            if kind is None:
+                raise EOFError
+            if kind == "t":
+                complete(data)
+                continue
+            return data
 
     class Stdin:
         encoding = "utf-8"
@@ -254,6 +342,9 @@ def _weep_console():
             continue
         if kind is None:
             break
+        if kind == "t":
+            complete(source)
+            continue
         if kind != "x":
             continue
         interruptible()

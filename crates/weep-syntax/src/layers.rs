@@ -197,6 +197,14 @@ impl Language {
             "svelte" => Language::Svelte,
             "astro" => Language::Astro,
             "jig" => Language::Jig,
+            "http" => Language::Http,
+            "yaml" | "yml" => Language::Yaml,
+            // Zsh's own grammar is a pack's, which is never a layer; what a
+            // fence shows is mostly what Bash has too.
+            "bash" | "sh" | "shell" | "shellscript" | "ksh" | "zsh" => Language::Bash,
+            "fish" => Language::Fish,
+            "powershell" | "pwsh" | "ps1" => Language::PowerShell,
+            "dockerfile" | "docker" | "containerfile" => Language::Dockerfile,
             _ => return None,
         })
         // A disabled pack's language (`weep.packs.disabled`) is no layer:
@@ -242,6 +250,7 @@ pub(crate) fn embeds(language: Language) -> &'static str {
         Language::Razor => crate::dotnet::RAZOR_INJECTIONS,
         Language::Markdown => crate::markdown::INJECTIONS,
         Language::MarkdownInline => crate::markdown::INLINE_INJECTIONS,
+        Language::Http => crate::http::INJECTIONS,
         _ => "",
     }
 }

@@ -8,17 +8,40 @@
 //!   within the file (`bookmarks::step`), as both IDEs go.
 //! - The gutter's right-click menu away from a breakpoint: Add or Remove
 //!   Bookmark. The tool opens by itself on the workspace's first bookmark.
+//! - The leftovers (2026-12-24). `weep/bookmarks/goto-1` … `goto-0`: to
+//!   the workspace's bookmark with that digit, in whichever file.
+//!   `weep/bookmarks/toggle-with-mnemonic` (and the gutter menu's "Add
+//!   Mnemonic Bookmark..."): a chooser in the Goto frame (`list_popup`'s
+//!   chooser form), a row per mnemonic with where it is taken; typing the
+//!   character or Enter on its row gives it to the line (a taken one
+//!   moves, the line's own goes with its bookmark). The IDEs' form is a
+//!   grid in a popup, which Fleet has no form for.
+//!   `weep/bookmarks/new-list` shows the tool with its field for the
+//!   name; a list with bookmarks is deleted after Fleet's confirm dialog.
 //! - The workspace's bookmarks are loaded from and kept in `layout.json`
 //!   (`bookmarks::persist`).
 
 use super::*;
-use crate::bookmarks::{step, BookmarkStore, BookmarksEvent};
+use crate::bookmarks::{chooser_rows, step, BookmarkStore, BookmarksEvent, MNEMONICS};
 use crate::bookmarks_tool::{BookmarksTool, BookmarksToolEvent};
+use crate::list_popup::{ListPopup, ListPopupEvent, ListRow};
 
 pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
     d.on_action(cx.listener(Workspace::bookmarks_jump_to_tool))
         .on_action(cx.listener(Workspace::next_bookmark))
         .on_action(cx.listener(Workspace::previous_bookmark))
+        .on_action(cx.listener(Workspace::toggle_bookmark_with_mnemonic))
+        .on_action(cx.listener(Workspace::new_bookmark_list))
+        .on_action(cx.listener(|this, _: &GotoBookmark1, _, cx| this.go_to_mnemonic('1', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark2, _, cx| this.go_to_mnemonic('2', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark3, _, cx| this.go_to_mnemonic('3', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark4, _, cx| this.go_to_mnemonic('4', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark5, _, cx| this.go_to_mnemonic('5', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark6, _, cx| this.go_to_mnemonic('6', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark7, _, cx| this.go_to_mnemonic('7', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark8, _, cx| this.go_to_mnemonic('8', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark9, _, cx| this.go_to_mnemonic('9', cx)))
+        .on_action(cx.listener(|this, _: &GotoBookmark0, _, cx| this.go_to_mnemonic('0', cx)))
 }
 
 /// The tool, reading a line from its open document when there is one.
@@ -77,16 +100,183 @@ impl Workspace {
                 let focus = window.focused(cx);
                 self.open_menu(entries, *at, focus, cx);
             }
+            BookmarksToolEvent::DeleteList { id } => self.delete_bookmark_list(*id, cx),
         }
     }
 
-    /// Opens `path` at `line`, the editor taking the focus.
-    fn go_to_bookmark(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
-        self.open_path(path, false, cx);
-        if let Some(editor) = self.active_editor().cloned() {
-            editor.update(cx, |e, cx| e.goto(line, 0, cx));
+    /// The tool's Delete List: at once for an empty list, after Fleet's
+    /// confirm dialog for one with bookmarks, which go with it (words:
+    /// WEEP's estimate).
+    fn delete_bookmark_list(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(store) = BookmarkStore::try_global(cx) else {
+            return;
+        };
+        let root = self.root.clone();
+        let (count, name) = {
+            let store = store.read(cx);
+            let name = store
+                .lists(&root)
+                .all(&root)
+                .into_iter()
+                .find(|l| l.id == id)
+                .map(|l| l.name);
+            (store.count_in_list(&root, id), name)
+        };
+        let Some(name) = name else {
+            return;
+        };
+        if count == 0 {
+            store.update(cx, |s, cx| s.delete_list(&root, id, cx));
+            return;
         }
-        self.focus_active_editor(cx);
+        self.confirm(
+            format!("Delete the list {name}?"),
+            Some(delete_list_words(count).into()),
+            vec![
+                DialogButton::dangerous("Delete"),
+                DialogButton::secondary("Cancel"),
+            ],
+            cx,
+            move |_, choice, cx| {
+                if choice == 0 {
+                    store.update(cx, |s, cx| s.delete_list(&root, id, cx));
+                }
+            },
+        );
+    }
+
+    /// `weep/bookmarks/new-list`: the tool shows, its field for the new
+    /// list's name at the end.
+    fn new_bookmark_list(
+        &mut self,
+        _: &NewBookmarkList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.jump_to_tool(Tool::Bookmarks, window, cx);
+        let tool = self.bookmarks.clone();
+        tool.update(cx, |t, cx| t.start_new_list(window, cx));
+    }
+
+    /// `weep/bookmarks/goto-<n>`: to the workspace's bookmark with that
+    /// mnemonic; nothing when none has it.
+    fn go_to_mnemonic(&mut self, mnemonic: char, cx: &mut Context<Self>) {
+        let Some(store) = BookmarkStore::try_global(cx) else {
+            return;
+        };
+        let place = store.read(cx).find_mnemonic(&self.root, mnemonic);
+        if let Some((path, line)) = place {
+            self.go_to_bookmark(path, line, cx);
+        }
+    }
+
+    /// `weep/bookmarks/toggle-with-mnemonic`: the chooser for the active
+    /// editor's caret line.
+    fn toggle_bookmark_with_mnemonic(
+        &mut self,
+        _: &ToggleBookmarkWithMnemonic,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let Some(path) = editor.read(cx).document.read(cx).path.clone() else {
+            return;
+        };
+        let line = editor.update(cx, |e, cx| e.cursor_position(cx).row);
+        self.choose_mnemonic(path, line, cx);
+    }
+
+    /// The mnemonic chooser for `line` of `path`: the Goto-framed list, a
+    /// row per mnemonic (the IDEs' order: 1 to 9, 0, A to Z) saying where
+    /// it is taken; a typed character or Enter gives it to the line
+    /// (`BookmarkStore::toggle_mnemonic`). Words: WEEP's estimates.
+    pub(super) fn choose_mnemonic(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
+        let Some(store) = BookmarkStore::try_global(cx) else {
+            return;
+        };
+        let (rows, first) = {
+            let store = store.read(cx);
+            let taken = store.taken(store.scope_of(&path));
+            chooser_rows(&taken, &path, line)
+        };
+        let list_rows: Vec<ListRow> = rows
+            .iter()
+            .map(|r| ListRow {
+                icon: None,
+                text: r.mnemonic.to_string().into(),
+                detail: r.place.clone().map(Into::into),
+                right: match (r.here, &r.place) {
+                    (true, _) => Some("this line".into()),
+                    (false, Some(_)) => Some("taken".into()),
+                    (false, None) => None,
+                },
+                dirty: false,
+            })
+            .collect();
+        let popup = cx.new(|cx| {
+            ListPopup::new("Bookmark Mnemonic", list_rows, cx)
+                .chooser(MNEMONICS.chars().collect(), first)
+        });
+        cx.subscribe(&popup, move |this, popup, event: &ListPopupEvent, cx| {
+            if !this.list_hosted(&popup) {
+                return;
+            }
+            this.unhost_list();
+            let rest = this.active_focus_handle(cx);
+            this.focus_later(rest, cx);
+            if let ListPopupEvent::Open(ix) = event {
+                if let Some(row) = rows.get(*ix) {
+                    let mnemonic = row.mnemonic;
+                    store.update(cx, |s, cx| s.toggle_mnemonic(&path, line, mnemonic, cx));
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        let handle = popup.read(cx).focus_handle(cx);
+        self.host_list(popup);
+        self.focus_later(handle, cx);
+        cx.notify();
+    }
+
+    /// Opens `path` at `line`, the editor taking the focus. Nothing moves
+    /// when the file has no editor then: it cannot be read (`open_path`
+    /// said so), or it is shown as something else.
+    fn go_to_bookmark(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
+        if let Some(handle) = self.open_at(&path, false, cx, |e, cx| e.goto(line, 0, cx)) {
+            self.focus_later(handle, cx);
+        }
+    }
+
+    /// Opens `path` and lets `place` set the caret in the editor that shows
+    /// it, whose focus it hands back. `None`, and no caret moved, when the
+    /// file has no editor then: it cannot be read, a big one asks first, or
+    /// it is shown as something else.
+    pub(super) fn open_at(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        cx: &mut Context<Self>,
+        place: impl FnOnce(&mut EditorView, &mut Context<EditorView>),
+    ) -> Option<FocusHandle> {
+        self.open_path(path.to_path_buf(), preview, cx);
+        let editor = self.editor_showing(path, cx)?;
+        editor.update(cx, place);
+        Some(editor.read(cx).focus_handle(cx))
+    }
+
+    /// The editor `open_path` shows `path` in: a tab dropped on a panel
+    /// before one of a split, as it looks for them.
+    fn editor_showing(&self, path: &Path, cx: &App) -> Option<Entity<EditorView>> {
+        let docked = self.docked.iter().map(|(_, tab)| tab).filter(|tab| {
+            tab.path(cx).as_deref() == Some(path) && self.docked_place(tab.id()).is_some()
+        });
+        let split = self
+            .find_tab(path, cx)
+            .map(|(p, ix)| &self.panes[p].tabs[ix]);
+        docked.chain(split).next()?.editor().cloned()
     }
 
     /// `weep/bookmarks/jump-to-tool`.
@@ -148,7 +338,25 @@ impl Workspace {
         };
         let has = store.read(cx).at(path, line).is_some();
         let path = path.to_path_buf();
-        let entries = vec![crate::menu::MenuEntry::Item(crate::menu::MenuItem {
+        let chooser = {
+            let (this, path) = (cx.weak_entity(), path.clone());
+            crate::menu::MenuEntry::Item(crate::menu::MenuItem {
+                label: "Add Mnemonic Bookmark...".into(),
+                shortcut: crate::keymap::hint_for(cx, "weep/bookmarks/toggle-with-mnemonic")
+                    .map(Into::into),
+                action: Box::new(PopupCancel),
+                enabled: true,
+                on_select: Some(Rc::new(move |_, cx| {
+                    let path = path.clone();
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |this, cx| this.choose_mnemonic(path, line, cx));
+                    }
+                })),
+                icon: None,
+                extra: Default::default(),
+            })
+        };
+        let mut entries = vec![crate::menu::MenuEntry::Item(crate::menu::MenuItem {
             label: if has {
                 "Remove Bookmark"
             } else {
@@ -166,6 +374,7 @@ impl Workspace {
             icon: None,
             extra: Default::default(),
         })];
+        entries.push(chooser);
         let focus = editor.read(cx).focus_handle(cx);
         self.open_menu(entries, position, Some(focus), cx);
     }
@@ -187,5 +396,29 @@ impl Workspace {
                 handle.focus(window, cx);
             }
         }
+    }
+}
+
+/// The confirm dialog's second line for a list with `count` bookmarks.
+fn delete_list_words(count: usize) -> String {
+    if count == 1 {
+        "Its bookmark is deleted with it.".to_string()
+    } else {
+        format!("Its {count} bookmarks are deleted with it.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_question_counts_the_bookmarks() {
+        assert_eq!(
+            super::delete_list_words(1),
+            "Its bookmark is deleted with it."
+        );
+        assert_eq!(
+            super::delete_list_words(3),
+            "Its 3 bookmarks are deleted with it."
+        );
     }
 }

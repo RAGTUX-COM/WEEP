@@ -133,6 +133,7 @@ What it adds over what WEEP had, each a step below:
 | 15 | MySQL and SQL Server | MySQL and MariaDB built 2026-12-20 ("Step 15: MySQL"), MariaDB seen on screen 2026-12-22; SQL Server dropped by the owner on 2026-12-22 |
 | 16 | Encrypted connections (TLS) for PostgreSQL, MySQL and MariaDB; SSH tunnels; their fields in the form and the importers | Built 2026-12-22 ("Step 16: encrypted connections and SSH tunnels") |
 | 17 | The leftovers of 2026-12-22 | Built 2026-12-22 ("Step 17"); joined with step 16 the same day ("The two lanes joined") |
+| 18 | The query plan as a tab of the Query Output, statement parameters | Built 2026-12-27 ("Step 18: the query plan and parameters") |
 
 ## Steps and files
 
@@ -179,6 +180,8 @@ encryption, step 16):
   JSON file per connection under `db-cache/` in WEEP's config folder.
 - `script`: a text split into statements per dialect by a lexer of WEEP's own, the statement at
   the caret, a statement's kind; `log`: the output log's entries and words.
+- `plan`: a database's `EXPLAIN` as one tree, whether a statement may be explained; `params`: a
+  statement's parameters, a typed text's value, the statement with its values (step 18).
 - `grid`: the data grid's model (cell text, widths, selection, copy, CSV export, a page's sort,
   paging); `csv`: a tolerant CSV and TSV reader that parses a page from its own bytes.
 - `edit`: whether a result can be edited, the pending changes, the statements they become,
@@ -200,7 +203,9 @@ encryption, step 16):
 - `workspace/console.rs`: a `.sql` file on a connection: the status bar item and the
   connection list, runs, the gutter's run icons, the marks that follow edits, results and their
   pages, transactions and the questions before a close.
-- `query_output.rs`: the Query Output tool (bottom panel): the log and the result tabs.
+- `query_output.rs`: the Query Output tool (bottom panel): the log, the result tabs and the plan
+  tabs, whose view is `plan_view.rs`.
+- `workspace/query_params.rs` and `params_form.rs`: a run's parameters asked for (step 18).
 - `data_grid.rs`: the grid's view in both skins, its cell editor and the marks of pending
   changes.
 - `workspace/grid_edits.rs`: a result grid's table found from the catalog, its submit through
@@ -318,8 +323,8 @@ own path, the caret's blink phase, the process list and the moment Smart Mode's 
 ## Ids of WEEP's own
 
 In `docs/weep-ids.md`, "Databases (the pack so far)": the three file locations, the keyring's
-name, `db-cache/`, `db-history/`, 28 actions under `weep/database/`, 26 under `weep/grid/`, 3 under
-`weep/csv/` (as of step 17, 2026-12-22) and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
+name, `db-cache/`, `db-history/`, 30 actions under `weep/database/`, 26 under `weep/grid/`, 3 under
+`weep/csv/` (as of step 18, 2026-12-27) and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
 counts them). The keys inside the connection files are listed where they are read,
 `crates/weep-db/src/connections.rs`. The pack's settings keys are `weep.database.*`, on the
 Settings page under Tools, "Databases" (revisit step 10: the run outside a statement and the
@@ -545,7 +550,8 @@ an object (both in the probe's step 4).
 - SQLite gave no error position in the runs seen. (`sqlite.rs` reads SQLite's byte offset where
   `rusqlite` reports an input error; no test covers it. DuckDB's errors never carry a place,
   `duck.rs`.)
-- `EXPLAIN ANALYZE` of a write counts as a read; `SELECT INTO` is not seen as a write.
+- `SELECT INTO` is not seen as a write. (An `EXPLAIN ANALYZE` of a write typed by hand runs it,
+  as any statement does; step 18's action rolls it back.)
 - A notice arriving while idle waits for the next request.
 - The log's text is not selected by the pointer (an entry is selected whole and copied);
   long lines are cut.
@@ -553,7 +559,6 @@ an object (both in the probe's step 4).
   when it opens and when the connections or a choice change).
 - A result as an editor tab beside the file (SQLTools' way) can be an action later, as the
   tiling already lets a tool be.
-- The query plan as a third kind of tab (DataGrip's Database Output) can come later.
 
 ### Step 6: the grid, read-only, and CSV files
 
@@ -1112,9 +1117,8 @@ CSV file too big for an editor as a table, PostgreSQL and DuckDB from the form (
   per-user connections file alone do not make the tools show, nor a database git ignores deeper
   than three folders down or past the walk's 2,000 entries.
 - Everything under "The closing pass", "Left".
-- The probe's points on the console not taken yet: parameters (`?`, `:name`; DataGrip pastes
-  them as text, WEEP could bind them), history (DataGrip: one SQL file per data source), the
-  query plan (`EXPLAIN QUERY PLAN`, `EXPLAIN (FORMAT JSON)`).
+- The probe's points on the console are taken: history in step 11, parameters and the query
+  plan in step 18.
 
 ### Step 10: the run outside a statement, and column-name hints
 
@@ -1732,6 +1736,85 @@ file, CA or key is opened.
   not in the known hosts is still the user's question, a known one is taken as the user's
   configuration has it.
 
+### Step 18: the query plan and parameters
+
+2026-12-27. The behaviour looked at is DataGrip's (the probe's reports); the sizes, words and forms are WEEP's.
+
+**The plan, decided and built.** Explain Plan (`weep/database/explain`) and Explain Plan with Run
+(`weep/database/explain-analyze`), on the statement at the caret or the selected one, in the SQL
+editor's menu, Goto and the keymap (no chord of their own). `weep-db`'s `plan` reads each
+database's answer into one tree: what a step does, to what, its estimated and actual rows, loops,
+cost and time, the rest under the database's own names. A figure a database does not give is
+absent, and its column with it.
+
+| | Explain Plan | Explain Plan with Run |
+|---|---|---|
+| SQLite | `EXPLAIN QUERY PLAN` | refused: it has none |
+| DuckDB | `EXPLAIN (FORMAT JSON)` | `EXPLAIN (ANALYZE, FORMAT JSON)` |
+| PostgreSQL | `EXPLAIN (FORMAT JSON)` | `EXPLAIN (ANALYZE, FORMAT JSON)` |
+| MySQL | `EXPLAIN FORMAT=JSON` | `EXPLAIN ANALYZE`, its text read |
+| MariaDB | `EXPLAIN FORMAT=JSON` | `ANALYZE FORMAT=JSON` |
+
+The tab stands beside the results' (pinned and closed as they are, the next plan taking the first
+one not pinned): whether the statement ran, the database's figures for the whole, then the tree,
+or the database's text. A step's details are at the right where the tool is wide, else its
+tooltip. An explain is in the log, not in the query history.
+
+**An analyzing explain runs the statement.** The rule, in `plan::check` and `Session::ask`:
+
+- It always runs in a transaction of its own that is rolled back. A statement that reads runs in a
+  read-only one, so the database refuses a function in it that writes.
+- A statement that writes runs on PostgreSQL and DuckDB, and the tab says "Run, its changes rolled
+  back". On MySQL and MariaDB it is refused in words: a MyISAM table would keep the change.
+- With a transaction open (manual mode after its first statement, or a `BEGIN`) PostgreSQL uses a
+  savepoint, so the user's transaction stays as it was; the others have no such way and refuse
+  until it is ended.
+- A read-only connection stays read-only. A statement that begins with `EXPLAIN` runs as before.
+- What no rollback takes back: a sequence has moved on, and what a function or trigger did outside
+  the database stays done.
+
+**The agents' permissions had holes**, found on the way and closed (`weep-mcp`'s `permission`):
+`EXPLAIN ("analyze") DELETE ...`, MySQL's and MariaDB's `/*! ... */` comments, which the server
+runs, `EXPLAIN ANALYZE EXECUTE ...` and `EXPLAIN PRAGMA ...` passed as reading data. The first two
+were seen to write on the real servers.
+
+**Parameters, decided and built.** `weep-db`'s `params` finds them with `script`'s lexer, never in
+a string, a quoted name, a comment, a cast, `:=` or an array's slice:
+
+| | Asked for | Sent |
+|---|---|---|
+| SQLite | `?`, `?1`, `:name`, `@name`, `$name` | bound |
+| DuckDB | `?`, `?1`, `$1`, `$name` | bound |
+| PostgreSQL | `$1`, `:name` (as `psql` has it) | as literals |
+| MySQL, MariaDB | `?`, `:name` | as literals |
+
+PostgreSQL's and MySQL's results are read through their text protocols, which bind nothing, so the
+values are written by the grid's own literal writer. A `?` on PostgreSQL is an operator and is
+never asked for; `@name` on MySQL is its own variable.
+
+Any run of a statement that has some (Ctrl+Enter, the gutter, the whole file, the history, both
+explains) opens a form in the prompt's frame: a row per value, named by its marker with what stands
+before it. Empty is NULL, a number is a number, `'5'` in quotes is a text. The form is not modal:
+the editor stays in use and the statement keeps its place through edits. What was typed is kept for
+each file while WEEP runs, in memory alone; the log, the query history and a tab's title hold the
+statement with its markers. The agents' tools ask for none.
+
+**Tested.** `plan` and `params` on captures of the real servers; `tests/common/plans.rs` on SQLite,
+DuckDB 2.0.1, PostgreSQL, MariaDB 11.4 and MySQL 8.4: both forms, the data unchanged after an
+analyzed write, a writing function refused, an open transaction kept, a read-only connection,
+values with quotes, dates, decimals and NULL.
+
+**Seen**, both skins, on SQLite and PostgreSQL: the form (its values kept for the next run), the
+tree. In the Fleet skin also folding, the details at the right and as a tooltip, the text, the
+menu, an analyzed `DELETE` with its row still there, a click into the editor under the form, a
+run with its values absent from the log and the history file; in the tui skin the details at the
+right and SQLite's refusal. The plans of DuckDB, MySQL and MariaDB are tested, not seen.
+
+**Left.** No diagram of a plan and nothing that points out its costly steps. The form has no types
+and no date picker. A database's own error can quote a value: the log shows it, the history keeps
+the error's code alone. On PostgreSQL a `:name` right after a blank in `json_object(k :v)` is taken
+for a parameter. Several selected statements have no plan: one at a time.
+
 ## The closing pass (2026-12-06)
 
 Seven lanes on one day, each on its own build under `xprobe.py`: PostgreSQL on screen (a
@@ -1929,7 +2012,7 @@ tools away by showing them on a condition (Database Output opens on the first ru
 - What makes the tools show was not written down. Written down: "What makes the tools show".
 - Step 5: the log and the result tabs are one tool, opened by the first run; the result tab is
   used again by the next run and can be pinned (DataGrip's default; a tab per query is a setting
-  there). Built (Query Output). The query plan as a third kind of tab: left.
+  there). Built (Query Output). The query plan as a third kind of tab: built in step 18.
 - Step 5: a result in the panel, as in DataGrip and Microsoft's extension; SQLTools puts it in
   an editor tab beside the file. Built in the panel; an editor tab is left as a later action.
 - Step 6: export from the grid, CSV at least. Built (`weep/grid/export-csv`).

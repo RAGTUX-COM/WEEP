@@ -128,6 +128,12 @@ impl Job {
     /// Closes the job without killing what is left in it: what a Unix
     /// process group's leftovers get when nothing kills the group.
     pub fn let_go(self) {
+        self.outlived();
+    }
+
+    /// From now on what is in the job outlives it: only [`Job::kill`] ends
+    /// it, not the job's closing nor WEEP's end.
+    pub fn outlived(&self) {
         let _ = self.limit(0);
     }
 }
@@ -344,6 +350,16 @@ mod tests {
         assert!(alive(outside.id()));
         let _ = outside.kill();
         let _ = outside.wait();
+        assert!(ends_soon(orphan));
+    }
+
+    #[test]
+    fn an_outlived_job_still_kills() {
+        let (job, orphan) = parent_in_a_job();
+        let job = job.expect("a job");
+        job.outlived();
+        assert!(alive(orphan));
+        job.kill();
         assert!(ends_soon(orphan));
     }
 

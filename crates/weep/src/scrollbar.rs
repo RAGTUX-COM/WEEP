@@ -758,6 +758,7 @@ pub enum Source {
         extent: f32,
         content: f32,
         scroll: f32,
+        #[allow(clippy::type_complexity)] // a callback, said above
         set: Rc<dyn Fn(f32, &mut Window, &mut App)>,
     },
 }

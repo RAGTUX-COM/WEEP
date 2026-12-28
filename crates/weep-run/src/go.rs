@@ -529,6 +529,82 @@ pub fn launch_of(file: &Path, root: &Path) -> Option<Value> {
     }
 }
 
+/// A `//go:generate` line of a Go file's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Generate {
+    /// The chars of the directive's own word, `//go:generate`.
+    pub word: std::ops::Range<usize>,
+    /// The whole line as `go generate` matches `-run` against it: without
+    /// its trailing blanks and line end.
+    pub line: String,
+    /// What it runs: the line after the directive's word.
+    pub command: String,
+}
+
+/// The directive `go generate` looks for at a line's very start, followed
+/// by a blank or a tab (`go help generate`; a line scan, no parsing: one
+/// inside a raw string counts for `go generate` too).
+const GENERATE: &str = "//go:generate";
+
+/// The `//go:generate` lines of `text`, in order, as `go generate` finds
+/// them. One with nothing to run is left out.
+pub fn generate_lines(text: &str) -> Vec<Generate> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for raw in text.split_inclusive('\n') {
+        let start = at;
+        at += raw.chars().count();
+        let Some(rest) = raw.strip_prefix(GENERATE) else {
+            continue;
+        };
+        if !rest.starts_with([' ', '\t']) {
+            continue;
+        }
+        let line = raw
+            .trim_end_matches(['\n', '\r'])
+            .trim_end_matches([' ', '\t']);
+        let command = line[GENERATE.len()..].trim();
+        if command.is_empty() {
+            continue;
+        }
+        out.push(Generate {
+            word: start..start + GENERATE.len(),
+            line: line.to_string(),
+            command: command.to_string(),
+        });
+    }
+    out
+}
+
+/// What a run icon on a `//go:generate` line of `file` starts: a
+/// `command` row of `go generate -run <the line, anchored and quoted>
+/// <file>` in the file's folder, so that line alone runs (two lines of the
+/// same text run both), under the user's own Go environment with
+/// `GOTOOLCHAIN=local` ([`environment`]): the click is the asking, as a
+/// run's. The directive's command is the user's own text; `go generate`
+/// starts it, with `$GOFILE`, `$GOPACKAGE` and the rest set.
+pub fn generate_row(file: &Path, root: &Path, generate: &Generate) -> Option<Value> {
+    let dir = file.parent()?;
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    let mut env = serde_json::Map::new();
+    for (k, v) in environment() {
+        env.insert(k, v.into());
+    }
+    let pattern = format!("^{}$", crate::go_test::quote_meta(&generate.line));
+    let mut row = json!({
+        "type": "command",
+        "name": format!("go generate: {}", generate.command),
+        "program": PROGRAM,
+        "args": ["generate", "-run", pattern, name],
+        "environment": env,
+    });
+    let working = relative(dir, root);
+    if !working.is_empty() {
+        row["workingDir"] = working.into();
+    }
+    Some(row)
+}
+
 /// The rows offered for a workspace's main packages ([`main_packages`]):
 /// a `go` row each, by its name (its folder relative to the root where two
 /// share one), for those no `go` row of `existing` (run.json's) builds.

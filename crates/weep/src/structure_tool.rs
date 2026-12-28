@@ -129,6 +129,31 @@ const BADGE_PURPLE: u32 = 0xA660D4;
 /// `text.bright` is black in the light one).
 const BADGE_LETTER: u32 = 0xFFFFFF;
 
+/// A badge's colour in the theme.
+fn badge_fill(color: BadgeColor, theme: &Theme) -> Hsla {
+    match color {
+        BadgeColor::Red => theme.icon_red,
+        BadgeColor::Yellow => theme.icon_yellow,
+        BadgeColor::Blue => theme.icon_blue,
+        BadgeColor::Green => theme.icon_green,
+        BadgeColor::Purple => gpui::rgb(BADGE_PURPLE).into(),
+    }
+}
+
+/// A badge on the tui skin's grid, for a tool that has one cell for it:
+/// its letter's first character (a module's square as `■`) and its
+/// colour.
+pub fn badge_cell(kind: SymbolKind, theme: &Theme) -> (&'static str, Hsla) {
+    let b = kind.badge();
+    let letter = match b.letter {
+        Some(l) => l
+            .get(..l.chars().next().map_or(0, char::len_utf8))
+            .unwrap_or(l),
+        None => "■",
+    };
+    (letter, badge_fill(b.color, theme))
+}
+
 /// The badge a symbol row draws for `kind` in the 16 px icon box: Fleet's
 /// Symbols tool's (`SymbolKind::badge`), shared by the tool, Goto's symbol
 /// rows and `show-file-symbols` so the three agree. Drawn, not an expui
@@ -136,13 +161,7 @@ const BADGE_LETTER: u32 = 0xFFFFFF;
 /// discs with their letters came out as plain grey discs.
 pub fn badge(kind: SymbolKind, m: &Metrics, theme: &Theme) -> gpui::Div {
     let b = kind.badge();
-    let fill: Hsla = match b.color {
-        BadgeColor::Red => theme.icon_red,
-        BadgeColor::Yellow => theme.icon_yellow,
-        BadgeColor::Blue => theme.icon_blue,
-        BadgeColor::Green => theme.icon_green,
-        BadgeColor::Purple => gpui::rgb(BADGE_PURPLE).into(),
-    };
+    let fill = badge_fill(b.color, theme);
     // `{}`, `[ ]` and `<>` are the badge themselves, in its colour (seen:
     // no disc under them); `[ ]` is drawn without its space, which the
     // box has no room for.

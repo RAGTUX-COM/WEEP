@@ -1,0 +1,1 @@
+error TS18003: No inputs were found in config file '/w/ts6/m/none.json'. Specified 'include' paths were '["nope"]' and 'exclude' paths were '[]'.

@@ -420,7 +420,7 @@ const INIT_DIR: &str = "gradle-init";
 /// WEEP's cache folder (`weep` under `%LOCALAPPDATA%` on Windows,
 /// `~/Library/Caches` on macOS, else `$XDG_CACHE_HOME` or `~/.cache`, as
 /// the app's), else the system's temporary folder.
-fn cache_folder() -> PathBuf {
+pub(crate) fn cache_folder() -> PathBuf {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     // The profile first on Windows (a `HOME` there is a Unix shell's).
     let (first, second) = if cfg!(windows) {
@@ -443,7 +443,7 @@ fn cache_folder() -> PathBuf {
 }
 
 /// A stable hash of a script's text, for its file's name (FNV-1a).
-fn digest(text: &str) -> u64 {
+pub(crate) fn digest(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })

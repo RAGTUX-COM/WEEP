@@ -1191,6 +1191,88 @@
     {
       "key": "space",
       "action": "toggle"
+    },
+    {
+      "linux": "ctrl-shift-digit1",
+      "win": "ctrl-shift-digit1",
+      "action": "weep/bookmarks/toggle-1"
+    },
+    {
+      "linux": "ctrl-shift-digit2",
+      "win": "ctrl-shift-digit2",
+      "action": "weep/bookmarks/toggle-2"
+    },
+    {
+      "key": "ctrl-shift-digit3",
+      "action": "weep/bookmarks/toggle-3"
+    },
+    {
+      "key": "ctrl-shift-digit4",
+      "action": "weep/bookmarks/toggle-4"
+    },
+    {
+      "key": "ctrl-shift-digit5",
+      "action": "weep/bookmarks/toggle-5"
+    },
+    {
+      "key": "ctrl-shift-digit6",
+      "action": "weep/bookmarks/toggle-6"
+    },
+    {
+      "mac": "ctrl-shift-digit7",
+      "action": "weep/bookmarks/toggle-7"
+    },
+    {
+      "key": "ctrl-shift-digit8",
+      "action": "weep/bookmarks/toggle-8"
+    },
+    {
+      "key": "ctrl-shift-digit9",
+      "action": "weep/bookmarks/toggle-9"
+    },
+    {
+      "mac": "ctrl-shift-digit0",
+      "action": "weep/bookmarks/toggle-0"
+    },
+    {
+      "key": "ctrl-digit1",
+      "action": "weep/bookmarks/goto-1"
+    },
+    {
+      "key": "ctrl-digit2",
+      "action": "weep/bookmarks/goto-2"
+    },
+    {
+      "key": "ctrl-digit3",
+      "action": "weep/bookmarks/goto-3"
+    },
+    {
+      "key": "ctrl-digit4",
+      "action": "weep/bookmarks/goto-4"
+    },
+    {
+      "key": "ctrl-digit5",
+      "action": "weep/bookmarks/goto-5"
+    },
+    {
+      "key": "ctrl-digit6",
+      "action": "weep/bookmarks/goto-6"
+    },
+    {
+      "key": "ctrl-digit7",
+      "action": "weep/bookmarks/goto-7"
+    },
+    {
+      "key": "ctrl-digit8",
+      "action": "weep/bookmarks/goto-8"
+    },
+    {
+      "mac": "ctrl-digit9",
+      "action": "weep/bookmarks/goto-9"
+    },
+    {
+      "mac": "ctrl-digit0",
+      "action": "weep/bookmarks/goto-0"
     }
   ]
 }

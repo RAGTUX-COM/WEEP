@@ -28,11 +28,22 @@
 //! Escape gives up; a refusal drops them, which its message says. The wait
 //! is bounded ([`RENAME_WAIT`]): past it the rename is given up, said so,
 //! and the keys are the editor's again.
+//!
+//! Of several servers that rename in one file (a Vue component's TypeScript
+//! server and its framework's), exactly one does it, from `prepareRename`
+//! to the edit. All are asked at once what can be renamed; the first in the
+//! row's order that names something is taken, once every one before it has
+//! refused (`null`, an error). A server that is silent, still starting or
+//! busy has not refused: a later one's rename could be a part of its (a
+//! component's tag without its import), so the rename waits for it and is
+//! given up with it (`weep_lsp::several`). Two servers' edits are never
+//! laid together.
 
 use super::*;
 use crate::editor::rename::RenameEvent;
 use gpui::{Global, Keystroke, Subscription, WeakEntity};
 use weep_lsp::lsp_types::request::DocumentHighlightRequest;
+use weep_lsp::several::{Turn, Turns};
 
 /// How long the keys typed after F2 are held for the server's answer
 /// (estimate: rust-analyzer answers `prepareRename` in under 10 ms when idle,
@@ -44,8 +55,19 @@ pub(super) struct State {
     /// How often `rename` was asked for: only the last answer opens it.
     asked: u64,
     open: Option<Open>,
+    /// The servers asked what can be renamed.
+    asking: Option<Asking>,
     /// The keys typed while `prepareRename` is on its way.
     held: Option<Held>,
+}
+
+/// `prepareRename` on its way to every server on the file that renames.
+struct Asking {
+    /// The `asked` number it is for.
+    number: u64,
+    /// The rename as each server would do it, in the row's order.
+    targets: Vec<Target>,
+    turns: Turns<Value>,
 }
 
 /// The keys typed between F2 and the rename opening, kept from the document.
@@ -294,12 +316,31 @@ fn edit_of(answer: Result<Value, ResponseError>) -> Result<lsp::WorkspaceEdit, S
     edit.ok_or_else(|| "The server has nothing to rename".to_string())
 }
 
+/// Folders whose files a package manager wrote.
+const INSTALLED: [&str; 2] = ["node_modules", "site-packages"];
+
+/// The first installed package's file `edit` would change, for a rename
+/// begun in a file that is none itself: vtsls renames an attribute
+/// (`href`) or a library's name in the library's own files too.
+fn installed(edit: &lsp::WorkspaceEdit, from: &Path) -> Option<PathBuf> {
+    let is = |path: &Path| {
+        path.components()
+            .any(|c| INSTALLED.iter().any(|name| c.as_os_str() == *name))
+    };
+    if is(from) {
+        return None;
+    }
+    weep_lsp::workspace_edit_files(edit)
+        .iter()
+        .filter_map(|file| weep_lsp::path(&file.uri))
+        .find(|path| is(path))
+}
+
 impl Workspace {
-    /// The text a server has of `path` beside the one open here, as
-    /// `file_state` has it.
-    fn sent_text(&self, path: &Path, cx: &App) -> Option<Sent> {
-        let mut servers = self.smart.servers.iter();
-        let synced = servers.find_map(|s| s.open.get(path))?;
+    /// The text the server at `ix` has of `path` beside the one open here,
+    /// as `file_state` has it.
+    fn sent_text(&self, ix: usize, path: &Path, cx: &App) -> Option<Sent> {
+        let synced = self.smart.servers.get(ix)?.open.get(path)?;
         let document = self.document_at(path, cx)?;
         Some(Sent {
             opened: synced.opened,
@@ -309,7 +350,7 @@ impl Workspace {
     }
 
     fn rename_ended(&self, target: &Target, cx: &App) -> Option<Why> {
-        let now = self.sent_text(&target.path, cx);
+        let now = self.sent_text(target.server, &target.path, cx);
         let shown = self.active_editor() == Some(&target.editor);
         held_ended(target.text, now, shown)
     }
@@ -359,60 +400,141 @@ impl Workspace {
         // may still be on its way.
         let document = editor.read(cx).document.clone();
         self.smart_document_changed(&document, cx);
-        let located = self.locate(&editor, None, method::<Rename>(), cx);
-        let Some(located) = located else {
+        let Some(path) = editor.read(cx).path(cx) else {
+            return self.rename_file(&RenameFile, window, cx);
+        };
+        let servers = self.answering_all(&path, method::<Rename>());
+        // One that is still starting may be the one to rename here: those
+        // after it do not stand in for it.
+        let on = self.servers_on(&path);
+        let starting = on.iter().copied().take_while(|ix| !servers.contains(ix));
+        let starting = starting
+            .into_iter()
+            .find(|&ix| !self.smart.servers[ix].ready);
+        let located: Vec<Located> = servers
+            .into_iter()
+            .filter_map(|ix| self.locate_at(ix, &editor, None, cx))
+            .collect();
+        if located.is_empty() {
             self.rename_file(&RenameFile, window, cx);
             return;
-        };
-        let Some(text) = self.sent_text(&located.path, cx) else {
-            return;
-        };
-        let target = Target {
-            caret: editor.update(cx, |e, cx| e.caret(cx)),
-            editor,
-            path: located.path,
-            uri: located.uri.clone(),
-            server: located.server,
-            position: located.position,
-            text,
-            asked: self.smart.versions.moment(),
-        };
-        self.smart.rename.asked += 1;
-        let number = self.smart.rename.asked;
-        self.hold_keys(number, &target.editor, cx);
-        let prepares = self
-            .smart
-            .servers
-            .get(located.server)
-            .is_some_and(|s| !s.exited && s.client.provides(method::<PrepareRenameRequest>()));
-        let reply = move |this: &mut Workspace,
-                          answer: Result<Value, ResponseError>,
-                          cx: &mut Context<Workspace>| {
-            // Once this update is over, with the window, for the focus.
-            let (window, workspace) = (this.window, cx.entity());
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, cx| {
-                    workspace.update(cx, |this, cx| {
-                        this.rename_prepared(number, target, answer, window, cx)
-                    })
-                });
-            });
-        };
-        // A server that renames without `prepareRename` (the HTML and CSS
-        // servers): the name is the word at the caret, as LSP's default
-        // behaviour has it, and the server is asked for the edit alone.
-        if !prepares {
-            reply(self, Ok(DEFAULT_BEHAVIOUR.clone()), cx);
+        }
+        if let Some(ix) = starting {
+            let name = self.smart.servers[ix].row.name;
+            let message = format!("Not renamed: {name} is still starting");
+            self.notify(Level::Info, "Rename", Some(message), cx);
             return;
         }
-        self.request::<PrepareRenameRequest>(
-            located.server,
-            lsp::TextDocumentPositionParams {
-                text_document: lsp::TextDocumentIdentifier { uri: located.uri },
-                position: located.position,
-            },
-            reply,
-        );
+        let caret = editor.update(cx, |e, cx| e.caret(cx));
+        let asked = self.smart.versions.moment();
+        let targets: Vec<Target> = located
+            .into_iter()
+            .filter_map(|located| {
+                Some(Target {
+                    caret,
+                    editor: editor.clone(),
+                    text: self.sent_text(located.server, &located.path, cx)?,
+                    path: located.path,
+                    uri: located.uri,
+                    server: located.server,
+                    position: located.position,
+                    asked: asked.clone(),
+                })
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        self.smart.rename.asked += 1;
+        let number = self.smart.rename.asked;
+        self.hold_keys(number, &editor, cx);
+        let asks: Vec<(usize, lsp::TextDocumentPositionParams)> = targets
+            .iter()
+            .map(|target| {
+                let params = lsp::TextDocumentPositionParams {
+                    text_document: lsp::TextDocumentIdentifier {
+                        uri: target.uri.clone(),
+                    },
+                    position: target.position,
+                };
+                (target.server, params)
+            })
+            .collect();
+        self.smart.rename.asking = Some(Asking {
+            number,
+            turns: Turns::new(targets.len()),
+            targets,
+        });
+        for (place, (server, params)) in asks.into_iter().enumerate() {
+            let prepares =
+                self.smart.servers.get(server).is_some_and(|s| {
+                    !s.exited && s.client.provides(method::<PrepareRenameRequest>())
+                });
+            // A server that renames without `prepareRename` (the HTML and
+            // CSS servers): the name is the word at the caret, as LSP's
+            // default behaviour has it, and the server is asked for the
+            // edit alone.
+            if !prepares {
+                self.rename_answered(number, place, Ok(DEFAULT_BEHAVIOUR.clone()), cx);
+                continue;
+            }
+            self.request::<PrepareRenameRequest>(server, params, move |this, answer, cx| {
+                this.rename_answered(number, place, answer, cx)
+            });
+        }
+    }
+
+    /// The server at `place` of those asked answered `prepareRename`: once
+    /// it is settled whose the rename is, it starts there; when all have
+    /// refused, that is said.
+    fn rename_answered(
+        &mut self,
+        number: u64,
+        place: usize,
+        answer: Result<Value, ResponseError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(asking) = self.smart.rename.asking.as_ref() else {
+            return;
+        };
+        let Some(target) = asking
+            .targets
+            .get(place)
+            .filter(|_| asking.number == number)
+        else {
+            return;
+        };
+        // Asked too early, one of several has not refused: it is waited for.
+        if asking.targets.len() > 1 && answer.as_ref().is_err_and(is_retry) {
+            return;
+        }
+        let enc = self.encoding_of(target.server);
+        let buffer = &target.editor.read(cx).document.read(cx).buffer;
+        let taken = answer
+            .ok()
+            .filter(|answer| prepared(Ok(answer.clone()), buffer, target.caret, enc).is_some());
+        let turn = match self.smart.rename.asking.as_mut() {
+            Some(asking) => asking.turns.answer(place, taken),
+            None => return,
+        };
+        let (place, answer) = match turn {
+            Turn::Wait => return,
+            Turn::Taken(place, answer) => (place, answer),
+            Turn::Refused => (0, Value::Null),
+        };
+        let Some(mut asking) = self.smart.rename.asking.take() else {
+            return;
+        };
+        let target = asking.targets.swap_remove(place);
+        // Once this update is over, with the window, for the focus.
+        let (window, workspace) = (self.window, cx.entity());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                workspace.update(cx, |this, cx| {
+                    this.rename_prepared(number, target, Ok(answer), window, cx)
+                })
+            });
+        });
     }
 
     /// Whether the user is still in the editor, or in one of the popups
@@ -440,7 +562,7 @@ impl Workspace {
         let held = self.smart.rename.held.take_if(|h| h.number == number);
         let newest = number == self.smart.rename.asked;
         let free = self.free_to_rename(&target.editor, window, cx);
-        let now = self.sent_text(&target.path, cx);
+        let now = self.sent_text(target.server, &target.path, cx);
         let shown = self.active_editor() == Some(&target.editor);
         if let Err(why) = opens(newest, free, ended(target.text, now, shown)) {
             self.tell_rename_ended(why, cx);
@@ -582,8 +704,16 @@ impl Workspace {
         if self.smart.rename.asked == number {
             self.smart.rename.asked += 1;
         }
-        let message = "Not renamed: the language server did not answer in time";
-        self.notify(Level::Info, "Rename", Some(message.into()), cx);
+        let asking = self.smart.rename.asking.take_if(|a| a.number == number);
+        let silent = asking.filter(|a| a.targets.len() > 1).and_then(|a| {
+            let target = a.targets.get(a.turns.waits_for()?)?;
+            Some(self.smart.servers.get(target.server)?.row.name)
+        });
+        let message = format!(
+            "Not renamed: {} did not answer in time",
+            silent.unwrap_or("the language server")
+        );
+        self.notify(Level::Info, "Rename", Some(message), cx);
     }
 
     /// What the editor of the running rename says.
@@ -669,7 +799,7 @@ impl Workspace {
         let Some(typed) = typed else {
             return self.tell_rename_ended(Why::Changed, cx);
         };
-        let now = self.sent_text(&target.path, cx);
+        let now = self.sent_text(target.server, &target.path, cx);
         let shown = self.active_editor() == Some(&target.editor);
         let new_name = match confirmed(&name, &typed, ended(target.text, now, shown)) {
             Ok(new_name) => new_name,
@@ -691,6 +821,7 @@ impl Workspace {
         })
         .detach();
         let Target {
+            path,
             uri,
             position,
             asked,
@@ -710,6 +841,14 @@ impl Workspace {
                 let _ = answered.send(());
                 match (edit_of(answer), this.running(server)) {
                     (Ok(edit), Some(server)) => {
+                        if let Some(file) = installed(&edit, &path) {
+                            let file = relative_display(&this.root, &file);
+                            let message = format!(
+                                "Not renamed: it would also change {file}, an installed package's file"
+                            );
+                            this.notify_error("Rename", message, cx);
+                            return;
+                        }
                         // It tells the user itself when it refuses.
                         let source = Source::Answer(&asked);
                         let _ = this.apply_workspace_edit(server, &edit, source, cx);
@@ -762,8 +901,8 @@ impl Workspace {
             }
             // The answer is about the text the server has, which is the one
             // the rename started on: the typed name is not in it.
-            let mut servers = this.smart.servers.iter();
-            let Some(synced) = servers.find_map(|s| s.open.get(&open.target.path)) else {
+            let server = this.smart.servers.get(server);
+            let Some(synced) = server.and_then(|s| s.open.get(&open.target.path)) else {
                 return;
             };
             let found = answer
@@ -961,6 +1100,32 @@ mod tests {
         assert_eq!(refused.unwrap_err(), "Invalid name");
         assert!(edit_of(Ok(Value::Null)).is_err());
         assert!(edit_of(Ok(json!("?"))).is_err());
+    }
+
+    #[test]
+    fn a_rename_never_reaches_into_an_installed_package() {
+        // A path of the system's own: Windows' `file:` URIs name a drive.
+        let root = Path::new(if cfg!(windows) { "C:\\w" } else { "/w" });
+        let edit = |files: &[&str]| -> lsp::WorkspaceEdit {
+            let one = json!([{"range": {"start": {"line": 0, "character": 0},
+                "end": {"line": 0, "character": 1}}, "newText": "x"}]);
+            let changes: serde_json::Map<String, Value> = files
+                .iter()
+                .map(|f| {
+                    let uri = weep_lsp::uri(&root.join(f)).unwrap();
+                    (uri.as_str().to_string(), one.clone())
+                })
+                .collect();
+            serde_json::from_value(json!({ "changes": changes })).unwrap()
+        };
+        let own = &root.join("src/App.vue");
+        assert_eq!(installed(&edit(&["src/App.vue", "src/a.ts"]), own), None);
+        let types = "node_modules/@vue/runtime-dom/dist/runtime-dom.d.ts";
+        assert!(installed(&edit(&["src/App.vue", types]), own).is_some());
+        // A name that only holds the word is the user's own folder.
+        assert_eq!(installed(&edit(&["my_node_modules/a.ts"]), own), None);
+        // Asked for in a package's own file, it is what the user wants.
+        assert_eq!(installed(&edit(&[types]), &root.join(types)), None);
     }
 
     fn stroke(key: &str, key_char: Option<&str>, mods: gpui::Modifiers) -> Keystroke {

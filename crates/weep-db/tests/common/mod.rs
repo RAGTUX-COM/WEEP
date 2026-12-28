@@ -2,6 +2,8 @@
 //! WEEP finds it; the join hints' check on any engine's real catalog.
 #![allow(dead_code)]
 
+pub mod plans;
+
 /// Whether DuckDB's library is here (`weep_db::library`): on the system's
 /// library path (`LD_LIBRARY_PATH` may name its folder), or, with
 /// `WEEP_TEST_DUCKDB_INSTALL=1`, the pinned release installed through

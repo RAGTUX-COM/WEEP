@@ -38,6 +38,7 @@ mod desktop_entry; // Linux: the desktop entry and icon, on the user's word
 mod dialog;
 mod diff_view;
 mod disassembly_tool; // M9: the Disassembly tool (the dap lane)
+mod docker_tool; // the Docker tool (docs/docker.md)
 mod document;
 mod dotnet_debug; // the C# and F# pack's rung 4: .NET rows for netcoredbg, built first or attached
 mod drag_ghost;
@@ -53,6 +54,7 @@ mod gallery_tool; // M10: the devkit Gallery tool, its Banners page (the history
 mod git_tool;
 mod go_debug; // the Go pack: run.json's go, go-test and weep.go-attach rows for Delve
 mod goto;
+mod helix; // Helix mode (`weep.helix.enabled`): the engine's global, the keys' route, the config, the tree
 mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod history_popup; // the databases pack: the query history's list (`weep/database/history`)
 mod import_form; // the databases revisit, step 13: a file into a table
@@ -78,6 +80,8 @@ mod pack_live; // packs taking effect while WEEP runs: loaded again when the set
 mod pack_shown; // what a pack shows (`weep:pack@0.2.0`): its tool, status items, settings page, code vision, Goto group as WEEP's rows (plain)
 mod pack_tool; // a pack's tool in a panel, drawn from its model
 mod packages_tool; // the C# and F# pack's rung 6: a .NET target's vulnerable, deprecated and outdated packages
+mod params_form; // the databases pack: a statement's parameters asked for before it runs
+mod plan_view; // the databases pack: a query plan in the Query Output tool
 mod plugins_view; // the Plugins tab: the installed packs (`docs/plugins.md`, step 4)
 mod popup;
 mod problem_store; // M12: every problem of the workspace (the Problems tool's store)
@@ -584,6 +588,12 @@ fn main() {
     if let Some(code) = weep_cmake::launcher::main(&helper_args) {
         std::process::exit(code);
     }
+    // The HTTP client: WEEP as the launcher a `weep.http` row starts
+    // (`weep_http::launcher`): one request sent, its response printed into
+    // the run tab. It answers only to its flag.
+    if let Some(code) = weep_http::launcher::main(&helper_args) {
+        std::process::exit(code);
+    }
     // The databases' SSH tunnels: WEEP as the `SSH_ASKPASS` of the `ssh` it
     // runs (`weep_db::ssh`), which hands over a passphrase or a password
     // the session was given. It answers only to its variable.
@@ -638,6 +648,8 @@ fn main() {
                 })
             }),
     };
+    // The HTTP client: the response documents a killed WEEP left.
+    workspace::http::sweep_responses();
     let given = !args.paths.is_empty() || args.scratch;
     let (root, open) = workspace::resolve_args(&args.paths);
     let scratch = args.scratch;
@@ -652,6 +664,8 @@ fn main() {
             settings::watch(cx);
             // Vim mode: the vimrc, then the last run's state, before a key.
             vim_rc::init(cx);
+            // Helix mode: its config's keys and options.
+            helix::init(cx);
             workspace::closing::init(cx);
             // M10: the app ends where WEEP says: the startup page may take
             // the last window's place (`start_page::last_workspace_closed`).
@@ -670,6 +684,7 @@ fn main() {
             editor::bind_keys(cx);
             file_tree::bind_keys(cx);
             pack_tool::bind_keys(cx);
+            docker_tool::bind_keys(cx);
             input::bind_keys(cx);
             find::bind_keys(cx);
             terminal::bind_keys(cx);

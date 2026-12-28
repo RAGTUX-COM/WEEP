@@ -46,7 +46,7 @@ use crate::annotations::{GutterMark, MacroExpansion, MarkKind, SpanLabel};
 use weep_lsp::hierarchy::{self, CallHierarchyOutgoingCalls};
 use weep_lsp::impls::{self, DocumentSymbolRequest, GotoDeclaration, GotoImplementation};
 use weep_lsp::related;
-use weep_syntax::relations::{self, Declaration, Role, SuperVia};
+use weep_syntax::relations::{self, Declaration, Reach, Role, SuperVia};
 use weep_syntax::{Language, SyntaxTree};
 
 /// How long after the last change the marks are asked for (estimate).
@@ -135,7 +135,7 @@ enum Job {
     Supers {
         server: usize,
         container: lsp::Position,
-        members: Vec<impls::Target>,
+        members: Vec<(impls::Target, Reach)>,
     },
     /// Where a function calls itself.
     Recursion(usize, Box<hierarchy::Item>),
@@ -190,6 +190,7 @@ fn plan(
             index.position(chars[&d.name_range.end], enc),
         ),
         concrete: d.concrete,
+        parts: d.parts,
     };
     let mut out: Vec<Job> = Vec::new();
     // The `Supers` job of each type that inherits, by its name's byte.
@@ -220,7 +221,7 @@ fn plan(
                     out.len() - 1
                 });
                 if let Job::Supers { members, .. } = &mut out[at] {
-                    members.push(target(d, enc));
+                    members.push((target(d, enc), d.reach.clone()));
                 }
             }
             (Role::Inheriting, None) => {}
@@ -434,14 +435,14 @@ pub(super) struct FoundSuper {
     pub line: String,
 }
 
-/// For each of `names`, the member of that name in the nearest of
-/// `ancestors` (a type's supertypes, nearest first) that has one: each
-/// ancestor's file is parsed with its grammar and looked through
-/// (`SyntaxTree::member_named`). `open` holds the text of the files open
+/// For each of `wanted` (a member's name and what it reaches for), the
+/// member it stands for in the nearest of `ancestors` (a type's supertypes,
+/// nearest first) that has one: each ancestor's file is parsed with its
+/// grammar and looked through (`SyntaxTree::member_above`). `open` holds the text of the files open
 /// as documents; the others are read from disk. Runs off the main thread.
 pub(super) fn find_supers(
     ancestors: &[hierarchy::Item],
-    names: &[String],
+    wanted: &[(String, Reach)],
     open: &HashMap<PathBuf, String>,
     enc: Encoding,
 ) -> Vec<Option<FoundSuper>> {
@@ -458,18 +459,25 @@ pub(super) fn find_supers(
             Some((text, tree))
         });
     }
-    let member = |ancestor: &hierarchy::Item, name: &str| -> Option<FoundSuper> {
+    // `Some(None)` ends one member's search with nothing found.
+    let member = |ancestor: &hierarchy::Item,
+                  (name, reach): &(String, Reach)|
+     -> Option<Option<FoundSuper>> {
         let (text, tree) = files.get(ancestor.path.as_ref()?)?.as_ref()?;
         let index = LineIndex::new(text);
         let at = index.offset(ancestor.selection.start, enc);
         let byte = text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
-        let found = tree.member_named(text, byte, name)?;
+        let found = match tree.member_above(text, byte, name, reach) {
+            relations::Above::Nothing => return None,
+            relations::Above::Hidden => return Some(None),
+            relations::Above::Member(found) => found,
+        };
         let chars = char_offsets(text, vec![found.name_range.start, found.name_range.end]);
         let range = lsp::Range::new(
             index.position(chars[&found.name_range.start], enc),
             index.position(chars[&found.name_range.end], enc),
         );
-        Some(FoundSuper {
+        Some(Some(FoundSuper {
             line: index
                 .line(range.start.line as usize)
                 .unwrap_or_default()
@@ -481,11 +489,11 @@ pub(super) fn find_supers(
                 },
                 concrete: found.concrete,
             },
-        })
+        }))
     };
-    names
+    wanted
         .iter()
-        .map(|name| ancestors.iter().find_map(|a| member(a, name)))
+        .map(|w| ancestors.iter().find_map(|a| member(a, w)).flatten())
         .collect()
 }
 
@@ -524,6 +532,7 @@ pub(super) fn above(tree: &SyntaxTree, text: &str, caret: usize) -> Above {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Inheriting {
     pub name: String,
+    pub reach: Reach,
     /// The char offsets of the member's name and of its type's name.
     pub at: usize,
     pub container: Option<usize>,
@@ -543,6 +552,7 @@ pub(super) fn inheriting_around(tree: &SyntaxTree, text: &str, caret: usize) -> 
     let chars = char_offsets(text, bytes);
     Some(Inheriting {
         name: d.name.clone(),
+        reach: d.reach.clone(),
         at: chars[&d.name_range.start],
         container: d.container.as_ref().map(|c| chars[&c.start]),
     })
@@ -1010,7 +1020,7 @@ impl Workspace {
         path: PathBuf,
         epoch: u64,
         server: usize,
-        members: Vec<impls::Target>,
+        members: Vec<(impls::Target, Reach)>,
         ancestors: Vec<hierarchy::Item>,
         retry: bool,
         cx: &mut Context<Self>,
@@ -1020,8 +1030,11 @@ impl Workspace {
             return;
         }
         let enc = self.encoding_of(server);
-        let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
-        self.super_members(ancestors, names, enc, cx, move |this, found, cx| {
+        let wanted = members
+            .iter()
+            .map(|(m, reach)| (m.name.clone(), reach.clone()))
+            .collect();
+        self.super_members(ancestors, wanted, enc, cx, move |this, found, cx| {
             let Some(batch) = this.smart.marks.batches.get(&path) else {
                 return;
             };
@@ -1029,7 +1042,7 @@ impl Workspace {
             let marks: Vec<GutterMark> = members
                 .iter()
                 .zip(&found)
-                .filter_map(|(member, found)| {
+                .filter_map(|((member, _), found)| {
                     let found = found.as_ref()?;
                     let mark = impls::inherited_mark(member, &found.found);
                     let line = Some(found.line.as_str());
@@ -1088,13 +1101,13 @@ impl Workspace {
         );
     }
 
-    /// For each of `names` the member it implements or overrides among
+    /// For each of `wanted` the member it implements or overrides among
     /// `ancestors` ([`find_supers`], off the main thread; open documents
     /// are read as they are now).
     fn super_members(
         &mut self,
         ancestors: Vec<hierarchy::Item>,
-        names: Vec<String>,
+        wanted: Vec<(String, Reach)>,
         enc: Encoding,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Workspace, Vec<Option<FoundSuper>>, &mut Context<Workspace>) + 'static,
@@ -1108,7 +1121,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { find_supers(&ancestors, &names, &open, enc) })
+                .spawn(async move { find_supers(&ancestors, &wanted, &open, enc) })
                 .await;
             let _ = this.update(cx, |this, cx| done(this, found, cx));
         })
@@ -1276,8 +1289,8 @@ impl Workspace {
                     located.position,
                     Box::new(move |this, ancestors, _, cx| {
                         let enc = this.encoding_of(server);
-                        let names = vec![member.name];
-                        this.super_members(ancestors, names, enc, cx, move |this, found, cx| {
+                        let wanted = vec![(member.name, member.reach)];
+                        this.super_members(ancestors, wanted, enc, cx, move |this, found, cx| {
                             let Some(found) = found.into_iter().next().flatten() else {
                                 nothing(this, cx);
                                 return;
@@ -1323,7 +1336,7 @@ impl Workspace {
                                     return;
                                 }
                                 let enc = this.encoding_of(server);
-                                this.open_targets("Supertypes", targets, enc, cx);
+                                this.open_server_targets(server, "Supertypes", targets, enc, cx);
                             },
                         );
                     },
@@ -1607,7 +1620,10 @@ mod tests {
                     server: 2,
                     container,
                     members,
-                } => Some((container, members.iter().map(|m| m.name.as_str()).collect())),
+                } => Some((
+                    container,
+                    members.iter().map(|(m, _)| m.name.as_str()).collect(),
+                )),
                 _ => None,
             })
             .collect();
@@ -1636,7 +1652,7 @@ mod tests {
         let Some(Job::Supers { members, .. }) = last else {
             panic!()
         };
-        assert_eq!(members[0].selection.start, lsp::Position::new(9, 2));
+        assert_eq!(members[0].0.selection.start, lsp::Position::new(9, 2));
         assert_eq!(
             char_offsets("aé b", vec![0, 1, 3, 4, 5]),
             HashMap::from([(0, 0), (1, 1), (3, 2), (4, 3), (5, 4)])
@@ -1661,7 +1677,7 @@ mod tests {
             shape
         }];
         let open = HashMap::from([(path, TS.to_string())]);
-        let names = ["area".to_string(), "describe".into(), "missing".into()];
+        let names = ["area", "describe", "missing"].map(|n| (n.to_string(), Reach::default()));
         let found = find_supers(&ancestors, &names, &open, Encoding::Utf16);
         let area = found[0].as_ref().unwrap();
         // Base has an `area` with a body: Square's overrides it.
@@ -1695,9 +1711,9 @@ mod tests {
         let Job::Supers { members, .. } = &jobs[0] else {
             panic!()
         };
-        let mark = impls::inherited_mark(&members[0], &area.found);
+        let mark = impls::inherited_mark(&members[0].0, &area.found);
         let made = gutter_mark(
-            &members[0],
+            &members[0].0,
             &mark,
             Some(&area.line),
             &uri,

@@ -1955,8 +1955,21 @@ impl Exec<'_> {
                 }
             })
             .collect();
-        regions.sort_by_key(|r| r.range.start);
-        regions
+        regions.sort_by_key(|r| (r.range.start, r.range.end));
+        // Selections that share text (whole rows: a row) are one.
+        let mut apart: Vec<Region> = Vec::with_capacity(regions.len());
+        for r in regions {
+            match apart.last_mut() {
+                Some(last)
+                    if r.range.start < last.range.end
+                        || r.linewise && region_rows(b, &r).0 <= region_rows(b, last).1 =>
+                {
+                    last.range.end = last.range.end.max(r.range.end)
+                }
+                _ => apart.push(r),
+            }
+        }
+        apart
     }
 
     /// An operator on the visual selection.
@@ -2150,7 +2163,8 @@ impl Exec<'_> {
             Op::Indent | Op::Outdent => {
                 let b = &*self.buf;
                 let mut edits = Vec::new();
-                for &(f, l) in &rows {
+                // A row several carets are on goes in or out once.
+                for (f, l) in rows_apart(&rows) {
                     for row in f..=l {
                         if let Some((r, t, _)) = shift_row(b, row, op == Op::Indent, levels) {
                             edits.push((r, t));
@@ -2205,10 +2219,17 @@ impl Exec<'_> {
                 let b = &*self.buf;
                 let mut edits = Vec::new();
                 let mut lasts = Vec::new();
-                for &(f, l) in &rows {
+                // The rows the blocks before a block have come to more.
+                let mut grown = 0isize;
+                let blocks = rows_apart(&rows);
+                let first = rows.get(primary).map_or(0, |r| r.0);
+                let primary = blocks.iter().position(|b| first <= b.1).unwrap_or(0);
+                for (f, l) in blocks {
                     let lines: Vec<String> = (f..=l).map(|row| b.line(row)).collect();
                     let new = format_lines(&lines, width);
-                    lasts.push(f + new.len().saturating_sub(1));
+                    let last = f + new.len().saturating_sub(1);
+                    lasts.push(last.saturating_add_signed(grown));
+                    grown += new.len() as isize - lines.len() as isize;
                     edits.push((line_start(b, f)..line_end(b, l), new.join("\n")));
                 }
                 self.note_line_undo();
@@ -3634,20 +3655,49 @@ fn region_rows(b: &weep_text::Buffer, r: &Region) -> (usize, usize) {
     )
 }
 
+/// `rows` (in text order) with those that share a row made one.
+fn rows_apart(rows: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
+    for &(first, last) in rows {
+        match out.last_mut() {
+            Some(before) if first <= before.1 => before.1 = before.1.max(last),
+            _ => out.push((first, last)),
+        }
+    }
+    out
+}
+
+/// A char's upper case as Vim has it: one char for one. One Unicode writes
+/// as several (`ŉ`, the ligature `ﬁ`) stays as it is, but for the Greek
+/// letters with an iota below, which have a capital of their own.
+/// (Vim 9.2's `gU` and `gu` over every letter with a case: these two, and
+/// the four digraphs such as `ǅ`, which its `gu` leaves alone.)
+pub(crate) fn upper(c: char) -> char {
+    let mut all = c.to_uppercase();
+    match (all.next(), all.next(), c) {
+        (Some(one), None, _) => one,
+        (_, _, 'ᾀ'..='ᾇ' | 'ᾐ'..='ᾗ' | 'ᾠ'..='ᾧ') => {
+            char::from_u32(c as u32 + 8).unwrap_or(c)
+        }
+        (_, _, 'ᾳ' | 'ῃ' | 'ῳ') => char::from_u32(c as u32 + 9).unwrap_or(c),
+        _ => c,
+    }
+}
+
+/// A char's lower case, one char for one (`İ`: `i`).
+pub(crate) fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
 /// What a case operator makes of a char.
 pub(crate) fn case_op(op: Op, c: char) -> char {
+    // The operators' own (Vim's `:s` with `\U` leaves it).
+    let upper = |c| if c == 'ß' { 'ẞ' } else { upper(c) };
     match op {
-        Op::Lower => c.to_lowercase().next().unwrap_or(c),
-        Op::Upper => c.to_uppercase().next().unwrap_or(c),
-        Op::Toggle => {
-            if c.is_lowercase() {
-                c.to_uppercase().next().unwrap_or(c)
-            } else if c.is_uppercase() {
-                c.to_lowercase().next().unwrap_or(c)
-            } else {
-                c
-            }
-        }
+        Op::Lower => lower(c),
+        Op::Upper => upper(c),
+        Op::Toggle if lower(c) != c => lower(c),
+        Op::Toggle => upper(c),
         Op::Rot13 => match c {
             'a'..='z' => (((c as u8 - b'a') + 13) % 26 + b'a') as char,
             'A'..='Z' => (((c as u8 - b'A') + 13) % 26 + b'A') as char,
@@ -3700,7 +3750,9 @@ pub(crate) fn format_lines(lines: &[String], width: usize) -> Vec<String> {
         let indent: String = para[0].chars().take_while(|c| is_blank_char(*c)).collect();
         let mut line = indent.clone();
         let mut has_word = false;
-        for word in para.iter().flat_map(|l| l.split_whitespace()) {
+        // A no-break space is no place to break, nor a blank to drop.
+        let words = para.iter().flat_map(|l| l.split([' ', '\t']));
+        for word in words.filter(|w| !w.is_empty()) {
             let extra = if has_word { 1 } else { 0 };
             if has_word && line.chars().count() + extra + word.chars().count() > width {
                 out.push(std::mem::replace(&mut line, indent.clone()));

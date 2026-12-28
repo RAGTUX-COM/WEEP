@@ -15,13 +15,28 @@
 //! - **Links** (`textDocument/documentLink`): `go-to-declaration` on a
 //!   place the server has no declaration for follows the link there, if
 //!   there is one: a file opens in the editor, any other address is
-//!   handed to the system (on that key only).
+//!   handed to the system (on that key only). Every server on the file
+//!   that has links is asked (the style sheet's `@import` is the CSS
+//!   server's, its `@config` Tailwind's); of two with a link there, the
+//!   first in the row's order is followed (`weep_lsp::several`).
 
 use super::*;
 use crate::annotations::ColourSwatch;
 use weep_lsp::color::DocumentColor;
 use weep_lsp::links::{DocumentLinkRequest, Target};
+use weep_lsp::lsp_types::request::DocumentLinkResolve;
 use weep_lsp::schemas::{self, Answer};
+use weep_lsp::several::{Turn, Turns};
+
+/// The link at the caret as the servers asked for it answer, and where
+/// the text was then.
+struct FollowedLink {
+    path: PathBuf,
+    version: u64,
+    /// The servers asked, in the row's order.
+    servers: Vec<usize>,
+    turns: Turns<Target>,
+}
 
 /// WEEP's folder for fetched schemas: `schemas` in its config folder.
 fn schemas_dir() -> Option<PathBuf> {
@@ -198,46 +213,135 @@ impl Workspace {
         });
     }
 
-    /// `go-to-declaration` found none at `position` of `path`: the link
-    /// there is followed, if a server on the file knows one.
-    pub(super) fn follow_link(
-        &mut self,
-        path: PathBuf,
-        position: lsp::Position,
-        _cx: &mut Context<Self>,
-    ) {
-        let Some(ix) = self.answering(&path, method::<DocumentLinkRequest>()) else {
-            return;
-        };
+    /// `go-to-declaration` found none at `located`: the link there is
+    /// followed, if a server on the file knows one. A server's link to a
+    /// file that is not there is none (the CSS server's for
+    /// `@import "tailwindcss"`).
+    pub(super) fn follow_link(&mut self, located: &Located, cx: &mut Context<Self>) {
+        let path = located.path.clone();
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
-        let enc = self.encoding_of(ix);
-        self.request::<DocumentLinkRequest>(
-            ix,
-            weep_lsp::links::params(uri),
-            move |this, result, cx| {
-                let Ok(answer) = result else {
-                    return;
-                };
-                let links = weep_lsp::links::links(&answer);
-                let Some(link) = weep_lsp::links::link_at(&links, position) else {
-                    return;
-                };
-                match &link.target {
-                    Target::File(file, place) if file.is_file() => {
-                        let (line, character) = place.unwrap_or_default();
-                        let at = lsp::Position::new(line, character);
-                        let (range, _) = this.target_range(file, lsp::Range::new(at, at), enc, cx);
-                        this.record_history(cx);
-                        this.goto_position(file.clone(), range, cx);
-                    }
-                    Target::File(..) => {}
-                    Target::Address(address) if opens_outside(address) => cx.open_url(address),
-                    Target::Address(_) => {}
+        let servers: Vec<usize> = self
+            .servers_on(&path)
+            .into_iter()
+            .filter(|&ix| {
+                let s = &self.smart.servers[ix];
+                s.ready && !s.exited && s.client.provides(method::<DocumentLinkRequest>())
+            })
+            .collect();
+        let Some(doc) = self.document_at(&path, cx) else {
+            return;
+        };
+        let doc = doc.read(cx);
+        if servers.is_empty() || doc.buffer.version() != located.version {
+            return;
+        }
+        // The place in each server's own columns.
+        let at = lsp::Range::new(located.position, located.position);
+        let offset = received(&doc.buffer, at, self.encoding_of(located.server)).start;
+        let positions: Vec<lsp::Position> = servers
+            .iter()
+            .map(|&ix| sent(&doc.buffer, offset, self.encoding_of(ix)))
+            .collect();
+        let link = Rc::new(RefCell::new(FollowedLink {
+            path,
+            version: located.version,
+            servers: servers.clone(),
+            turns: Turns::new(servers.len()),
+        }));
+        if servers.len() > 1 {
+            // One that says nothing holds the others back no longer.
+            let link = link.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
+                let first = link.borrow_mut().turns.overdue();
+                if let Some((place, target)) = first {
+                    let _ = this.update(cx, |this, cx| {
+                        this.follow_target(&link.borrow(), place, target, cx)
+                    });
                 }
-            },
-        );
+            })
+            .detach();
+        }
+        for (place, (ix, position)) in servers.into_iter().zip(positions).enumerate() {
+            let link = link.clone();
+            let params = weep_lsp::links::params(uri.clone());
+            self.request::<DocumentLinkRequest>(ix, params, move |this, result, cx| {
+                let answer = result.unwrap_or_default();
+                let links = weep_lsp::links::links(&answer);
+                if let Some(found) = weep_lsp::links::link_at(&links, position) {
+                    this.link_answered(&link, place, Some(found.target.clone()), cx);
+                    return;
+                }
+                // One without a target is its server's to resolve.
+                let resolves = this.running(ix).is_some_and(|ix| {
+                    let client = &this.smart.servers[ix].client;
+                    client.provides(method::<DocumentLinkResolve>())
+                });
+                let unresolved = weep_lsp::links::unresolved_at(&answer, position);
+                let Some(unresolved) = unresolved.filter(|_| resolves) else {
+                    this.link_answered(&link, place, None, cx);
+                    return;
+                };
+                this.request::<DocumentLinkResolve>(ix, unresolved, move |this, result, cx| {
+                    let answer = Value::Array(vec![result.unwrap_or_default()]);
+                    let links = weep_lsp::links::links(&answer);
+                    let target = links.into_iter().next().map(|l| l.target);
+                    this.link_answered(&link, place, target, cx);
+                });
+            });
+        }
+    }
+
+    /// The server at `place` answered with the link's target, or that it
+    /// has none there.
+    fn link_answered(
+        &mut self,
+        link: &Rc<RefCell<FollowedLink>>,
+        place: usize,
+        target: Option<Target>,
+        cx: &mut Context<Self>,
+    ) {
+        let target = target.filter(|t| match t {
+            Target::File(file, _) => file.is_file(),
+            Target::Address(address) => opens_outside(address),
+        });
+        let turn = link.borrow_mut().turns.answer(place, target);
+        if let Turn::Taken(place, target) = turn {
+            self.follow_target(&link.borrow(), place, target, cx);
+        }
+    }
+
+    /// Opens `target`, unless the text has changed since or its editor is
+    /// no longer the active one.
+    fn follow_target(
+        &mut self,
+        link: &FollowedLink,
+        place: usize,
+        target: Target,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self
+            .active_editor()
+            .is_some_and(|e| e.read(cx).path(cx).as_ref() == Some(&link.path));
+        let same = self
+            .document_at(&link.path, cx)
+            .is_some_and(|d| d.read(cx).buffer.version() == link.version);
+        if !shown || !same {
+            return;
+        }
+        match target {
+            Target::File(file, at) => {
+                let (line, character) = at.unwrap_or_default();
+                let at = lsp::Position::new(line, character);
+                let enc = self.encoding_of(link.servers[place]);
+                let (range, _) = self.target_range(&file, lsp::Range::new(at, at), enc, cx);
+                self.record_history(cx);
+                self.goto_position(file, range, cx);
+            }
+            Target::Address(address) => cx.open_url(&address),
+        }
     }
 }
 

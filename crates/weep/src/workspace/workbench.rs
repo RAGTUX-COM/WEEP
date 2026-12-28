@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use weep_git::StatusEntry;
+use weep_search::watch::{renamed, FileId};
 use weep_search::{match_chars, FileIndex, GrepQuery};
 
 /// What runs when a confirm dialog's button is pressed: the button's index.
@@ -73,6 +74,8 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         // The databases pack (estimate, Fleet has no such tool): what
         // describes a database on the right, the file tree staying in view.
         Tool::Database => Side::Right,
+        // Beside it, for the same reason (estimate: Fleet's place unseen).
+        Tool::Docker => Side::Right,
         // What a run gave, below with the run-time tools (estimate).
         Tool::QueryOutput => Side::Bottom,
         Tool::PythonConsole | Tool::FsharpConsole | Tool::DotnetPackages => Side::Bottom,
@@ -226,8 +229,11 @@ impl Workspace {
         };
         let root = self.root.clone();
         let exclude = crate::settings::for_root(cx, &root).files_exclude(); // M10
+        let before = self.file_index.clone();
+        let recent = self.recent.clone();
+        let ids = self.recent_ids.clone();
         cx.spawn(async move |this, cx| {
-            let (index, stamps, took, found) = cx
+            let (index, stamps, took, found, recent) = cx
                 .background_spawn(async move {
                     let start = std::time::Instant::now();
                     let (index, stamps) = FileIndex::build_stamped(&root, &exclude);
@@ -236,7 +242,14 @@ impl Workspace {
                     // over a tree of 277,000 files it took 770 ms, which on
                     // the main thread held the window (`docs/fleet-probe.md`).
                     let found = Indexed::of(&root, index.entries());
-                    (index, stamps, took, found)
+                    // The recent files another program renamed since the
+                    // last walk, and which files the others are now.
+                    let renames = renamed(&before, &index, &recent, &ids);
+                    let ids: HashMap<PathBuf, FileId> = recent
+                        .into_iter()
+                        .filter_map(|p| FileId::read(&p).map(|id| (p, id)))
+                        .collect();
+                    (index, stamps, took, found, (renames, ids))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -248,6 +261,7 @@ impl Workspace {
                     return;
                 }
                 let before = std::mem::replace(&mut this.file_index, Arc::new(index));
+                this.recent_renamed(recent.0, recent.1);
                 // Its folders are looked at for files other programs make,
                 // the next look waiting by the walk's time too.
                 this.folders_walked(stamps, took);
@@ -271,6 +285,9 @@ impl Workspace {
                 this.toolchains_indexed(cx);
                 // M12: the build tools' manifests below the root are known now.
                 this.build_tools_indexed(found.manifests, cx);
+                // A file whose own text names what it starts (a request
+                // file), opened before the index knew its language here.
+                this.places_indexed(cx);
                 // The databases pack: its tool shows once a file of it is here.
                 this.databases.files = found.databases;
                 this.databases_indexed(cx);
@@ -278,7 +295,7 @@ impl Workspace {
                 this.formatting_indexed();
                 // The web pack's step 7: the markers, the plugins, the
                 // watched files (`smart/frameworks.rs`).
-                this.frameworks_indexed(before.entries(), found.languages, cx);
+                this.frameworks_indexed(&before, found.languages, cx);
                 // The C# and F# pack's rung 1: a server told its projects
                 // hears of new ones (`smart/projects.rs`).
                 this.projects_indexed();
@@ -331,9 +348,40 @@ impl Workspace {
 
     /// Remembers `path` as the most recently shown file.
     pub(super) fn touch_recent(&mut self, path: &Path) {
+        // A response document's file goes with its tab: nothing to reopen.
+        if super::http::is_response(path) {
+            return;
+        }
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_path_buf());
         self.recent.truncate(50);
+        if let Some(id) = FileId::read(path) {
+            self.recent_ids.insert(path.to_path_buf(), id);
+        }
+    }
+
+    /// After a walk: the recent files another program renamed take their
+    /// new names, in their places in the list. Their tabs, and all else
+    /// kept under the old path, stay as they are: the open document is
+    /// shown as deleted, as when the walk could not tell.
+    fn recent_renamed(&mut self, renames: Vec<(PathBuf, PathBuf)>, ids: HashMap<PathBuf, FileId>) {
+        for (path, id) in ids {
+            self.recent_ids.insert(path, id);
+        }
+        for (from, to) in &renames {
+            for path in self.recent.iter_mut().filter(|p| *p == from) {
+                *path = to.clone();
+            }
+            if let Some(id) = self.recent_ids.remove(from) {
+                self.recent_ids.insert(to.clone(), id);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.recent.retain(|path| seen.insert(path.clone()));
+        self.recent_ids.retain(|path, _| seen.contains(path));
+        if !renames.is_empty() {
+            self.save_layout();
+        }
     }
 
     /// Focus moves after the current update, through this workspace's window.
@@ -437,14 +485,22 @@ impl Workspace {
             }
             let released = this.unwritten.release(documents, cancel);
             this.let_go(released, cx);
-            let closed = dialog.read(cx).focus_handle(cx);
-            this.focus_after(closed, cx);
+            // M13: a question cancelled from a terminal leaves the user
+            // typing there.
+            match this.dialog_terminal.take().filter(|_| cancel) {
+                Some(terminal) => this.focus_later(terminal, cx),
+                None => {
+                    let closed = dialog.read(cx).focus_handle(cx);
+                    this.focus_after(closed, cx);
+                }
+            }
             cx.notify();
         })
         .detach();
         let handle = dialog.read(cx).focus_handle(cx);
         self.dialog = Some(dialog);
         self.dialog_callback = Some(Box::new(on));
+        self.remember_terminal(cx);
         self.focus_later(handle, cx);
         cx.notify();
     }
@@ -1935,7 +1991,7 @@ impl Workspace {
             return;
         }
         let every = (settings.git_fetch_interval_min() * 60.).round().max(1.) as u32;
-        if self.disk_ticks % every != 0 {
+        if !self.disk_ticks.is_multiple_of(every) {
             return;
         }
         let Some(repo) = self.repo.clone() else {
@@ -1968,11 +2024,13 @@ impl Workspace {
     fn check_disk(&mut self, cx: &mut Context<Self>) {
         self.disk_ticks = self.disk_ticks.wrapping_add(1);
         // A poll that finds the last refresh still reading skips its turn.
-        if self.disk_ticks % 5 == 0 && !self.git_refreshing {
+        if self.disk_ticks.is_multiple_of(5) && !self.git_refreshing {
             self.refresh_git(cx);
         }
         self.auto_fetch(cx);
         self.watch_folders(cx);
+        self.watch_files(cx); // the files the servers watch through WEEP
+        self.http_watch_environments(cx); // the HTTP client's environment files
         self.check_manifests(cx); // the "ide" corner's Reload Projects
         self.refresh_authors(cx); // M12
         let mut changed = false;
@@ -2644,11 +2702,14 @@ impl Workspace {
             .path(cx)
             .filter(|p| super::console::is_sql(p));
         if sql.is_some_and(|path| self.console_connection(&path, cx).is_some()) {
-            entries.extend(MenuEntry::labelled(
-                "Select in Database Tool",
-                "weep/database/reveal",
-                cx,
-            ));
+            // Its plan (step 18).
+            for (label, id) in [
+                ("Explain Plan", "weep/database/explain"),
+                ("Explain Plan with Run", "weep/database/explain-analyze"),
+                ("Select in Database Tool", "weep/database/reveal"),
+            ] {
+                entries.extend(MenuEntry::labelled(label, id, cx));
+            }
             entries.push(MenuEntry::Separator);
         }
         // A Python file: its code to the console (`workspace/repl.rs`).
@@ -2978,24 +3039,24 @@ impl Workspace {
                 if split {
                     self.split_right(&SplitRight, window, cx);
                 }
-                self.open_path(path, false, cx);
-                if let Some(editor) = self.active_editor().cloned() {
-                    editor.update(cx, |e, cx| e.select_bytes(range, cx));
+                let shown = self.open_at(&path, false, cx, |e, cx| e.select_bytes(range, cx));
+                match shown {
+                    Some(handle) => handle.focus(window, cx),
+                    None => self.focus_editor_now(window, cx),
                 }
-                self.focus_editor_now(window, cx);
             }
             GotoTarget::TextMatch { path, row, range } => {
                 if split {
                     self.split_right(&SplitRight, window, cx);
                 }
-                self.open_path(path, false, cx);
-                if let Some(editor) = self.active_editor().cloned() {
-                    editor.update(cx, |e, cx| {
-                        let text = e.document.read(cx).buffer.text();
-                        e.select_range(match_chars(&text, row, &range), cx);
-                    });
+                let shown = self.open_at(&path, false, cx, |e, cx| {
+                    let text = e.document.read(cx).buffer.text();
+                    e.select_range(match_chars(&text, row, &range), cx);
+                });
+                match shown {
+                    Some(handle) => handle.focus(window, cx),
+                    None => self.focus_editor_now(window, cx),
                 }
-                self.focus_editor_now(window, cx);
             }
             GotoTarget::Action(id) if crate::pack_host::is_pack_action(&id) => {
                 // A pack's: on the document Goto was opened over.
@@ -3804,13 +3865,10 @@ impl Workspace {
                 preview: true,
             } => {
                 // In the preview tab; the results keep the focus.
-                self.open_path(path.clone(), true, cx);
-                if let Some(editor) = self.active_editor().cloned() {
-                    editor.update(cx, |e, cx| {
-                        let text = e.document.read(cx).buffer.text();
-                        e.select_range(match_chars(&text, *row, range), cx);
-                    });
-                }
+                self.open_at(path, true, cx, |e, cx| {
+                    let text = e.document.read(cx).buffer.text();
+                    e.select_range(match_chars(&text, *row, range), cx);
+                });
             }
             SearchToolEvent::OpenMatch {
                 path,

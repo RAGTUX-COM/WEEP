@@ -11,6 +11,7 @@
 //! class's own declaration of it is in no reader's list: a member is one
 //! row, and Goto lands on its definition.
 
+use crate::relations::{Declaration, Role};
 use crate::symbols::{homes, unqualified, Crumb, Shows, Symbol, SymbolKind};
 use std::ops::Range;
 use tree_sitter::Node;
@@ -332,4 +333,187 @@ fn add(
         },
         crumb: Crumb::Name,
     });
+}
+
+// ---- Inheritance (C++) -----------------------------------------------------------------
+
+/// C++'s declarations that take part in inheritance: every class and
+/// struct with a body is a type others may derive from (one with a pure
+/// virtual function of its own not concrete); a member function written
+/// `virtual`, `override` or `final` is a member a derived class may
+/// override (`= 0`: without a body), and so is any member function of a
+/// class with a base, which may override one without saying so (the
+/// server answers nothing for one that is not virtual); the member
+/// functions of a class with a base are inheriting too. Constructors,
+/// destructors, operators and static functions take no part. Only what
+/// is written inside the class: a definition outside it
+/// (`double Square::area() const`) has its declaration there.
+pub(crate) fn declarations(node: Node<'_>, text: &str, out: &mut Vec<Declaration>) {
+    declared(node, text, out, DEEPEST);
+}
+
+/// How deep the walk goes (a parser's tree of broken code can be deep).
+const DEEPEST: usize = 200;
+
+fn declared(node: Node<'_>, text: &str, out: &mut Vec<Declaration>, limit: usize) {
+    if limit == 0 {
+        return;
+    }
+    if matches!(node.kind(), "class_specifier" | "struct_specifier") {
+        class_declared(node, text, out);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        declared(child, text, out, limit - 1);
+    }
+}
+
+fn class_declared(class: Node<'_>, text: &str, out: &mut Vec<Declaration>) {
+    let (Some(name), Some(body)) = (
+        class.child_by_field_name("name"),
+        class.child_by_field_name("body"),
+    ) else {
+        return;
+    };
+    // `Base<T>` in a specialization: the template's name.
+    let name = match name.kind() {
+        "template_type" => name.child_by_field_name("name").unwrap_or(name),
+        _ => name,
+    };
+    let mut cursor = class.walk();
+    let inherits = class
+        .named_children(&mut cursor)
+        .any(|c| c.kind() == "base_class_clause");
+    let mut members = Vec::new();
+    let mut pure = false;
+    let mut cursor = body.walk();
+    for mut member in body.named_children(&mut cursor) {
+        // A member template: the function inside it.
+        if member.kind() == "template_declaration" {
+            let mut inner = member.walk();
+            let Some(found) = member
+                .named_children(&mut inner)
+                .find(|c| matches!(c.kind(), "function_definition" | "declaration"))
+            else {
+                continue;
+            };
+            member = found;
+        }
+        if !matches!(
+            member.kind(),
+            "function_definition" | "field_declaration" | "declaration"
+        ) {
+            continue;
+        }
+        let Some(function) = function_declarator(member) else {
+            continue;
+        };
+        let Some(method) = function
+            .child_by_field_name("declarator")
+            .filter(|d| d.kind() == "field_identifier")
+        else {
+            continue;
+        };
+        let mut parts = member.walk();
+        let mut is_virtual = false;
+        let mut is_static = false;
+        for part in member.children(&mut parts) {
+            match part.kind() {
+                "virtual" => is_virtual = true,
+                "storage_class_specifier" => {
+                    is_static |= matches!(text.get(part.byte_range()), Some("static" | "friend"))
+                }
+                "friend" => is_static = true,
+                _ => {}
+            }
+        }
+        if is_static {
+            continue;
+        }
+        let mut parts = function.walk();
+        let mut is_final = false;
+        for part in function.named_children(&mut parts) {
+            if part.kind() == "virtual_specifier" {
+                is_virtual = true;
+                is_final |= text.get(part.byte_range()) == Some("final");
+            }
+        }
+        let is_pure = member
+            .child_by_field_name("default_value")
+            .is_some_and(|v| text.get(v.byte_range()) == Some("0"));
+        pure |= is_pure;
+        members.push((method, member, is_virtual, is_final, is_pure));
+    }
+    out.push(Declaration {
+        role: Role::Type,
+        name: text.get(name.byte_range()).unwrap_or_default().to_string(),
+        name_range: name.byte_range(),
+        range: class.byte_range(),
+        container: None,
+        concrete: !pure,
+        reach: Default::default(),
+        parts: false,
+    });
+    for (method, member, is_virtual, is_final, is_pure) in members {
+        let overridable = (is_virtual || inherits) && !is_final;
+        let roles = [
+            overridable.then_some(Role::Member),
+            inherits.then_some(Role::Inheriting),
+        ];
+        let name = text.get(method.byte_range()).unwrap_or_default();
+        for role in roles.into_iter().flatten() {
+            // Overloads share a name: one declaration of each role.
+            let container = Some(name_range_of(class));
+            if out
+                .iter()
+                .any(|d| d.role == role && d.name == name && d.container == container)
+            {
+                continue;
+            }
+            out.push(Declaration {
+                role,
+                name: name.to_string(),
+                name_range: method.byte_range(),
+                range: member.byte_range(),
+                container,
+                concrete: !is_pure,
+                reach: Default::default(),
+                parts: false,
+            });
+        }
+    }
+}
+
+/// The byte range of a class's name (a specialization's template name).
+fn name_range_of(class: Node<'_>) -> Range<usize> {
+    let name = class.child_by_field_name("name").unwrap_or(class);
+    match name.kind() {
+        "template_type" => name.child_by_field_name("name").unwrap_or(name),
+        _ => name,
+    }
+    .byte_range()
+}
+
+/// The function declarator of a member, through the pointers and
+/// references of its return type (`Shape* clone() const`).
+fn function_declarator(member: Node<'_>) -> Option<Node<'_>> {
+    let mut node = member.child_by_field_name("declarator")?;
+    for _ in 0..8 {
+        match node.kind() {
+            "function_declarator" => return Some(node),
+            "pointer_declarator" | "reference_declarator" => {
+                node = match node.child_by_field_name("declarator") {
+                    Some(inner) => inner,
+                    // A reference declarator's inner one has no field.
+                    None => {
+                        let mut cursor = node.walk();
+                        let last = node.named_children(&mut cursor).last();
+                        last?
+                    }
+                };
+            }
+            _ => return None,
+        }
+    }
+    None
 }

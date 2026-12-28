@@ -374,12 +374,31 @@ pub fn vim_list_key(key: &gpui::Keystroke, g_pending: bool, page: usize) -> Opti
     }
 }
 
+/// [`vim_list_key`] for the modal mode in use: with Helix mode's (`helix`)
+/// `ge` is the last row too, Helix's own key for it.
+pub fn modal_list_key(
+    key: &gpui::Keystroke,
+    g_pending: bool,
+    page: usize,
+    helix: bool,
+) -> Option<VimListKey> {
+    let m = &key.modifiers;
+    let chord = m.control || m.alt || m.platform || m.function;
+    if helix && g_pending && !chord && key.key_char.as_deref() == Some("e") {
+        return Some(VimListKey::Move(Move::End, 1));
+    }
+    vim_list_key(key, g_pending, page)
+}
+
 thread_local! {
     /// The list whose `g` waits for a second one.
+    // Clippy's false alarm where thread locals go through a key (windows-gnu): it asks for
+    // the `const` that is there.
+    #[cfg_attr(all(windows, target_env = "gnu"), allow(clippy::missing_const_for_thread_local))]
     static G_PENDING: std::cell::Cell<Option<gpui::EntityId>> = const { std::cell::Cell::new(None) };
 }
 
-/// One key event in a list with vim mode on: moved, searched or passed on.
+/// One key event in a list with vim mode (or Helix mode) on: moved, searched or passed on.
 fn vim_key<T: ListKeys>(
     this: &mut T,
     event: &gpui::KeyDownEvent,
@@ -399,7 +418,9 @@ fn vim_key<T: ListKeys>(
     }
     let id = cx.entity_id();
     let pending = G_PENDING.with(|g| g.take()) == Some(id);
-    let Some(key) = vim_list_key(&event.keystroke, pending, this.list_page(window, cx)) else {
+    let helix = crate::helix::enabled(cx);
+    let Some(key) = modal_list_key(&event.keystroke, pending, this.list_page(window, cx), helix)
+    else {
         return;
     };
     match key {
@@ -567,6 +588,15 @@ mod tests {
         assert_eq!(
             vim_list_key(&k("ctrl-u"), false, 3),
             Some(VimListKey::Move(Move::Up, 1))
+        );
+        // Helix's `ge`, with Helix mode alone.
+        let ge = |helix| modal_list_key(&typed("e"), true, 10, helix);
+        assert_eq!(ge(true), Some(VimListKey::Move(Move::End, 1)));
+        assert_eq!(ge(false), None);
+        assert_eq!(modal_list_key(&typed("e"), false, 10, true), None);
+        assert_eq!(
+            modal_list_key(&typed("j"), false, 10, true),
+            vim_list_key(&typed("j"), false, 10)
         );
         assert_eq!(vim_list_key(&typed("x"), false, 10), None);
         assert_eq!(vim_list_key(&k("alt-j"), false, 10), None);

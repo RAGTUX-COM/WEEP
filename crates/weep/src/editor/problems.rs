@@ -226,7 +226,13 @@ pub(crate) fn severity_icon(
 }
 
 /// The width of `text` in the UI face.
-fn text_width(text: &str, weight: FontWeight, size: f32, theme: &Theme, window: &Window) -> Pixels {
+pub fn text_width(
+    text: &str,
+    weight: FontWeight,
+    size: f32,
+    theme: &Theme,
+    window: &Window,
+) -> Pixels {
     let font = Font {
         weight,
         ..theme.ui_font.clone()

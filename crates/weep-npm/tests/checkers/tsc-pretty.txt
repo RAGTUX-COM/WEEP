@@ -1,0 +1,21 @@
+[96msrc/a (1).ts[0m:[93m1[0m:[93m14[0m - [91merror[0m[90m TS2322: [0mType 'number' is not assignable to type 'string'.
+
+[7m1[0m export const bad: string = 3;
+[7m [0m [91m             ~~~[0m
+
+[96msrc/a.ts[0m:[93m1[0m:[93m7[0m - [91merror[0m[90m TS2322: [0mType '(a: { o: { p: number; }; }) => void' is not assignable to type '(a: { o: { p: string; }; }) => void'.
+  Types of parameters 'a' and 'a' are incompatible.
+    Type '{ o: { p: string; }; }' is not assignable to type '{ o: { p: number; }; }'.
+      The types of 'o.p' are incompatible between these types.
+        Type 'string' is not assignable to type 'number'.
+
+[7m1[0m const f: (a: { o: { p: string } }) => void = (a: { o: { p: number } }) => {};
+[7m [0m [91m      ~[0m
+
+
+Found 2 errors in 2 files.
+
+Errors  Files
+     1  src/a (1).ts[90m:1[0m
+     1  src/a.ts[90m:1[0m
+

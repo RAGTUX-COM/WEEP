@@ -733,6 +733,54 @@ fn its_settings_reach_it() {
     assert!(!hints.iter().any(|hint| hint.offset == total), "{hints:#?}");
 }
 
+/// A project that was never restored: the server loads it without its
+/// packages and says nothing of it, so the row's `project_said` reads its
+/// `fsharp/notifyWorkspace`. The restored one is not said, from the same
+/// notification.
+#[test]
+fn a_project_loaded_without_its_restore_is_said() {
+    let Some(fx) = fixture().map_err(|why| eprintln!("skipped: {why}")).ok() else {
+        return;
+    };
+    let row = weep_lang::server("fsautocomplete").unwrap();
+    let project = fx.root.join("App").join("App.fsproj");
+    for restored in [true, false] {
+        if !restored {
+            std::fs::remove_dir_all(fx.root.join("App").join("obj")).unwrap();
+        }
+        let mut h = match start(&fx) {
+            Ok(h) => h,
+            Err(why) => {
+                eprintln!("skipped: {why}");
+                return;
+            }
+        };
+        open(&mut h, &fx.program, PROGRAM);
+        // The loaded project's notification, then what the row makes of it.
+        let said = h
+            .wait(120, |e| match e {
+                Event::Notification { method, params } => {
+                    let loaded = row.project_said.as_ref().unwrap();
+                    let content = params.get(loaded.content)?.as_str()?;
+                    let message: Value = serde_json::from_str(content).ok()?;
+                    (message.get("Kind")?.as_str()? == "project").then(|| {
+                        servers::project_said(row, method, params, &fx.root, &|p| !p.exists())
+                    })
+                }
+                _ => None,
+            })
+            .expect("the project's own notification");
+        match said {
+            None => assert!(restored, "an unrestored project was not said"),
+            Some((path, says)) => {
+                assert!(!restored, "{says}");
+                assert_eq!(path, project);
+                assert!(says.contains("App.fsproj is not restored: "), "{says}");
+            }
+        }
+    }
+}
+
 /// A folder as the .NET tools name it: links resolved (macOS's temporary
 /// folder sits behind one), without the `\\?\` Windows resolves to, which
 /// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).

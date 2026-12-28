@@ -47,6 +47,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use weep_cargo::build::{Coverage, Coverer, FileHits, LineHits};
+use weep_cargo::command::{CargoCommand, Processes, Show};
 
 /// The JaCoCo Maven plugin a Maven coverage run names.
 pub const JACOCO: &str = "org.jacoco:jacoco-maven-plugin:0.8.14";
@@ -255,28 +256,27 @@ pub fn gradle_failed_words(output: &str) -> String {
     }
 }
 
-/// Runs a build tool for coverage in `root`, blocking: its output and
-/// whether it succeeded.
+/// Runs a build tool for coverage in `root` through `processes`: its
+/// output and whether it succeeded. The init script's messages to WEEP are
+/// not shown.
 fn run(
     program: &str,
     args: &[String],
     root: &Path,
     env: &[(String, String)],
+    processes: &dyn Processes,
 ) -> Result<(String, bool), String> {
-    // The workspace's chosen JDK, through the toolchain's resolver as
-    // every run's.
-    let mut command = weep_toolchain::command(program, args, root);
-    command
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .envs(env.iter().cloned());
-    let output = command.output().map_err(|e| format!("{program}: {e}"))?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok((text, output.status.success()))
+    let command = CargoCommand {
+        program: program.into(),
+        args: args.to_vec(),
+        cwd: root.to_path_buf(),
+        env: env.to_vec(),
+    };
+    let output = processes.run(&command, Show::Without(gradle::PREFIX))?;
+    Ok((
+        format!("{}{}", output.stdout, output.stderr),
+        output.success,
+    ))
 }
 
 /// Runs Gradle's tests under JaCoCo in `root` with `args` and reads each
@@ -286,8 +286,9 @@ pub fn gradle_cover(
     root: &Path,
     _output: Option<&Path>,
     args: &[String],
+    processes: &dyn Processes,
 ) -> Result<Coverage, String> {
-    gradle_cover_with(root, args, &[])
+    gradle_cover_with(root, args, &[], processes)
 }
 
 /// [`gradle_cover`] with more variables for Gradle's process.
@@ -295,13 +296,14 @@ pub fn gradle_cover_with(
     root: &Path,
     args: &[String],
     env: &[(String, String)],
+    processes: &dyn Processes,
 ) -> Result<Coverage, String> {
     // The one program rule (`crate::jvm::program`); a wrapper that lost
     // its mode runs through `sh`. The machine's Gradle in place of a
     // wrapper not downloaded is said (`crate::jvm::wrapper_notice`).
     let start = crate::jvm::gradle_program(root);
     let notice = crate::jvm::wrapper_notice(&start.program, &start.args, root);
-    with_notice(gradle_cover_on(start, root, args, env), notice)
+    with_notice(gradle_cover_on(start, root, args, env, processes), notice)
 }
 
 fn gradle_cover_on(
@@ -309,13 +311,14 @@ fn gradle_cover_on(
     root: &Path,
     args: &[String],
     env: &[(String, String)],
+    processes: &dyn Processes,
 ) -> Result<Coverage, String> {
     let script = gradle::write_script(&std::env::temp_dir())
         .ok_or_else(|| "WEEP's Gradle init script could not be written".to_string())?;
     let report = report_path("jacoco");
     let mut line = start.args;
     line.extend(gradle_args(args, &script, &report));
-    let (said, success) = run(&start.program, &line, root, env)?;
+    let (said, success) = run(&start.program, &line, root, env, processes)?;
     let mut files = Vec::new();
     let mut any = false;
     for (project, file) in gradle_reports(&said) {
@@ -398,8 +401,9 @@ pub fn maven_cover(
     root: &Path,
     _output: Option<&Path>,
     args: &[String],
+    processes: &dyn Processes,
 ) -> Result<Coverage, String> {
-    maven_cover_with(root, args, &[])
+    maven_cover_with(root, args, &[], processes)
 }
 
 /// [`maven_cover`] with more variables for Maven's process.
@@ -407,10 +411,11 @@ pub fn maven_cover_with(
     root: &Path,
     args: &[String],
     env: &[(String, String)],
+    processes: &dyn Processes,
 ) -> Result<Coverage, String> {
     let start = crate::jvm::maven_program(root);
     let notice = crate::jvm::wrapper_notice(&start.program, &start.args, root);
-    with_notice(maven_cover_on(start, root, args, env), notice)
+    with_notice(maven_cover_on(start, root, args, env, processes), notice)
 }
 
 fn maven_cover_on(
@@ -418,11 +423,12 @@ fn maven_cover_on(
     root: &Path,
     args: &[String],
     env: &[(String, String)],
+    processes: &dyn Processes,
 ) -> Result<Coverage, String> {
     let since = SystemTime::now() - Duration::from_secs(2);
     let mut line = start.args;
     line.extend(maven_args(args));
-    let (said, success) = run(&start.program, &line, root, env)?;
+    let (said, success) = run(&start.program, &line, root, env, processes)?;
     let mut files = Vec::new();
     let reports = maven_reports(root, since);
     for (module, file) in &reports {
@@ -484,6 +490,7 @@ pub const MAVEN_COVERER: Coverer = Coverer {
 mod tests {
     use super::*;
     use serde_json::json;
+    use weep_cargo::command::Unwatched;
 
     /// The wrapper rule's words reach the Coverage tool: after how it was
     /// measured, or after the error; nothing added without them.
@@ -682,7 +689,7 @@ mod tests {
         junit5_project(&project);
         let row = json!({"type": "gradle", "name": "all", "tasks": ["test"], "args": ["--offline", "--no-daemon"]});
         let args = (GRADLE_COVERER.args)(&row).unwrap();
-        let coverage = gradle_cover_with(&project, &args, &env).unwrap();
+        let coverage = gradle_cover_with(&project, &args, &env, &Unwatched).unwrap();
         assert_eq!(coverage.through, "Gradle's JaCoCo");
         let calc = project.join("src/main/java/demo/Calc.java");
         let lines = lines_of(&coverage, &calc);
@@ -713,7 +720,7 @@ mod tests {
             (MAVEN_COVERER.args)(&json!({"type": "maven", "name": "t", "tasks": ["test"]}))
                 .unwrap();
         args.extend(offline);
-        let coverage = maven_cover_with(&project, &args, &env).unwrap();
+        let coverage = maven_cover_with(&project, &args, &env, &Unwatched).unwrap();
         assert_eq!(coverage.through, "Maven's JaCoCo plugin");
         let calc = project.join("src/main/java/demo/Calc.java");
         let lines = lines_of(&coverage, &calc);

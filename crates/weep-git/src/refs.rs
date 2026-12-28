@@ -41,10 +41,8 @@ pub fn parse_refs(out: &str, head: &str) -> Vec<HistoryRef> {
             let (refname, id) = line.split_once('\0')?;
             let (name, remote) = if let Some(n) = refname.strip_prefix("refs/heads/") {
                 (n, false)
-            } else if let Some(n) = refname.strip_prefix("refs/remotes/") {
-                (n, true)
             } else {
-                return None;
+                (refname.strip_prefix("refs/remotes/")?, true)
             };
             (!name.is_empty()).then(|| HistoryRef {
                 name: name.to_string(),

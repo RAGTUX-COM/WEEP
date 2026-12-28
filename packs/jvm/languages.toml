@@ -38,6 +38,14 @@ more_build_tools = [{ name = "maven", manifests = ["pom.xml"] }]
 test_runners = [{ run_type = "gradle", runner = "gradle-test" }, { run_type = "maven", runner = "surefire" }]
 # Rung 4: java-debug, a plugin of JDT LS (`docs/java.md`, "Rung 4: debug").
 adapter = "java-debug"
+# javac's place and a stack frame's (`Hello.java:5: error: ...`,
+# `at Hello.main(Hello.java:5)`): a file's bare name with a line, which is
+# no link by the common rule (a relative path needs a folder in it). A lone
+# file is compiled and run in its own folder, so its lines name it bare; a
+# name is a link only where that file is in the folder of the step that
+# printed it (or the workspace's root), so a project's frames, whose files
+# lie deeper, stay text.
+output_links = ['(?P<path>(?:[A-Za-z]:)?[^\s:"()]+\.java):(?P<line>\d+)']
 
 [[language]]
 id = "kotlin"
@@ -116,6 +124,13 @@ name = "Eclipse JDT LS"
 programs = [{ name = "jdtls", args = ["--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false"] }]
 root_markers = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "pom.xml"]
 roots = "workspace"
+# It watches nothing itself: a class another program wrote stays unknown,
+# through edits and saves of the file that uses it, until it is told
+# (`docs/java.md`, "The files JDT LS is told of"). Told of a changed build
+# file it imports the project again, offline, unless Fleet's
+# `gradle.autoImportOnSave` is off. A Gradle file another program changed
+# it is not told of: that waits for Reload Projects.
+watched_files = true
 settings = "weep.jdtls"
 section = "java"
 defaults = '''{
@@ -160,3 +175,13 @@ state_folder_arg = "--system-path"
 environment = "jvm"
 network_key = "weep.jvm.network"
 install = { line = "brew install JetBrains/utils/kotlin-lsp (or its release, on PATH)" }
+# Its Gradle import needs a Gradle distribution: the wrapper's, or for a
+# project with no wrapper one of its own choosing (`gradle-9.9.1-bin.zip`
+# with 271.4960.0), downloaded where it is not in the Gradle home. The
+# guard stops the download, the import fails ("Workspace is not imported")
+# and the server goes on with syntax alone, saying so only in its log (a
+# `window/logMessage` of an exception with its stack; `{}` is the address
+# in its first such line). Said once a session.
+logged = [
+    { starts = "Could not install Gradle distribution from '", ends = "'.", says = "The Kotlin server could not import this Gradle project, so Kotlin files get syntax help alone: it needs a Gradle distribution that is not on this machine ({}), and WEEP keeps the servers from downloading. The ways out: download the wrapper's Gradle (the Gradle tool's \"Download the wrapper's Gradle\" on the project's row; a project with no wrapper gets one from gradle wrapper), or set weep.jvm.network to true in your settings to let the Java and Kotlin servers download. Then restart WEEP" },
+]

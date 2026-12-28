@@ -302,6 +302,7 @@ pub const LINES: Runner = Runner {
     plan: Func::Static(&|command: &Command, _: &Prepared| {
         Some(Box::new(LinesPlan::new(command, false, false)?) as Box<dyn Plan>)
     }),
+    debug_ask: None,
     debug_one: |origin, test| {
         let at = script_at(origin)?;
         let mut args = origin.args[..=at].to_vec();

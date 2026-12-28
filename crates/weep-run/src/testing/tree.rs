@@ -23,7 +23,7 @@ use super::runner::{Dialect, TestId};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A node's place in its tree; never reused for another node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -141,6 +141,8 @@ pub struct TestData {
     fresh: bool,
     /// The result it had when this run started it.
     prior: Option<State>,
+    /// When it was last heard to start.
+    since: Option<Instant>,
 }
 
 /// What a suite's node holds.
@@ -339,6 +341,23 @@ impl TestTree {
         node.children
             .iter()
             .filter_map(|c| self.duration(*c))
+            .reduce(|a, b| a + b)
+    }
+
+    /// The time of a running row so far: a test's own clock, a group's the
+    /// sum of what ended below and what runs. `None` for a row that does
+    /// not run.
+    pub fn running_for(&self, id: NodeId) -> Option<Duration> {
+        let node = self.node(id);
+        if node.state != State::Running {
+            return None;
+        }
+        if let Some(test) = &node.test {
+            return Some(test.since?.elapsed());
+        }
+        node.children
+            .iter()
+            .filter_map(|c| self.running_for(*c).or_else(|| self.duration(*c)))
             .reduce(|a, b| a + b)
     }
 
@@ -584,6 +603,7 @@ impl TestTree {
                     // Kept until the result: nextest may take the start back.
                     if let Some(test) = &mut self.node_mut(id).test {
                         test.prior = prior;
+                        test.since = Some(Instant::now());
                         test.stale = false;
                         test.slow = false;
                     }
@@ -1180,6 +1200,29 @@ mod tests {
             .contains(&nested));
         assert_eq!(tree.node(nested).counts.running, 1);
         assert_eq!(tree.counts().total(), 5);
+    }
+
+    #[test]
+    fn a_running_test_knows_how_long_it_has_run() {
+        let mut tree = TestTree::new(DIALECT);
+        tree.begin_run(Rerun::All);
+        announce(&mut tree, 0, "a", "a", BinaryKind::Lib);
+        started(&mut tree, 0, "slow");
+        let id = tree.tests()[0];
+        let first = tree.running_for(id).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(tree.running_for(id).unwrap() > first);
+        // A group counts what runs in it; an ended test has its duration.
+        assert!(tree.running_for(tree.root()).unwrap() > first);
+        finished(&mut tree, 0, "slow", Outcome::Passed);
+        assert_eq!(tree.running_for(id), None);
+        assert_eq!(tree.duration(id), Some(Duration::from_millis(10)));
+        // Again: its clock starts anew.
+        tree.begin_run(Rerun::All);
+        assert_eq!(tree.running_for(id), None);
+        announce(&mut tree, 0, "a", "a", BinaryKind::Lib);
+        started(&mut tree, 0, "slow");
+        assert!(tree.running_for(id).unwrap() < Duration::from_secs(5));
     }
 
     #[test]

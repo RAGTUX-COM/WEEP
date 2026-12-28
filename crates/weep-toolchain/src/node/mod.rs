@@ -42,6 +42,7 @@
 //! [`runtime`] is what the other tools of the web languages start from:
 //! the `node` program and the environment for a folder.
 
+pub mod confined;
 pub mod range;
 
 use crate::{find_on, tilde, tools_in, Discovery, Kind, Toolchain};

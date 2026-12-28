@@ -14,6 +14,8 @@
 //!   sending it when nothing is selected: the logical line (its
 //!   brackets, strings and continuations), with a block head's body and a
 //!   decorator's definition.
+//! - [`statement_starts`]: the first line of the statement at every line,
+//!   in one pass, for the caret's move after a send.
 //! - [`dedent`]: a selection's common indent taken off, as
 //!   `textwrap.dedent` does, so a method's body runs at the top level.
 
@@ -221,6 +223,45 @@ fn indent_of(line: &str) -> usize {
     line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
 }
 
+/// The first line of the statement at each line of `text`, by
+/// [`statement_at`]'s rule, in one pass.
+pub fn statement_starts(text: &str) -> Vec<Option<usize>> {
+    starts(&text.split('\n').collect::<Vec<_>>(), &scan(text))
+}
+
+/// A line's statement starts at its logical line's first line, or at the
+/// decorators right above it, which belong to the definition; `None` for a
+/// blank line or a comment.
+fn starts(lines: &[&str], ends: &[LineEnd]) -> Vec<Option<usize>> {
+    let mut out: Vec<Option<usize>> = Vec::with_capacity(lines.len());
+    // The statement the lines that go on belong to, and its indent.
+    let mut open = 0;
+    let mut indent = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if !ends[i].inside {
+            let text = line.trim();
+            if text.is_empty() || text.starts_with('#') {
+                // A comment or a blank line starts nothing, and nothing
+                // goes on from it.
+                open = i;
+                indent = indent_of(line);
+                out.push(None);
+                continue;
+            }
+            let decorated = i > 0
+                && ends[i - 1].first == Some('@')
+                && !ends[i - 1].inside
+                && indent == indent_of(line);
+            indent = indent_of(line);
+            if !decorated {
+                open = i;
+            }
+        }
+        out.push(Some(open));
+    }
+    out
+}
+
 /// The lines (`start..end`, 0-based) of the statement at `line` in
 /// `text`: its logical line, a block head's body (the lines after it
 /// indented deeper, blank lines inside it), a decorator's definition;
@@ -229,28 +270,11 @@ fn indent_of(line: &str) -> usize {
 pub fn statement_at(text: &str, line: usize) -> Option<std::ops::Range<usize>> {
     let lines: Vec<&str> = text.split('\n').collect();
     let ends = scan(text);
-    if line >= lines.len() {
-        return None;
-    }
+    let start = (*starts(&lines, &ends).get(line)?)?;
     let blank = |i: usize| {
         let t = lines[i].trim();
         t.is_empty() || (t.starts_with('#') && !ends[i].inside)
     };
-    if blank(line) && !ends[line].inside {
-        return None;
-    }
-    let mut start = line;
-    while start > 0 && ends[start].inside {
-        start -= 1;
-    }
-    // Decorators above a definition belong to it.
-    while start > 0
-        && ends[start - 1].first == Some('@')
-        && !ends[start - 1].inside
-        && indent_of(lines[start - 1]) == indent_of(lines[start])
-    {
-        start -= 1;
-    }
     let mut end = start;
     // To the logical line's end; through a decorator's run to the definition.
     loop {

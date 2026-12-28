@@ -19,7 +19,7 @@
 //! coverage needs nightly too (`cargo llvm-cov --branch`); lcov's branch
 //! records are read when present.
 
-use crate::command::{find_on_path, is_executable, CargoCommand};
+use crate::command::{find_on_path, is_executable, CargoCommand, Processes, Show};
 use crate::messages::{parse_line, Message};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -494,14 +494,13 @@ impl BarePlan {
     /// After the test run: lists the executables, merges the profiles and
     /// exports lcov; the report keeps files under the workspace root.
     /// Blocking: run it through [`crate::Job`].
-    pub fn finish(&self) -> Result<Report, CoverageError> {
+    pub fn finish(&self, processes: &dyn Processes) -> Result<Report, CoverageError> {
         let failed = |step: &str, detail: String| CoverageError::Failed {
             step: step.into(),
             detail,
         };
-        let out = self
-            .objects_command()
-            .output()
+        let out = processes
+            .run(&self.objects_command(), Show::Errors)
             .map_err(|e| failed("cargo test --no-run", e))?;
         if !out.success {
             return Err(failed("cargo test --no-run", out.failure()));
@@ -517,16 +516,14 @@ impl BarePlan {
         if profiles.is_empty() {
             return Err(CoverageError::NoProfiles(self.profiles.clone()));
         }
-        let out = self
-            .merge_command(&profiles)
-            .output()
+        let out = processes
+            .run(&self.merge_command(&profiles), Show::All)
             .map_err(|e| failed("llvm-profdata merge", e))?;
         if !out.success {
             return Err(failed("llvm-profdata merge", out.stderr.trim().to_string()));
         }
-        let out = self
-            .export_command(&objects)
-            .output()
+        let out = processes
+            .run(&self.export_command(&objects), Show::Errors)
             .map_err(|e| failed("llvm-cov export", e))?;
         if !out.success {
             return Err(failed("llvm-cov export", out.stderr.trim().to_string()));
@@ -557,12 +554,14 @@ pub struct Outcome {
 /// Runs the tests under coverage by the route `tools` offer and reads the
 /// report, its files kept to those under `root`. Blocking: run it through
 /// [`crate::Job`]. `target_directory` is the workspace's (`cargo
-/// metadata`'s); the run builds in its `weep-coverage` folder.
+/// metadata`'s); the run builds in its `weep-coverage` folder, its
+/// commands through `processes`.
 pub fn run_blocking(
     tools: &Tools,
     root: &Path,
     target_directory: &Path,
     args: &[String],
+    processes: &dyn Processes,
 ) -> Result<Outcome, CoverageError> {
     let route = tools.route()?;
     let failed = |step: &str, detail: String| CoverageError::Failed {
@@ -575,9 +574,8 @@ pub fn run_blocking(
             std::fs::create_dir_all(&dir).map_err(|e| failed("cargo llvm-cov", e.to_string()))?;
             let lcov = dir.join("lcov.info");
             let _ = std::fs::remove_file(&lcov);
-            let out = tools
-                .cargo_llvm_cov(root, &lcov, args)
-                .output()
+            let out = processes
+                .run(&tools.cargo_llvm_cov(root, &lcov, args), Show::All)
                 .map_err(|e| failed("cargo llvm-cov", e))?;
             let text = std::fs::read_to_string(&lcov).ok();
             let Some(text) = text else {
@@ -600,12 +598,11 @@ pub fn run_blocking(
             let plan = BarePlan::new(root, target_directory, tools, args)?;
             plan.clear_profiles()
                 .map_err(|e| failed("cargo test", e.to_string()))?;
-            let out = plan
-                .test_command()
-                .output()
+            let out = processes
+                .run(&plan.test_command(), Show::All)
                 .map_err(|e| failed("cargo test", e))?;
             let tests_failed = (!out.success).then(|| out.failure());
-            match plan.finish() {
+            match plan.finish(processes) {
                 Ok(report) => Ok(Outcome {
                     report,
                     route,
@@ -691,7 +688,7 @@ pub struct Count {
 impl Count {
     /// `None` when there is nothing to count.
     pub fn percent(&self) -> Option<f64> {
-        (self.found > 0).then(|| self.hit as f64 * 100.0 / self.found as f64)
+        (self.found > 0).then_some(self.hit as f64 * 100.0 / self.found as f64)
     }
 
     fn add(&mut self, other: Count) {

@@ -12,7 +12,7 @@
 //! | The row's field | Found by | Is |
 //! | --- | --- | --- |
 //! | `test_runners` | `weep_run::testing::runner` | `Runner` of a run.json type: is this command a test run, the `Plan` that starts and reads it |
-//! | `build_tool` (and `more_build_tools`) | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool`, `weep_gomod::build_tool`, `weep_dotnet::build_tool`, `weep_gradle::build_tool`, `weep_maven::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
+//! | `build_tool` (and `more_build_tools`) | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_run::cmake::build_tool`, `weep_pyproject::build_tool`, `weep_gomod::build_tool`, `weep_dotnet::build_tool`, `weep_gradle::build_tool`, `weep_maven::build_tool`, `weep_jig::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
 //! | `build_tool`, `manifests` | `weep_crates::help` | `Help`: help in the manifest |
 //! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session (cargo's, CMake's) |
 //! | `adapter` | `weep_dap::find_adapter` | the adapter's command on this machine |
@@ -78,18 +78,20 @@ pub fn build_tools(
 
 /// The build tool with this name, in whichever crate implements it
 /// (cargo's in `weep-cargo`, where the neutral shape lives; the web
-/// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`; Python's
+/// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`, its coverage
+/// added in `weep-run`; Python's
 /// `pyproject` in `weep-pyproject`; Go's `gomod` in `weep-gomod`; .NET's
-/// `dotnet` in `weep-dotnet`).
+/// `dotnet` in `weep-dotnet`; jig's `jig` in `weep-jig`).
 pub fn build_tool_named(name: &str) -> Option<Arc<BuildTool>> {
     weep_cargo::build_tool(name)
         .or_else(|| weep_npm::build_tool(name))
-        .or_else(|| weep_cmake::build_tool(name))
+        .or_else(|| weep_run::cmake::build_tool(name))
         .or_else(|| weep_pyproject::build_tool(name))
         .or_else(|| weep_gomod::build_tool(name))
         .or_else(|| weep_dotnet::build_tool(name))
         .or_else(|| weep_gradle::build_tool(name))
         .or_else(|| weep_maven::build_tool(name))
+        .or_else(|| weep_jig::build_tool(name))
 }
 
 /// What reads a run step's findings where its build tool prints them as
@@ -105,6 +107,9 @@ pub enum TextMessages {
     /// (`file(line,col): error CODE: message [project]`), each finding
     /// once though the build's summary says it again.
     Msbuild(weep_dotnet::messages::Reader),
+    /// The web pack: a project's own checker (`tsc`, `vue-tsc`,
+    /// `svelte-check`, `astro check`), each in its own form.
+    WebCheck(weep_npm::check::Reader),
 }
 
 impl TextMessages {
@@ -114,6 +119,7 @@ impl TextMessages {
             TextMessages::Cmake(reader) => reader.feed(line),
             TextMessages::Lines(lines, cwd) => lines.read(line, cwd).into_iter().collect(),
             TextMessages::Msbuild(reader) => reader.feed(line).into_iter().collect(),
+            TextMessages::WebCheck(reader) => reader.feed(line),
         }
     }
 
@@ -122,7 +128,14 @@ impl TextMessages {
         match self {
             TextMessages::Cmake(reader) => reader.finish(),
             TextMessages::Lines(..) | TextMessages::Msbuild(_) => Vec::new(),
+            TextMessages::WebCheck(reader) => reader.finish(),
         }
+    }
+
+    /// Whether the step colours its lines whatever it writes to (`astro
+    /// check` has no option against it): the run tab shows them plain.
+    pub fn colours(&self) -> bool {
+        matches!(self, TextMessages::WebCheck(_))
     }
 }
 
@@ -130,7 +143,9 @@ impl TextMessages {
 /// before the code itself (`<who>::<code>`): the Problems tool shows the
 /// two apart.
 pub fn is_message_source(who: &str) -> bool {
-    weep_cmake::messages::SOURCES.contains(&who) || who == weep_dotnet::messages::SOURCE
+    weep_cmake::messages::SOURCES.contains(&who)
+        || who == weep_dotnet::messages::SOURCE
+        || weep_npm::check::SOURCES.contains(&who)
 }
 
 /// The reader of a run step's findings printed as text: a CMake row's
@@ -141,7 +156,8 @@ pub fn is_message_source(who: &str) -> bool {
 /// row's step, or a `command` row's that runs `dotnet build` and its kin,
 /// is read as MSBuild prints, while the table has the .NET build tool; a
 /// `java <file>.java` step's as `javac` prints, while the table has
-/// Fleet's `java-source-run`. `None` for any other step.
+/// Fleet's `java-source-run`; a web project's checker as that prints.
+/// `None` for any other step.
 pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
     let own = build_tool_of_run_type(kind);
     if own.as_ref().is_some_and(|t| t.id == weep_cmake::CMAKE.id) {
@@ -159,6 +175,15 @@ pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
             .any(|row| row.build_tool == Some(weep_dotnet::DOTNET.id.as_ref()))
     {
         return Some(TextMessages::Msbuild(weep_dotnet::messages::Reader::new(
+            &command.cwd,
+        )));
+    }
+    // The web pack's checks, and a `command` row's that names a checker
+    // itself, while the table has the row type.
+    if (weep_run::web_check::is_row(kind) || (untyped && weep_npm::check::reads(&command.program)))
+        && weep_lang::of_run_type(weep_run::web_check::TYPE).is_some()
+    {
+        return Some(TextMessages::WebCheck(weep_npm::check::Reader::new(
             &command.cwd,
         )));
     }
@@ -266,14 +291,158 @@ pub fn program_entries(
     tree.entry_points(text)
 }
 
+/// The lines of a source file's own text that start something, beside
+/// its entry points ([`program_entries`]): each a place with the row it
+/// runs, for the same icons (`workspace/main_icons.rs`). The Go pack: a
+/// `//go:generate` line runs that one directive (`weep_run::go`'s
+/// `generate_row`, a `command` row of `go generate -run`); a `_test.go`
+/// file's are left to the tests' icons, which hold that file's gutter.
+/// Reads the text it is given; starts nothing.
+pub fn line_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo::build::Place> {
+    let tool = weep_lang::of_path(path)
+        .and_then(|row| SOURCE_PROGRAMS.iter().find(|(id, _)| *id == row.id))
+        .map(|(_, tool)| *tool);
+    let tests = path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with("_test.go"));
+    match tool {
+        Some("go") if !tests => weep_run::go::generate_lines(text)
+            .into_iter()
+            .filter_map(|line| {
+                let row = weep_run::go::generate_row(path, root, &line)?;
+                Some(weep_cargo::build::Place {
+                    name: line.word,
+                    launch: weep_cargo::build::Launch { row, debug: false },
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The run icons of a file that is no build tool's manifest but names in
 /// its text what it starts: a .NET project's `launchSettings.json`, its
 /// `Project` profiles (the C# and F# pack's rung 2), while a language
 /// whose rows run them is present (rule 4).
 pub fn file_places(path: &Path, present: &Present) -> Option<weep_cargo::build::Places> {
     let launches = present.runs_type(weep_run::dotnet::LAUNCH_SETTINGS);
-    (launches && weep_run::dotnet::is_launch_settings(path)).then_some(dotnet_launch_places)
+    (launches && weep_run::dotnet::is_launch_settings(path))
+        .then_some(dotnet_launch_places as weep_cargo::build::Places)
+        // The HTTP client: a request file's requests.
+        .or_else(|| requests_file(path).then_some(request_places as weep_cargo::build::Places))
+        // A jigfile's module (`*.jig`), no manifest itself: its recipes.
+        .or_else(|| {
+            manifest_part(path).then_some(weep_jig::project::places as weep_cargo::build::Places)
+        })
+        // Docker: a Dockerfile's first `FROM`, a Compose file's services.
+        .or_else(|| docker_places(path))
 }
+
+/// Whether the file at `path` is no manifest but a part of one that a
+/// build tool reads with it, so that its save reads the projects again: a
+/// jigfile's module.
+pub fn manifest_part(path: &Path) -> bool {
+    weep_lang::of_path(path)
+        .is_some_and(|row| row.run_types.contains(&weep_run::jig::TYPE) && !row.is_manifest(path))
+}
+
+/// What a start of a run configuration asks the user first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunAsk {
+    /// Its arguments, in the prompt: the line under the field, and what is
+    /// said of an empty one.
+    Arguments { hint: String, needs: String },
+    /// Whether to run it.
+    Confirm {
+        title: String,
+        message: Option<String>,
+    },
+}
+
+/// What a start of `config` asks first, by its type: a `weep.jig` row's
+/// recipe that needs arguments the row does not give, or that jig asks a
+/// question before (a run tab is no terminal for jig to ask in). Reads
+/// files; starts nothing.
+pub fn run_asks(config: &weep_run::RunConfig, root: &Path) -> Option<RunAsk> {
+    Some(match weep_run::jig::asks(config, root)? {
+        weep_run::jig::Ask::Arguments { usage, needs } => RunAsk::Arguments { hint: usage, needs },
+        weep_run::jig::Ask::Confirm { question } => RunAsk::Confirm {
+            title: format!("Run \u{2018}{}\u{2019}?", config.name),
+            message: question,
+        },
+    })
+}
+
+/// `config` with its question answered yes, for one start.
+pub fn run_confirmed(config: &weep_run::RunConfig) -> weep_run::RunConfig {
+    weep_run::jig::confirmed(config)
+}
+
+/// The run icons' reader of the Dockerfile or Compose file at `path`, by
+/// the run types its language's row names (`docs/docker.md`).
+fn docker_places(path: &Path) -> Option<weep_cargo::build::Places> {
+    let row = weep_lang::of_path(path)?;
+    let starts = |kind: &str| row.run_types.contains(&kind);
+    if starts(weep_run::docker::BUILD) {
+        Some(|path, root, text| {
+            launches_of(weep_docker::files::dockerfile_places(path, root, text))
+        })
+    } else if starts(weep_run::docker::COMPOSE_UP) {
+        Some(|path, root, text| launches_of(weep_docker::files::compose_places(path, root, text)))
+    } else {
+        None
+    }
+}
+
+/// Whether the file at `path`, one the user has open, is a request file
+/// whose requests WEEP runs (the HTTP client, `docs/http.md`): its
+/// language's row names the run type `weep.http`. The open file is itself
+/// the file of its language rule 4 waits for, wherever it lies: one
+/// outside the workspace, one the index leaves out (git-ignored) and one
+/// made after the index was read have their icons as one inside has.
+/// What is not a file's own (the Settings rows, the action in Goto)
+/// waits for the index ([`Present`]).
+pub fn requests_file(path: &Path) -> bool {
+    let kind = weep_run::http::TYPE;
+    weep_lang::of_path(path).is_some_and(|row| row.run_types.contains(&kind))
+}
+
+/// What a run tab offers under a step that ended, by the step's type and
+/// its output: for a request's run that was answered, the response as a
+/// document (`workspace/http.rs` opens it on the click).
+pub fn run_offer(kind: &str, output: &dyn Fn() -> String) -> Option<&'static str> {
+    (weep_run::http::is_row(kind) && weep_http::show::response_document(&output()).is_some())
+        .then_some("Open response")
+}
+
+/// A request file's run icons: one on each request's line. Never
+/// debugged. Reads the text alone; nothing is sent before a click.
+fn request_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo::build::Place> {
+    launches_of(weep_http::rows::places(path, root, text))
+}
+
+/// Places that run, and are never debugged.
+fn launches_of(
+    places: Vec<(std::ops::Range<usize>, serde_json::Value)>,
+) -> Vec<weep_cargo::build::Place> {
+    places
+        .into_iter()
+        .map(|(name, row)| weep_cargo::build::Place {
+            name,
+            launch: weep_cargo::build::Launch { row, debug: false },
+        })
+        .collect()
+}
+
+/// The HTTP client's settings keys: their rows show only where a request
+/// file is ([`Present::lookups_keys`], as the lookups keys' do).
+pub const HTTP_KEYS: [&str; 5] = [
+    "weep.http.followRedirects",
+    "weep.http.timeout",
+    "weep.http.filesOutsideWorkspace",
+    "weep.http.systemEnvironment",
+    "weep.http.caFile",
+];
 
 fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo::build::Place> {
     weep_run::dotnet::launch_places(path, root, text)
@@ -294,7 +463,8 @@ fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo:
 /// `go-test` row per module with test files and per test package of a
 /// module with several; the Java and Kotlin pack's rung 2 a `gradle` row
 /// per Gradle application and a `maven-run` row per pom naming its main
-/// class; each written into run.json only once the user edits it.
+/// class; jig a `weep.jig` row for each recipe `jig --list` lists; each
+/// written into run.json only once the user edits it.
 pub fn offered_runs(
     root: &Path,
     entries: &[String],
@@ -341,6 +511,12 @@ pub fn offered_runs(
         out.extend(rows);
         out.extend(surefire::offered_test_rows(root, &files, &taken));
     }
+    // jig: a `weep.jig` row for each recipe `jig --list` lists.
+    if present.runs_type(weep_run::jig::TYPE) {
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        out.extend(weep_run::jig::offered_rows(root, &files, &taken));
+    }
     out
 }
 
@@ -380,6 +556,12 @@ pub fn reads_projects_after(kind: &str) -> bool {
     build_tool_of_run_type(kind).is_some_and(|t| t.id == weep_cmake::CMAKE.id)
 }
 
+/// [`reads_projects_after`] for a run known by its command (the Tests
+/// tool's).
+pub fn reads_projects_after_command(command: &weep_run::Command) -> bool {
+    weep_run::cmake::call_of(command).is_some()
+}
+
 /// The Java and Kotlin pack: what Fleet's own keys say into a server's
 /// settings, beside its row's (`config`, at its start and at each
 /// change). Fleet's `gradle.autoImportOnSave` ("Automatically import
@@ -392,6 +574,30 @@ pub fn server_settings(
     settings: &serde_json::Map<String, serde_json::Value>,
     config: &mut serde_json::Value,
 ) {
+    // Any pack's: a tool of the server's whose arguments the user writes
+    // under a key of Fleet's (`go.imports.params`), those of them that are
+    // the server's settings (`-local` gopls' `local`), unless the server's
+    // own key already says it.
+    for row in weep_lang::formatters::FORMATTERS {
+        let (Some(key), weep_lang::formatters::Runs::Server { server: of, .. }) =
+            (row.params_key, &row.runs)
+        else {
+            continue;
+        };
+        if *of != server.id {
+            continue;
+        }
+        let words: Vec<&str> = match settings.get(key) {
+            Some(serde_json::Value::String(s)) => s.split_whitespace().collect(),
+            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(config) = config.as_object_mut() {
+            for (setting, value) in row.server_params(&words) {
+                config.entry(setting).or_insert(value.into());
+            }
+        }
+    }
     const OWN: &str = "weep.jdtls.configuration.updateBuildConfiguration";
     if server.id != "jdtls"
         || settings.get("gradle.autoImportOnSave") != Some(&serde_json::Value::Bool(false))
@@ -439,19 +645,46 @@ pub fn reimport_notification(
     ))
 }
 
+/// The Java and Kotlin pack: whether a server is told of `path`, changed
+/// by another program (git, say), only once the user clicks Reload
+/// Projects: JDT LS imports a Gradle build again when one of its files
+/// changes, and an import runs the build's scripts. A save in WEEP is the
+/// user's own doing and follows `gradle.autoImportOnSave`; a `pom.xml` is
+/// read, and runs nothing.
+pub fn waits_for_reload(server: &weep_lang::Server, path: &Path) -> bool {
+    server.id == "jdtls"
+        && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.ends_with(".gradle") || n.ends_with(".gradle.kts") || n == "gradle.properties"
+        })
+}
+
 /// C and C++: the arguments a server is started with beside the user's
 /// own (`lsp.clangd.arguments`): clangd is told of a CMake build folder's
 /// `compile_commands.json` it would not find by itself (a preset's
 /// folder; `weep_cmake::folder::compile_commands_dir`), unless the user
-/// names a folder. Reads files; starts nothing.
+/// names a folder or a compilation database (Fleet's
+/// `lsp.clangd.compilation.databases`, `smart/databases.rs`, asked first).
+/// Reads files; starts nothing.
 pub fn server_arguments(server: &weep_lang::Server, root: &Path, args: &mut Vec<String>) {
-    const FLAG: &str = "--compile-commands-dir";
-    if server.id != "clangd" || args.iter().any(|a| a.starts_with(FLAG)) {
+    if server.id != "clangd" || names_compile_commands(args) {
         return;
     }
     if let Some(dir) = weep_cmake::folder::compile_commands_dir(root) {
-        args.push(format!("{FLAG}={}", dir.display()));
+        args.push(compile_commands_argument(&dir));
     }
+}
+
+/// clangd's argument that names the folder of a `compile_commands.json`.
+const COMPILE_COMMANDS: &str = "--compile-commands-dir";
+
+/// Whether clangd's arguments name such a folder already.
+pub fn names_compile_commands(args: &[String]) -> bool {
+    args.iter().any(|a| a.starts_with(COMPILE_COMMANDS))
+}
+
+/// The argument naming `folder`.
+pub fn compile_commands_argument(folder: &Path) -> String {
+    format!("{COMPILE_COMMANDS}={}", folder.display())
 }
 
 /// The manifest help of the build tool with this name, in whichever
@@ -486,6 +719,7 @@ pub fn is_lookups_key(key: &str) -> bool {
                 .filter_map(|name| manifest_help_named(name)),
         )
         .any(|help| help.lookups_key == key)
+        || HTTP_KEYS.contains(&key)
 }
 
 /// The build tools WEEP has a native manifest help for: their lookups
@@ -664,6 +898,28 @@ pub fn build_tool_title(tools: &[Arc<BuildTool>]) -> Option<(String, &'static st
     Some((name, crate::cargo_tool::fixed(&tools.first()?.words.icon)))
 }
 
+/// The build tools the build tool's tool is named for: of those of the
+/// languages present (`present`, in the table's order), the ones with a
+/// project found in the workspace (`found`: the ids of the build tools
+/// whose manifests were read, [`build_tools_among`]). A language's file
+/// alone names no build tool it has no project of: a Gradle project is
+/// "Gradle", not "Gradle and Maven", and a build's own `.js` files bring
+/// no "npm". Where no project is found at all the tool keeps the names of
+/// every build tool present, as it must be called something (a lone
+/// source file's "Cargo", "npm").
+pub fn titled_build_tools(present: &[Arc<BuildTool>], found: &[&str]) -> Vec<Arc<BuildTool>> {
+    let with: Vec<Arc<BuildTool>> = present
+        .iter()
+        .filter(|tool| found.contains(&&*tool.id))
+        .cloned()
+        .collect();
+    if with.is_empty() {
+        present.to_vec()
+    } else {
+        with
+    }
+}
+
 /// The titles of the build tool's tool's actions under that name, by
 /// their ids (Goto's Actions).
 pub fn build_tool_action_titles(name: &str) -> Vec<(&'static str, String)> {
@@ -698,9 +954,23 @@ pub fn root_files(root: &Path) -> Vec<String> {
 /// The manifest help for the file at `path`: of the build tool whose
 /// manifest it is.
 pub fn manifest_help(path: &Path) -> Option<Arc<weep_crates::Help>> {
-    weep_lang::of_manifest(path)?
-        .build_tool_of_manifest(path)
+    weep_lang::of_manifest(path)
+        .and_then(|row| row.build_tool_of_manifest(path))
+        .or_else(|| {
+            LANGUAGES
+                .iter()
+                .find(|row| is_beside(row, path))?
+                .build_tool
+        })
         .and_then(manifest_help_named)
+}
+
+/// Whether the file at `path` is one the build tool's help reads beside
+/// its manifests ([`weep_lang::Language::manifests_beside`]).
+fn is_beside(row: &weep_lang::Language, path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| row.manifests_beside.contains(&n))
 }
 
 /// The name of the adapter that debugs a configuration of this `"type"`:
@@ -708,6 +978,9 @@ pub fn manifest_help(path: &Path) -> Option<Arc<weep_crates::Help>> {
 /// known language. `None`: WEEP cannot debug the type.
 pub fn adapter_name(kind: &str) -> Option<&'static str> {
     match weep_lang::of_run_type(kind) {
+        // A check of the project (`weep.web-check`) runs the checker,
+        // nothing of the project's.
+        Some(_) if weep_run::web_check::is_row(kind) => None,
         Some(row) => row.adapter,
         None => (kind == COMMAND).then_some(weep_dap::NATIVE_ADAPTER),
     }
@@ -933,8 +1206,16 @@ pub fn debug_build(kind: &str) -> Option<weep_run::cargo::BuildOf> {
 /// A file name of the language a run.json `"type"` is of, for the icon a
 /// configuration of the type shows: its language's file icon.
 pub fn file_of_run_type(kind: &str) -> Option<String> {
-    let ext = weep_lang::of_run_type(kind)?.extensions.first()?;
-    Some(format!("a.{ext}"))
+    let row = weep_lang::of_run_type(kind)?;
+    match row.extensions.first() {
+        Some(ext) => Some(format!("a.{ext}")),
+        // A language known by file names alone (a Compose file).
+        None => row
+            .file_names
+            .iter()
+            .find(|name| !name.contains('*'))
+            .map(|name| name.to_string()),
+    }
 }
 
 /// [`file_of_run_type`] for one started step, whose command may say more
@@ -1034,6 +1315,11 @@ pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
     // of the JDK kind is.
     ("choose-jdk", "java"),
     ("choose-jdk", "kotlin"),
+    // The HTTP client: the environment's selector, where a request file is.
+    ("weep/http/", "http"),
+    // Docker: Fleet's tool ids, where a Dockerfile or a Compose file is.
+    ("docker/", "dockerfile"),
+    ("docker/", "dockercompose"),
 ];
 
 /// The test-to-tested jump (`workspace/test_jump.rs`): offered where a
@@ -1067,6 +1353,8 @@ pub const LANGUAGE_TOOLS: &[(Tool, &str)] = &[
     (Tool::DotnetPackages, "msbuild"),
     (Tool::DotnetPackages, "csharp"),
     (Tool::DotnetPackages, "fsharp"),
+    (Tool::Docker, "dockerfile"),
+    (Tool::Docker, "dockercompose"),
 ];
 
 /// The starts of the action ids that are a tool's on a rung, for Goto and
@@ -1133,6 +1421,7 @@ impl Present {
                 })
             })
             .flat_map(|row| row.run_types.iter().copied())
+            .filter(|kind| debuggable(kind))
             .collect();
         types.push(COMMAND);
         let quoted: Vec<String> = types.iter().map(|t| format!("'{t}'")).collect();
@@ -1244,10 +1533,11 @@ impl Present {
     pub fn reads_manifest(&self, path: &Path) -> bool {
         // Every row that names it: Gradle's and Maven's files are Java's
         // and Kotlin's both.
-        LANGUAGES
-            .iter()
-            .filter(|row| row.is_manifest(path))
-            .any(|row| row.manifest_alone || self.0.iter().any(|here| here.id == row.id))
+        let here = |row: &weep_lang::Language| self.0.iter().any(|here| here.id == row.id);
+        LANGUAGES.iter().any(|row| {
+            row.is_manifest(path) && (row.manifest_alone || here(row))
+                || is_beside(row, path) && here(row)
+        })
     }
 
     /// The build tools of the languages present, each once, in the
@@ -1274,10 +1564,16 @@ impl Present {
                 keys.push(help.lookups_key);
             }
         }
+        // The HTTP client's rows, where a request file is.
+        if self.runs_type(weep_run::http::TYPE) {
+            keys.extend(HTTP_KEYS);
+        }
         keys
     }
 
-    /// What the build tool's tool is called here ([`build_tool_title`]).
+    /// What the build tool's tool is called where every tool present has a
+    /// project ([`build_tool_title`]); the app asks [`titled_build_tools`].
+    #[cfg(test)]
     pub fn build_tool_title(&self) -> Option<(String, &'static str)> {
         build_tool_title(&self.build_tools())
     }
@@ -1394,7 +1690,13 @@ mod tests {
         assert!(is_lookups_key("weep.nuget.registryLookups"));
         assert!(manifest_help(Path::new("/w/src/App/App.csproj")).is_some());
         assert!(manifest_help(Path::new("/w/App.sln")).is_some());
-        assert!(manifest_help(Path::new("/w/Directory.Build.props")).is_none());
+        // The files beside them are helped in here, and bring nothing.
+        for name in ["Directory.Packages.props", "Directory.Build.props"] {
+            let path = Path::new("/w").join(name);
+            assert!(manifest_help(&path).is_some() && quiet.reads_manifest(&path));
+            assert!(!present(&[name, "a.rs"]).reads_manifest(&path));
+        }
+        assert!(manifest_help(Path::new("/w/Other.props")).is_none());
         assert!(!quiet.hidden_language_actions().contains(&"dotnet/"));
         // The files beside them bring nothing.
         let beside = present(&[
@@ -1873,7 +2175,60 @@ mod tests {
 
     /// The join: Fleet's `gradle.autoImportOnSave` off reaches JDT LS'
     /// own key, the user's own word for it kept; a build tool's reload
+    /// The Go pack: a `//go:generate` line of a Go file is a place that
+    /// runs that directive alone; a test file's and another language's
+    /// lines are none.
+    #[test]
+    fn a_go_generate_line_is_a_place_of_its_file() {
+        let root = Path::new("/w");
+        let text = "package p\n\n//go:generate stringer -type=Pill\ntype Pill int\n";
+        let places = line_places(Path::new("/w/pills/pill.go"), root, text);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].name, 11..24);
+        assert!(!places[0].launch.debug);
+        let row = &places[0].launch.row;
+        assert_eq!(row["type"], "command");
+        assert_eq!(row["workingDir"], "pills");
+        assert_eq!(row["args"][0], "generate");
+        // The gutter's icon: a configuration WEEP runs, never debugs.
+        let icons = crate::run_icons::place_icons(places);
+        assert_eq!(icons.len(), 1);
+        assert_eq!(icons[0].1.config.name, "go generate: stringer -type=Pill");
+        assert!(!icons[0].1.debug);
+        assert!(line_places(Path::new("/w/pills/pill_test.go"), root, text).is_empty());
+        assert!(line_places(Path::new("/w/pills/pill.rs"), root, text).is_empty());
+        assert!(line_places(Path::new("/w/pills/pill.c"), root, text).is_empty());
+    }
+
     /// tells JDT LS the build file.
+    /// The Go pack: Fleet's `go.imports.params` names goimports'
+    /// arguments; `-local` is gopls' `local`, the user's own
+    /// `weep.gopls.local` first, and no other server is told.
+    #[test]
+    fn goimports_local_argument_reaches_gopls() {
+        use serde_json::json;
+        use weep_lang::SERVERS;
+        let gopls = SERVERS.iter().find(|s| s.id == "gopls").unwrap();
+        let other = SERVERS.iter().find(|s| s.id == "jdtls").unwrap();
+        let mut settings = serde_json::Map::new();
+        let mut c = json!({});
+        server_settings(gopls, &settings, &mut c);
+        assert_eq!(c, json!({}));
+        settings.insert("go.imports.params".into(), json!("-e -local example.com/x"));
+        server_settings(gopls, &settings, &mut c);
+        assert_eq!(c, json!({"local": "example.com/x"}));
+        settings.insert("go.imports.params".into(), json!(["-local=corp.example"]));
+        let mut c = json!({});
+        server_settings(gopls, &settings, &mut c);
+        assert_eq!(c, json!({"local": "corp.example"}));
+        let mut own = json!({"local": "mine"});
+        server_settings(gopls, &settings, &mut own);
+        assert_eq!(own, json!({"local": "mine"}));
+        let mut j = json!({});
+        server_settings(other, &settings, &mut j);
+        assert_eq!(j, json!({}));
+    }
+
     #[test]
     fn fleets_import_key_and_a_reload_reach_jdtls() {
         use serde_json::json;
@@ -1902,11 +2257,22 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         assert!(reimport_notification(jdtls, dir.path()).is_none());
+        for (name, waits) in [
+            ("build.gradle", true),
+            ("app/build.gradle.kts", true),
+            ("settings.gradle", true),
+            ("gradle.properties", true),
+            ("pom.xml", false),
+            ("src/main/java/App.java", false),
+        ] {
+            assert_eq!(waits_for_reload(jdtls, Path::new(name)), waits, "{name}");
+        }
         std::fs::write(dir.path().join("pom.xml"), "<project/>").unwrap();
         let (method, params) = reimport_notification(jdtls, dir.path()).unwrap();
         assert_eq!(method, "java/projectConfigurationUpdate");
         assert!(params["uri"].as_str().unwrap().ends_with("/pom.xml"));
         assert!(reimport_notification(other, dir.path()).is_none());
+        assert!(!waits_for_reload(other, Path::new("build.gradle")));
     }
 
     /// The Go pack's rung 3 (rule 4): the `go-test` rows offered and the
@@ -1948,6 +2314,67 @@ mod tests {
         assert!(test_runner_for("command", &build).is_none());
         // Rung 4: a `go-test` row is debugged by Delve in its test mode.
         assert!(debuggable("go-test"));
+    }
+
+    /// jig's rung 2 (rule 4): the recipes' tool, rows and icons come with
+    /// a jigfile, a module file's icons with the file; what a recipe asks
+    /// before it runs; nothing without one.
+    #[test]
+    fn jigs_recipes_wait_for_a_jigfile() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("jigfile"),
+            "mod db\n\nsay(word):\n    echo\n\n[confirm(\"Sure?\")]\nwipe:\n",
+        )
+        .unwrap();
+        let module = "migrate:\n    echo\n";
+        std::fs::write(root.join("db.jig"), module).unwrap();
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+
+        // The jigfile is on the disk and not among the files: nothing.
+        let quiet = present(&["src/main.rs", "justfile", "Makefile"]);
+        assert!(!quiet.runs_type("weep.jig"));
+        assert!(offered_runs(root, &entries(&["justfile"]), &[], &quiet).is_empty());
+        assert!(quiet.build_tools().iter().all(|t| t.id != "jig"));
+        assert!(file_places(&root.join("justfile"), &quiet).is_none());
+
+        let with = ["jigfile", "db.jig"];
+        let here = present(&with);
+        assert!(here.build_tools().iter().any(|t| t.id == "jig"));
+        let offered = offered_runs(root, &entries(&with), &[], &here);
+        let names: Vec<&str> = offered.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["jig say", "jig wipe", "jig db::migrate"]);
+        assert!(!debuggable("weep.jig"));
+        assert_eq!(file_of_run_type("weep.jig").as_deref(), Some("a.jig"));
+
+        // The root's icons are its build tool's, a module's its own.
+        assert!(here.reads_manifest(&root.join("jigfile")));
+        assert!(build_tool_of_manifest(&root.join("jigfile")).is_some_and(|t| t.places.is_some()));
+        let path = root.join("db.jig");
+        assert!(manifest_part(&path) && !manifest_part(&root.join("jigfile")));
+        assert!(!manifest_part(&root.join("a.rs")));
+        let places = file_places(&path, &here).unwrap()(&path, root, module);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].launch.row["recipe"], "db::migrate");
+
+        // What is asked first.
+        assert_eq!(
+            run_asks(&offered[0], root),
+            Some(RunAsk::Arguments {
+                hint: "jig say <word>".into(),
+                needs: "say needs word".into(),
+            })
+        );
+        assert_eq!(
+            run_asks(&offered[1], root),
+            Some(RunAsk::Confirm {
+                title: "Run \u{2018}jig wipe\u{2019}?".into(),
+                message: Some("Sure?".into()),
+            })
+        );
+        assert_eq!(run_asks(&run_confirmed(&offered[1]), root), None);
+        assert_eq!(run_asks(&offered[2], root), None);
     }
 
     /// The C# and F# pack's rung 2 (rule 4): the .NET SDK's kind, its
@@ -2463,6 +2890,25 @@ mod tests {
                 "{kind}"
             );
         }
+        // A package's own checker (`docs/web/checkers.md`): npm's too, its
+        // lines read; and those of a `command` row that names one.
+        let check = weep_run::web_check::TYPE;
+        assert_eq!(
+            build_tool_of_run_type(check).map(|t| t.id.to_string()),
+            Some("npm".to_string())
+        );
+        for (kind, program) in [(check, "node"), (COMMAND, "tsc")] {
+            let mut reader = text_messages(kind, &command(program, &[])).unwrap();
+            assert!(reader.colours());
+            assert!(reader
+                .feed("a.ts(1,2): error TS1005: ';' expected.")
+                .is_empty());
+            let found = reader.finish();
+            assert_eq!(found[0].code.as_deref(), Some("ts::1005"));
+        }
+        assert!(text_messages("node", &command("node", &["main.js"])).is_none());
+        assert!(!debuggable(check) && debuggable("node"));
+        assert!(is_message_source("ts") && is_message_source("svelte"));
         // Coverage through the project's test runner (the web pack's
         // merge); no checker of its own, so that tool stays away.
         let here = present(&["package.json", "src/app.ts"]);
@@ -2476,6 +2922,61 @@ mod tests {
         for path in ["package.json", "src/main.rs", "notes.md"] {
             assert!(!kind_owns(node, path), "{path}");
         }
+    }
+
+    /// The tab's rule (`docs/java.md`, the join's "Left"): the build
+    /// tools of the projects found, not of every language with a file.
+    #[test]
+    fn the_build_tools_tool_is_named_for_the_projects_found() {
+        let title = |paths: &[&str]| {
+            let found = build_tools_among(paths);
+            let ids: Vec<&str> = found.iter().map(|m| &*m.tool.id).collect();
+            build_tool_title(&titled_build_tools(&present(paths).build_tools(), &ids))
+                .map(|(name, _)| name)
+        };
+        // Cargo's and npm's: each alone, both where both have a project.
+        assert_eq!(
+            title(&["Cargo.toml", "src/main.rs"]).as_deref(),
+            Some("Cargo")
+        );
+        assert_eq!(
+            title(&["web/package.json", "web/a.ts"]).as_deref(),
+            Some("npm")
+        );
+        assert_eq!(
+            title(&["Cargo.toml", "src/main.rs", "web/package.json", "web/a.ts"]).as_deref(),
+            Some("Cargo and npm")
+        );
+        // A Rust project with a stray script has no npm project.
+        assert_eq!(
+            title(&["Cargo.toml", "src/main.rs", "docs/site.js"]).as_deref(),
+            Some("Cargo")
+        );
+        // A Gradle project is Gradle's, a Maven one Maven's, both both.
+        let gradle = ["build.gradle", "src/main/java/A.java"];
+        assert_eq!(title(&gradle).as_deref(), Some("Gradle"));
+        assert_eq!(
+            title(&["pom.xml", "src/main/java/A.java"]).as_deref(),
+            Some("Maven")
+        );
+        assert_eq!(
+            title(&["g/build.gradle.kts", "g/A.kt", "m/pom.xml", "m/A.java"]).as_deref(),
+            Some("Gradle and Maven")
+        );
+        // Gradle's HTML test report brings JavaScript files and no npm; a
+        // library's POM unpacked into the build's output no Maven.
+        let built = [
+            "build.gradle",
+            "src/main/java/A.java",
+            "build/reports/tests/test/js/report.js",
+            "build/tmp/expanded/org.jacoco.agent/pom.xml",
+        ];
+        assert_eq!(title(&built).as_deref(), Some("Gradle"));
+        // No project found: every build tool present, as before (the
+        // tool must be called something).
+        assert_eq!(title(&["Hello.java"]).as_deref(), Some("Gradle and Maven"));
+        assert_eq!(title(&["a.js"]).as_deref(), Some("npm"));
+        assert_eq!(title(&["README.md"]), None);
     }
 
     #[test]
@@ -2703,7 +3204,10 @@ mod tests {
                     || (web && tool == Tool::Tests))
                     && !matches!(
                         tool,
-                        Tool::PythonConsole | Tool::FsharpConsole | Tool::DotnetPackages
+                        Tool::PythonConsole
+                            | Tool::FsharpConsole
+                            | Tool::DotnetPackages
+                            | Tool::Docker
                     );
                 assert_eq!(here.offers(tool), offered, "{tool:?}");
             }
@@ -2733,7 +3237,10 @@ mod tests {
                     here.offers(tool),
                     !matches!(
                         tool,
-                        Tool::PythonConsole | Tool::FsharpConsole | Tool::DotnetPackages
+                        Tool::PythonConsole
+                            | Tool::FsharpConsole
+                            | Tool::DotnetPackages
+                            | Tool::Docker
                     ),
                     "{tool:?}"
                 );
@@ -3103,6 +3610,18 @@ mod tests {
             assert!(reads_projects_after(kind));
         }
         assert!(!reads_projects_after("cargo") && !reads_projects_after(COMMAND));
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("CMakeLists.txt"), "project(x)\n").unwrap();
+        let resolved = |row: serde_json::Value| {
+            let row: weep_run::RunConfig = serde_json::from_value(row).unwrap();
+            row.command(project.path(), None).unwrap()
+        };
+        assert!(reads_projects_after_command(&resolved(
+            serde_json::json!({"type": "weep.ctest", "name": "t"})
+        )));
+        assert!(!reads_projects_after_command(&resolved(
+            serde_json::json!({"type": "command", "name": "t", "program": "x"})
+        )));
         assert_eq!(
             test_runner_of_run_type("weep.ctest").map(|r| r.id.clone()),
             Some("ctest".into())
@@ -3133,7 +3652,7 @@ mod tests {
         let cpp = present(&["main.cpp"]);
         assert!(cpp.has(Rung::TestRunner) && cpp.build_tools().is_empty());
         // A CMakeLists.txt: the tool, named CMake, the Tests tool and the
-        // types; no coverage yet; the switch waits for a C or C++ file.
+        // types, coverage; the switch waits for a C or C++ file.
         let with = present(&["CMakeLists.txt"]);
         let tools: Vec<String> = with
             .build_tools()
@@ -3146,7 +3665,7 @@ mod tests {
             Some(("CMake".to_string(), "weep/cmake"))
         );
         assert!(with.offers(Tool::Cargo) && with.offers(Tool::Tests));
-        assert!(!with.has(Rung::Coverage) && with.has(Rung::NativeDebug));
+        assert!(with.has(Rung::Coverage) && with.has(Rung::NativeDebug));
         assert_eq!(
             with.debug_types(),
             "'weep.cmake', 'weep.ctest' and 'command'"
@@ -3212,21 +3731,68 @@ mod tests {
         assert!(!hidden.contains(&"weep/dotnet/show-"), "{hidden:?}");
         assert!(hidden.contains(&"weep/dotnet/paste-json-as-"));
         assert!(!fs.hidden_actions().contains(&GOTO_TEST));
-        assert_eq!(fs.link_forms().len(), 1);
+        assert_eq!(fs.link_forms().len(), 2);
         let cs = present(&["App/Program.cs"]);
         // (Rung 5's restore waits for a project file.)
         assert!(cs
             .hidden_language_actions()
             .iter()
             .all(|h| !h.starts_with("weep/dotnet/") || *h == "weep/dotnet/restore"));
-        // C# and F# share one form.
-        assert_eq!(present(&["a.cs", "b.fs"]).link_forms().len(), 1);
+        // C# and F# share their forms (a stack frame's, MSBuild's).
+        assert_eq!(present(&["a.cs", "b.fs"]).link_forms().len(), 2);
         // The jump's rule: a C# file looks among C# and F# files.
         let (names, extensions) = test_naming(Path::new("/w/Circle.cs")).unwrap();
         assert_eq!(names, ["{}Tests", "{}Test"]);
         assert!(extensions.contains(&"cs") && extensions.contains(&"fs"));
         assert!(!extensions.contains(&"razor"));
         assert!(test_naming(Path::new("/w/main.rs")).is_none());
+    }
+
+    /// The Java and Kotlin pack (`docs/java.md`, 2026-12-24): a lone
+    /// file's `javac` line and its stack frames are links in the run tab,
+    /// the bare name found in the folder the step ran in; only where a
+    /// Java file is, and never for a name that is no file there.
+    #[test]
+    fn a_lone_java_files_lines_are_links_in_its_own_folder() {
+        use weep_terminal::links::{find_links, Resolver, Target};
+        assert!(present(&["build.gradle", "pom.xml", "a.kt"])
+            .link_forms()
+            .is_empty());
+        let forms = present(&["plain/Bad.java"]).link_forms();
+        assert_eq!(forms.len(), 1);
+        let bases = [PathBuf::from("/w/plain"), PathBuf::from("/w")];
+        let is_file = |p: &Path| p == Path::new("/w/plain/Bad.java");
+        let resolver = Resolver {
+            bases: &bases,
+            home: None,
+            is_file: &is_file,
+            forms: &forms,
+        };
+        let line = "Bad.java:3: error: incompatible types: String cannot be converted to int";
+        let links = find_links(line, &resolver);
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(links[0].range, 0..10);
+        assert_eq!(
+            links[0].target,
+            Target::File {
+                path: PathBuf::from("/w/plain/Bad.java"),
+                position: Some((3, 1))
+            }
+        );
+        let frame = find_links("\tat Bad.main(Bad.java:7)", &resolver);
+        assert_eq!(frame.len(), 1, "{frame:?}");
+        assert_eq!(frame[0].range, 13..23);
+        // A project's frame names a file that is not in the run's folder.
+        assert!(find_links("\tat demo.Calc.twice(Calc.java:12)", &resolver).is_empty());
+        // A path with its folders is the link it always was.
+        let deep = |p: &Path| p == Path::new("/w/src/main/java/A.java");
+        let resolver = Resolver {
+            is_file: &deep,
+            ..resolver
+        };
+        let links = find_links("src/main/java/A.java:4: error: x", &resolver);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].range, 0..22);
     }
 
     /// A Markdown table's actions only where a Markdown file is.
@@ -3238,6 +3804,24 @@ mod tests {
         assert!(!present(&["README.md"])
             .hidden_language_actions()
             .contains(&"weep/markdown/"));
+    }
+
+    /// Docker (rule 4): its tool and its actions only where a Dockerfile or
+    /// a Compose file is; any other YAML file brings neither.
+    #[test]
+    fn docker_waits_for_one_of_its_files() {
+        for quiet in [present(&["a.txt", "ci.yml"]), present(&[])] {
+            assert!(!quiet.offers(Tool::Docker));
+            assert!(quiet.hidden_language_actions().contains(&"docker/"));
+        }
+        for file in ["Dockerfile", "deploy/compose.yaml"] {
+            let here = present(&[file]);
+            assert!(here.offers(Tool::Docker), "{file}");
+            assert!(
+                !here.hidden_language_actions().contains(&"docker/"),
+                "{file}"
+            );
+        }
     }
 
     /// The Python pack's console (rule 4): its tool and its actions, Fleet's
@@ -3311,5 +3895,99 @@ mod tests {
                 .hidden_language_actions()
                 .contains(&"weep/fsharp/interactive/"));
         }
+    }
+
+    /// The HTTP client (`docs/http.md`): rule 4, and that a request's row
+    /// never carries its address.
+    #[test]
+    fn a_request_files_icons_settings_and_action_wait_for_a_request_file() {
+        let root = Path::new("/w");
+        let path = root.join("api/users.http");
+        let quiet = present(&["README.md", "src/main.rs", "http-client.env.json"]);
+        // An open request file has its own icons wherever it lies (one
+        // outside the workspace, one the index has not read yet); what is
+        // the workspace's waits for the index.
+        assert!(requests_file(&path));
+        assert!(requests_file(Path::new("/elsewhere/a.rest")));
+        assert!(file_places(&path, &quiet).is_some());
+        assert!(!requests_file(&root.join("README.md")));
+        assert!(file_places(&root.join("src/main.rs"), &quiet).is_none());
+        assert!(!quiet.lookups_keys().iter().any(|k| HTTP_KEYS.contains(k)));
+        assert!(quiet.hidden_language_actions().contains(&"weep/http/"));
+        assert!(HTTP_KEYS.iter().all(|k| is_lookups_key(k)));
+
+        for file in ["api/users.http", "x.rest"] {
+            let here = present(&["README.md", file]);
+            assert!(requests_file(&path), "{file}");
+            // Only a request file has them.
+            assert!(!requests_file(&root.join("README.md")));
+            assert!(!requests_file(&root.join("http-client.env.json")));
+            let places = file_places(&path, &here).expect("requests' icons");
+            let text =
+                "### login\nPOST http://h/login?t={{token}}\n\n###\nGET http://h/secret-path\n";
+            let places = places(&path, root, text);
+            assert_eq!(places.len(), 2);
+            assert!(places.iter().all(|p| !p.launch.debug));
+            assert_eq!(places[0].launch.row["type"], "weep.http");
+            assert_eq!(places[0].launch.row["name"], "login");
+            assert_eq!(places[0].launch.row["file"], "api/users.http");
+            assert_eq!(places[1].launch.row["name"], "users.http #2");
+            assert_eq!(places[1].launch.row["request"], "#2");
+            // The rows are configurations the run tool starts, never debugged.
+            let icons = crate::run_icons::place_icons(places);
+            assert_eq!(icons.len(), 2);
+            assert!(icons
+                .iter()
+                .all(|(_, g)| !g.debug && g.config.kind == "weep.http"));
+            assert!(HTTP_KEYS.iter().all(|k| here.lookups_keys().contains(k)));
+            assert!(!here.hidden_language_actions().contains(&"weep/http/"));
+        }
+        // A run's offer: only a request's run that was answered.
+        let answered =
+            || "GET http://h/\n\nHTTP/1.1 200 OK\na: b\n\nok\n\n1 ms, 2 bytes\n".to_string();
+        let refused = || "GET {{x}}\nNot sent: no value for {{x}}.\n".to_string();
+        assert_eq!(run_offer("weep.http", &answered), Some("Open response"));
+        assert_eq!(run_offer("weep.http", &refused), None);
+        assert_eq!(run_offer("command", &answered), None);
+    }
+
+    /// Docker (`docs/docker.md`): rule 4, and the run icons of its files.
+    #[test]
+    fn dockers_tool_and_icons_wait_for_its_files() {
+        let root = Path::new("/w");
+        let quiet = present(&["README.md", "config.yaml", "k8s/deploy.yml"]);
+        assert!(!quiet.offers(Tool::Docker));
+        for file in ["Dockerfile", "api/Dockerfile.dev", "docker-compose.yml"] {
+            assert!(present(&[file]).offers(Tool::Docker), "{file}");
+        }
+        assert!(file_places(&root.join("config.yaml"), &quiet).is_none());
+
+        let places = |name: &str, text: &str| {
+            let path = root.join(name);
+            file_places(&path, &quiet).expect("icons")(&path, root, text)
+        };
+        let build = places("api/Dockerfile", "# x\nARG V=1\nFROM a:$V\nFROM b\n");
+        assert_eq!(build.len(), 1);
+        assert_eq!(build[0].launch.row["type"], "docker-build");
+        let up = places(
+            "compose.yaml",
+            "services:\n  web:\n    image: a\n  db:\n    image: b\n",
+        );
+        assert!(up.len() >= 2);
+        assert!(up
+            .iter()
+            .all(|p| p.launch.row["type"] == "docker-compose-up"));
+        let icons = crate::run_icons::place_icons(up);
+        assert!(icons.iter().all(|(_, g)| !g.debug));
+
+        // The icon of a started row: its language's file, by name alone too.
+        assert_eq!(
+            file_of_run_type("docker-run").as_deref(),
+            Some("a.dockerfile")
+        );
+        assert_eq!(
+            file_of_run_type("docker-compose-up").as_deref(),
+            Some("compose.yaml")
+        );
     }
 }

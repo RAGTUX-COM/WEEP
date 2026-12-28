@@ -5,12 +5,14 @@
 //! and the `z` commands' folds. The view's side is `editor/vim.rs`, the
 //! workspace's `workspace/vim.rs`.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
+use weep_helix::ShellError;
 use weep_settings::LineNumbers;
 use weep_vim::FoldCmd;
 
@@ -127,7 +129,34 @@ pub fn shell_command(line: &str) -> (String, Vec<String>) {
 /// running after `timeout` is killed, with what it started.
 pub fn run_shell(line: &str, input: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
     let (program, args) = shell_command(line);
-    run(&program, &args, input, cwd, timeout)
+    run(&program, &args, input, cwd, timeout).map_err(ShellError::message)
+}
+
+/// [`run_shell`] for a key that may run several commands (Helix mode's, one
+/// a selection): all of them together have [`SHELL_TIMEOUT`] from `began`,
+/// the first one's start, and none is started past it.
+pub fn run_shell_within(
+    line: &str,
+    input: &str,
+    cwd: &Path,
+    began: &Cell<Option<Instant>>,
+    limit: Duration,
+) -> Result<String, ShellError> {
+    let start = began.get().unwrap_or_else(Instant::now);
+    began.set(Some(start));
+    let late = || {
+        let limit = limit.as_secs_f32();
+        ShellError::OutOfTime(format!("Stopped: the key's commands took over {limit} s"))
+    };
+    let left = limit.saturating_sub(start.elapsed());
+    if left.is_zero() {
+        return Err(late());
+    }
+    let (program, args) = shell_command(line);
+    run(&program, &args, input, cwd, left).map_err(|e| match e {
+        ShellError::OutOfTime(_) => late(),
+        failed => failed,
+    })
 }
 
 fn run(
@@ -136,7 +165,7 @@ fn run(
     input: &str,
     cwd: &Path,
     timeout: Duration,
-) -> Result<String, String> {
+) -> Result<String, ShellError> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -157,7 +186,7 @@ fn run(
     }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("E282: Cannot run {program}: {e}"))?;
+        .map_err(|e| ShellError::Failed(format!("E282: Cannot run {program}: {e}")))?;
     // Written and read on threads of their own: a command that answers
     // before it has read everything must not stall the other pipe.
     let mut stdin = child.stdin.take();
@@ -191,7 +220,10 @@ fn run(
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
     );
     let deadline = Instant::now() + timeout;
-    let timed_out = || format!("E485: Command timed out after {} s", timeout.as_secs_f32());
+    let timed_out = || {
+        let after = timeout.as_secs_f32();
+        ShellError::OutOfTime(format!("E485: Command timed out after {after} s"))
+    };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -222,7 +254,7 @@ fn run(
     }
     let out = outputs[0].take().unwrap_or_default();
     let err = outputs[1].take().unwrap_or_default();
-    shell_outcome(status.and_then(|s| s.code()), &out, &err)
+    shell_outcome(status.and_then(|s| s.code()), &out, &err).map_err(ShellError::Failed)
 }
 
 /// What a finished command gave: its standard output when it exited 0,
@@ -544,6 +576,22 @@ mod tests {
         assert_eq!(line_column(&b, 0, Some(0)), 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_keys_commands_share_one_limit() {
+        let began = Cell::new(None);
+        let dir = std::env::temp_dir();
+        let limit = Duration::from_millis(600);
+        let run = |line: &str| run_shell_within(line, "", &dir, &began, limit);
+        assert_eq!(run("echo a"), Ok("a\n".into()));
+        assert!(matches!(run("exit 3"), Err(ShellError::Failed(_))));
+        let start = Instant::now();
+        assert!(matches!(run("sleep 30"), Err(ShellError::OutOfTime(_))));
+        // Nothing more is started once the time is up.
+        assert!(matches!(run("sleep 30"), Err(ShellError::OutOfTime(_))));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn gx_opens_only_web_and_mail_addresses() {
         assert_eq!(
@@ -609,16 +657,20 @@ mod tests {
         assert_eq!(sh("tr a-z A-Z", "abc\n", long), Ok("ABC\n".into()));
         assert_eq!(
             sh("echo oops >&2; exit 3", "", long),
-            Err("shell returned 3: oops".into())
+            Err(ShellError::Failed("shell returned 3: oops".into()))
         );
         // A command that runs on is killed, with what it started, at the
         // timeout; the answer does not wait for it.
         let start = Instant::now();
         let out = sh("sleep 5 & sleep 5", "", Duration::from_millis(200));
-        assert!(out.unwrap_err().starts_with("E485: Command timed out"));
+        assert!(out
+            .unwrap_err()
+            .message()
+            .starts_with("E485: Command timed out"));
         assert!(start.elapsed() < Duration::from_secs(3));
         assert!(run("/no/such/shell", &[], "", &std::env::temp_dir(), long)
             .unwrap_err()
+            .message()
             .starts_with("E282: Cannot run /no/such/shell"));
     }
 

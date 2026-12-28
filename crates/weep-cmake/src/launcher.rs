@@ -19,6 +19,7 @@
 
 use crate::api::{self, Reply};
 use crate::call::{Action, Call, BUILT, FLAG};
+use crate::cover;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -244,7 +245,7 @@ fn say(program: &str, args: &[String]) {
 /// WEEP is a GUI program, so the launcher (WEEP's own program) has no
 /// console to hand on: without this every `cmake`, `ctest` and the target
 /// would open one. Its output still goes to the launcher's pipes.
-fn no_window(command: &mut Command) {
+pub(crate) fn no_window(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -268,6 +269,14 @@ fn step(program: &str, args: &[String], dir: &Path) -> Result<i32, String> {
 
 /// The call's work; an `Err` is said on standard error.
 pub fn run(call: &Call) -> Result<i32, String> {
+    if call.action == Action::CtestList {
+        let ctest = ctest_program(Reply::read(&call.build).ok().as_ref());
+        println!("{}", crate::discovered::list(&ctest, &call.args)?);
+        return Ok(0);
+    }
+    if let Some(of) = &call.coverage_of {
+        cover::before_configure(call, of)?;
+    }
     let fresh = !call.build.join("CMakeCache.txt").is_file();
     if call.preset.is_none() {
         std::fs::create_dir_all(&call.build)
@@ -278,7 +287,12 @@ pub fn run(call: &Call) -> Result<i32, String> {
         // goes in before the next configure.
         let _ = api::write_query(&call.build);
     }
-    if call.action == Action::Configure || needs_configure(&call.build) {
+    // The instrumented build is configured each time: it follows the user's
+    // folder, whose settings may have changed.
+    if call.action == Action::Configure
+        || call.coverage_of.is_some()
+        || needs_configure(&call.build)
+    {
         if call.preset.is_some() && !call.build.is_dir() {
             // The query must be in place before CMake configures: make the
             // preset's folder now.
@@ -289,7 +303,10 @@ pub fn run(call: &Call) -> Result<i32, String> {
             .iter()
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
         let ninja = use_ninja(on_path("ninja"), cfg!(windows), named);
-        let args = configure_args(call, fresh, ninja, cfg!(windows));
+        let args = match &call.coverage_of {
+            Some(of) => cover::configure_args(call, of, ninja),
+            None => configure_args(call, fresh, ninja, cfg!(windows)),
+        };
         let code = step("cmake", &args, &call.source)?;
         if code != 0 || call.action == Action::Configure {
             return Ok(code);
@@ -316,7 +333,7 @@ pub fn run(call: &Call) -> Result<i32, String> {
     let reply = Reply::read(&call.build).unwrap_or(reply);
     let mut out = std::io::stdout();
     match call.action {
-        Action::Configure | Action::Build => Ok(0),
+        Action::Configure | Action::Build | Action::CtestList => Ok(0),
         Action::Artifact => {
             let name = target.ok_or("Name a target to debug")?;
             let exe = executable(&reply, call.config.as_deref(), &name)?;
@@ -334,11 +351,7 @@ pub fn run(call: &Call) -> Result<i32, String> {
             hand_over(&exe, &call.args)
         }
         Action::Ctest => {
-            let ctest = reply
-                .ctest
-                .clone()
-                .filter(|p| p.is_file())
-                .unwrap_or_else(|| PathBuf::from("ctest"));
+            let ctest = ctest_program(Some(&reply));
             if call.markers {
                 let _ = writeln!(out, "{BUILT}");
             }
@@ -347,6 +360,14 @@ pub fn run(call: &Call) -> Result<i32, String> {
             hand_over(&ctest, &args)
         }
     }
+}
+
+/// The `ctest` that goes with the CMake of a reply, else the one on `PATH`.
+fn ctest_program(reply: Option<&Reply>) -> PathBuf {
+    reply
+        .and_then(|r| r.ctest.clone())
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("ctest"))
 }
 
 /// Runs `program` in the launcher's place: on Unix the process becomes it

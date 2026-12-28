@@ -22,14 +22,19 @@
 //!   (into WEEP's cache folder) at the end for the places and messages.
 //! - Catch2 ([`catch2`]): its XML reporter on standard output, streamed.
 //! - CTest ([`ctest`]): its result lines as the tests run, its JUnit file
-//!   at the end for each test's output; `--show-only=json-v1` lists.
+//!   at the end for each test's output; `--show-only=json-v1` lists, each
+//!   test of GoogleTest's with its place in the source
+//!   (`weep_cmake::discovered`).
 //! - Why a test failed ([`failures`]): the failed assertion's file and
 //!   line, the two sides of an equality.
+//! - Coverage ([`cover`]): the rows' tests from an instrumented build
+//!   beside the user's, for the Coverage tool.
 //! - The gutter ([`Runner::from_source`]): the tests a C++ file's syntax
 //!   tree shows (`weep_syntax`'s `cctests`) as `weep.cmake` rows of the
 //!   file's project, narrowed by the framework's own filter.
 
 pub mod catch2;
+pub mod cover;
 pub mod ctest;
 pub mod failures;
 pub mod gtest;
@@ -43,9 +48,12 @@ use super::runner::{
     Dialect, Func, Plan, Prepared, Reader, Runner, SourceFile, SourceTest, TestId, TestPath,
 };
 use super::tree::TestTree;
+use crate::ask::ask;
 use crate::config::{Command, RunConfig};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 use weep_cmake::call::BUILT;
 use weep_cmake::{Action, Call, Reply};
 
@@ -322,8 +330,12 @@ impl Reader for Built {
 
 /// A test's name in parts: GoogleTest's `Suite.Name` as the suite's row
 /// and the test's (a parameterised test's `/` parts kept as they are:
-/// `Nums/P` › `Even/1`); any other name (a Catch2 case's) as it is.
+/// `Nums/P` › `Even/1`); a Catch2 section's inside its case; any other
+/// name (a Catch2 case's) as it is.
 pub fn binary_path(name: &str) -> TestPath {
+    if let Some(section) = catch2::section_path(name) {
+        return section;
+    }
     match name.split_once('.') {
         Some((suite, test)) if gtest::is_full_name(name) => TestPath {
             groups: vec![suite.to_string()],
@@ -487,7 +499,16 @@ impl Plan for BinaryPlan {
         let names: Vec<&str> = failed.iter().map(|t| t.name.as_str()).collect();
         let args = match self.framework {
             Framework::GoogleTest => gtest::filtered(self.user_args(), &gtest::filter_of(&names)),
-            Framework::Catch2 => catch2::filtered(self.user_args(), &catch2::spec_of(&names)),
+            // A failed section's case runs whole.
+            Framework::Catch2 => {
+                let mut cases: Vec<&str> = Vec::new();
+                for (case, _) in names.iter().map(|n| catch2::case_of(n)) {
+                    if !cases.contains(&case) {
+                        cases.push(case);
+                    }
+                }
+                catch2::filtered(self.user_args(), &catch2::spec_of(&cases))
+            }
         };
         Some(Box::new(self.with_user_args(args)))
     }
@@ -642,11 +663,6 @@ impl CtestPlan {
             junit,
         }
     }
-
-    /// The `ctest` the folder was configured with, else the one on `PATH`.
-    fn ctest_program(&self) -> String {
-        ctest_program(&self.call.build)
-    }
 }
 
 /// The configuration a listing of `call`'s tests names (`-C`): the row's,
@@ -723,19 +739,17 @@ impl Plan for CtestPlan {
     }
 
     fn list(&self) -> Option<Box<dyn Plan>> {
-        let program = self.ctest_program();
+        // Through the launcher, which matches the tests to their programs'
+        // own for their places.
         let args = ctest::list_args(
             &self.call.args,
             &self.call.build,
             listing_config(&self.call).as_deref(),
         );
+        let mut call = self.call.clone();
+        call.action = Action::CtestList;
         Some(Box::new(ListPlan {
-            command: Command {
-                display: display_of(&program, &args),
-                program,
-                args,
-                ..self.source.clone()
-            },
+            command: with_args(&self.source, Some(&call), args, false),
             source: self.source.clone(),
             kind: ListKind::Ctest,
             suite: ctest::suite(&self.call.source),
@@ -806,7 +820,7 @@ fn binary_debug_one(origin: &Command, test: &TestId) -> Option<RunConfig> {
     };
     let args = match framework {
         Framework::GoogleTest => gtest::filtered(user, &test.name),
-        Framework::Catch2 => catch2::filtered(user, &catch2::spec_name(&test.name)),
+        Framework::Catch2 => catch2::narrowed(user, &test.name),
     };
     let mut config = match &call {
         Some(call) => cmake_row(test.name.clone(), call, args),
@@ -820,34 +834,66 @@ fn binary_debug_one(origin: &Command, test: &TestId) -> Option<RunConfig> {
     Some(config)
 }
 
-/// [`CTEST`]'s [`Runner::debug_one`]: a `command` row with the test's
-/// command, folder and environment as CTest lists them (the build folder
-/// built when the run did). Asks `ctest --show-only=json-v1` for that one
-/// test, on the user's act: a short process that starts nothing else.
-fn ctest_debug_one(origin: &Command, test: &TestId) -> Option<RunConfig> {
-    let call = ctest_call(origin)?;
+/// How long CTest may take to list the one test to debug (an estimate: a
+/// listing takes milliseconds, but a project may discover its tests by
+/// running their programs, `gtest_discover_tests`' `PRE_TEST`).
+const ASK_LIMIT: Duration = Duration::from_secs(20);
+
+/// The question that lists the one test `name` of a CTest call.
+fn ctest_question(call: &Call, name: &str, origin: &Command) -> Command {
     let mut args = vec![
         "--show-only=json-v1".to_string(),
         "--test-dir".into(),
         call.build.display().to_string(),
         "-R".into(),
-        ctest::regex_of(&[test.name.as_str()]),
+        ctest::regex_of(&[name]),
     ];
-    if let Some(config) = listing_config(&call) {
+    if let Some(config) = listing_config(call) {
         args.extend(["-C".into(), config]);
     }
-    let mut process = weep_toolchain::command(ctest_program(&call.build), &args, &origin.cwd);
-    process.current_dir(&origin.cwd);
-    process.envs(origin.env.iter().map(|(k, v)| (k, v)));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW
-        process.creation_flags(0x0800_0000);
+    let program = ctest_program(&call.build);
+    Command {
+        display: display_of(&program, &args),
+        program,
+        args,
+        ..origin.clone()
     }
-    let output = process.output().ok()?;
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    ctest_row(&ctest::listing(&json), &test.name, &call.build, origin)
+}
+
+/// [`CTEST`]'s [`Runner::debug_ask`]: a `command` row with the test's
+/// command, folder and environment as CTest lists them (the build folder
+/// built when the run did). Asks `ctest --show-only=json-v1` for that one
+/// test, for [`ASK_LIMIT`] at most.
+fn ctest_debug_ask(
+    origin: &Command,
+    test: &TestId,
+    given_up: &AtomicBool,
+) -> Result<RunConfig, String> {
+    ctest_debug_within(origin, test, given_up, ASK_LIMIT)
+}
+
+fn ctest_debug_within(
+    origin: &Command,
+    test: &TestId,
+    given_up: &AtomicBool,
+    limit: Duration,
+) -> Result<RunConfig, String> {
+    let call = ctest_call(origin).ok_or("The run is not CTest's")?;
+    let question = ctest_question(&call, &test.name, origin);
+    let answer = ask(&question, limit, given_up).map_err(|e| e.words("ctest"))?;
+    let json: serde_json::Value = serde_json::from_str(&answer.stdout).map_err(|_| {
+        let said = answer.stderr.lines().find(|l| !l.trim().is_empty());
+        match said {
+            Some(line) => format!("ctest did not list '{}': {}", test.name, line.trim()),
+            None => format!("ctest did not list '{}'", test.name),
+        }
+    })?;
+    ctest_row(&ctest::listing(&json), &test.name, &call.build, origin).ok_or_else(|| {
+        format!(
+            "ctest lists no command for '{}': build the project again",
+            test.name
+        )
+    })
 }
 
 /// The `command` row of the listed test `name`.
@@ -964,6 +1010,7 @@ pub const TEST_BINARY: Runner = Runner {
         )) as Box<dyn Plan>)
     }),
     debug_one: binary_debug_one,
+    debug_ask: None,
     claims_source,
     from_source,
 };
@@ -981,7 +1028,9 @@ pub const CTEST: Runner = Runner {
         let call = ctest_call(command)?;
         Some(Box::new(CtestPlan::new(command, call, &setup_of(prepared), true)) as Box<dyn Plan>)
     }),
-    debug_one: ctest_debug_one,
+    // Its command is CTest's to say.
+    debug_one: |_, _| None,
+    debug_ask: Some(ctest_debug_ask),
     claims_source: |_| None,
     from_source: |_, _, _| Vec::new(),
 };

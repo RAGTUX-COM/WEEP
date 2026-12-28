@@ -567,4 +567,36 @@ mod tests {
         summary.spans.clear();
         assert!(build_entry(Path::new("/w"), &summary).is_none());
     }
+
+    /// A web project's check: each finding at its file, said by the
+    /// server's own word, and not beside the server's for an open file.
+    #[test]
+    fn a_web_checks_findings_go_beside_the_servers_once() {
+        let root = Path::new("/w");
+        let mut reader = weep_npm::check::Reader::new(root);
+        let mut found = reader.feed("src/a.ts(3,7): error TS2322: Type 'A' is not 'B'.");
+        found.extend(reader.feed("  Property 'n' is missing."));
+        found.extend(reader.feed("src/b.ts(1,1): error TS2304: Cannot find name 'q'."));
+        found.extend(reader.finish());
+        let entries: Vec<_> = found.iter().filter_map(|d| build_entry(root, d)).collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].1.origin(), "ts 2322");
+        let mut store = crate::problem_store::Store::default();
+        assert!(store.set_build(entries.clone()));
+        assert_eq!(store.files().len(), 2);
+        // The TypeScript server says the first of an open `a.ts` too.
+        let own = OpenFile {
+            entries: vec![Entry {
+                message: "Type 'A' is not 'B'.\n  Property 'n' is missing.".into(),
+                ..entries[0].1.clone()
+            }],
+            servers: vec!["typescript".into()],
+        };
+        store.set_open([(entries[0].0.clone(), own)].into());
+        let files = store.files();
+        assert_eq!(files.iter().map(|f| f.entries.len()).sum::<usize>(), 2);
+        // The next check's findings take the last one's place.
+        assert!(store.set_build(Vec::new()));
+        assert_eq!(store.files().len(), 1);
+    }
 }

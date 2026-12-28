@@ -713,6 +713,454 @@ fn roslyn_ls_previews_a_fix_in_another_file() {
     );
 }
 
+/// The type hierarchy of C#'s servers on the fixture's interface and the
+/// class that implements it (2026-12-24), each printed with what it
+/// says: whether it declares or registers `typeHierarchyProvider`, and
+/// where it does what prepare, supertypes and subtypes answer.
+#[test]
+fn csharp_servers_and_the_type_hierarchy() {
+    use crate::hierarchy as hy;
+    use crate::live::types;
+    use lsp_types::request::Request;
+    let Some(fx) = fixture() else {
+        eprintln!("skipped: no dotnet on PATH");
+        return;
+    };
+    let mut seen = Vec::new();
+    for only in [None, Some("csharp-ls")] {
+        let (mut h, name) = match fx.start(only) {
+            Ok(started) => started,
+            Err(why) => {
+                eprintln!("skipped: {why}");
+                continue;
+            }
+        };
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name.clone());
+        // The project loaded: the class's implementation of the
+        // interface's method is known.
+        let targets = definition(&mut h, &fx, at("Area()", 0, 1), true);
+        assert!(!targets.is_empty());
+        if !h.client.provides(hy::TypeHierarchyPrepare::METHOD) {
+            // Asked all the same, once, to see what the refusal is.
+            let id = h
+                .client
+                .request::<hy::TypeHierarchyPrepare>(hy::type_prepare_params(
+                    fx.program.clone(),
+                    at("Circle", 0, 1),
+                ));
+            let answer = h.response(id, 60);
+            eprintln!(
+                "{name}: no type hierarchy declared or registered; a prepare answers {answer:?}"
+            );
+            continue;
+        }
+        let prepared = types::prepare(&mut h, &fx.program, at("Circle", 0, 1), 120);
+        assert_eq!(prepared[0].name, "Circle", "{prepared:?}");
+        let above = types::supertypes(&mut h, &prepared[0]);
+        assert!(
+            above.iter().any(|i| i.name == "IShape"),
+            "{name}: {above:?}"
+        );
+        let shape = above.iter().find(|i| i.name == "IShape").unwrap();
+        let below = types::subtypes(&mut h, shape);
+        assert_eq!(types::names(&below), ["Circle"], "{name}");
+        eprintln!(
+            "{name}: Circle is {:?} with data {:?}; above it {:?}",
+            prepared[0].kind,
+            prepared[0].data,
+            above
+                .iter()
+                .map(|i| (i.name.as_str(), i.kind, i.path.is_some()))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// An interface, a class that implements it and one that implements it in
+/// two files, for the marks.
+const SHAPES_CS: &str = r#"namespace Probe.Shapes;
+
+public interface IShape
+{
+    double Area();
+    string Label { get; }
+    string Describe() => "shape";
+    event Action? Changed;
+    int this[int i] { get; }
+    static abstract int Count();
+}
+
+public abstract class Base : IShape
+{
+    public abstract double Area();
+    public virtual string Label => "base";
+    public abstract event Action? Changed;
+    public abstract int this[int i] { get; }
+    public static int Count() => 0;
+    public virtual void Draw() { }
+    public virtual void Draw(int times) { }
+}
+
+public partial class Part : IShape
+{
+    public double Area() => 1;
+    public event Action? Changed;
+    public int this[int i] => 1;
+}
+
+public interface IWide { double Width { get; } }
+"#;
+
+/// What inherits from [`SHAPES_CS`]'s, in a file of its own.
+const SOLIDS_CS: &str = r#"namespace Probe.Shapes
+{
+    public sealed class Square : Base
+    {
+        public override double Area() => 4;
+        public sealed override string Label => "square";
+        public override event Action? Changed;
+        public override int this[int i] => 2;
+        public override void Draw() { }
+        public override void Draw(int times) { }
+    }
+
+    public struct Dot : IShape
+    {
+        double IShape.Area() => 0;
+        string IShape.Label => "dot";
+        public string Describe() => "dot";
+        event Action? IShape.Changed { add { } remove { } }
+        int IShape.this[int i] => 0;
+        static int IShape.Count() => 1;
+    }
+
+    public partial class Part
+    {
+        public string Label => "part";
+        public static int Count() => 2;
+    }
+
+    public abstract class Holder<T>
+    {
+        public abstract T Get();
+    }
+
+    public class Texts : Holder<string>, IDisposable
+    {
+        public override string Get() => "";
+        public void Dispose() { }
+    }
+
+    public record Wide(double Width) : IWide;
+    public record Wider(double Width, int More) : Wide(Width);
+}
+"#;
+
+/// The gutter's marks of C# against its real servers (2026-12-24,
+/// roslyn-ls 5.7.0, csharp-ls 0.24.0). roslyn-ls answers an implementation
+/// request on every kind of member (methods, properties, indexers, events,
+/// static abstract ones), an interface's and a class's, through every
+/// level, each target an empty range at the name; a name nothing
+/// implements answers itself (a partial type, all its parts). csharp-ls
+/// answers an interface and its members, and nothing for a class or its overridden members. Both walk
+/// the supertypes from a type's name; a partial type is one item of
+/// roslyn-ls, the part with the base list, and one a part of csharp-ls.
+/// What the runtime declares (`IDisposable`) is no supertype to roslyn-ls
+/// and a `csharp:` document to csharp-ls: no mark from either.
+#[test]
+fn csharp_servers_answer_the_marks() {
+    use crate::live::types::{self, File};
+    let Some(fx) = fixture() else {
+        eprintln!("skipped: no dotnet on PATH");
+        return;
+    };
+    let files = [("Shapes.cs", SHAPES_CS), ("Solids.cs", SOLIDS_CS)].map(|(name, text)| {
+        let path = fx.root.join(name);
+        std::fs::write(&path, text).unwrap();
+        File {
+            uri: crate::uri(&path).unwrap(),
+            text,
+            language: weep_syntax::Language::CSharp,
+        }
+    });
+    let [shapes, solids] = &files;
+    let mut seen = Vec::new();
+    for only in [None, Some("csharp-ls")] {
+        let (mut h, name) = match fx.start(only) {
+            Ok(started) => started,
+            Err(why) => {
+                eprintln!("skipped: {why}");
+                continue;
+            }
+        };
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name.clone());
+        for file in &files {
+            h.client
+                .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                    text_document: TextDocumentItem {
+                        uri: file.uri.clone(),
+                        language_id: "csharp".into(),
+                        version: 1,
+                        text: file.text.into(),
+                    },
+                });
+        }
+        // Until the project is loaded each file is a loose one, whose base
+        // class in the other file is unknown.
+        let at = types::spot(SOLIDS_CS, "Square", 0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        loop {
+            let square = types::prepare(&mut h, &solids.uri, at, 180);
+            if !types::supertypes(&mut h, &square[0]).is_empty() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{name}: no project");
+            h.settle(1);
+        }
+        let roslyn = name != "csharp-ls";
+        let interfaces = |area: &str, label: &str, changed: &str, indexer: &str| {
+            [
+                "IShape:2 Implemented Shapes.cs:12 Shapes.cs:23 Solids.cs:12 Solids.cs:2 Solids.cs:22"
+                    .to_string(),
+                format!("Area:4 Implemented {area}"),
+                format!("Label:5 Implemented {label}"),
+                "Describe:6 Overridden Solids.cs:16".into(),
+                format!("Changed:7 Implemented {changed}"),
+                format!("this:8 Implemented {indexer}"),
+                "Count:9 Implemented Shapes.cs:18 Solids.cs:19 Solids.cs:25".into(),
+            ]
+        };
+        const WIDE: [&str; 2] = [
+            "IWide:30 Implemented Solids.cs:39 Solids.cs:40",
+            "Width:30 Implemented Solids.cs:39",
+        ];
+        let below = types::below(&mut h, shapes);
+        let solids_below = types::below(&mut h, solids);
+        if roslyn {
+            // An abstract member that implements the interface's is left out
+            // for the ones below it.
+            let expected = interfaces(
+                "Shapes.cs:25 Solids.cs:14 Solids.cs:4",
+                "Shapes.cs:15 Solids.cs:15 Solids.cs:24 Solids.cs:5",
+                "Shapes.cs:26 Solids.cs:17 Solids.cs:6",
+                "Shapes.cs:27 Solids.cs:18 Solids.cs:7",
+            );
+            assert_eq!(below[..7], expected);
+            assert_eq!(
+                below[7..],
+                [
+                    "Base:12 Implemented Solids.cs:2",
+                    "Area:14 Implemented Solids.cs:4",
+                    "Label:15 Overridden Solids.cs:5",
+                    "Changed:16 Implemented Solids.cs:6",
+                    "this:17 Implemented Solids.cs:7",
+                    // Each overload its own.
+                    "Draw:19 Overridden Solids.cs:8",
+                    "Draw:20 Overridden Solids.cs:9",
+                    // Its other part is no subtype of it.
+                    "Part:23 -",
+                    WIDE[0],
+                    WIDE[1],
+                ]
+            );
+            assert_eq!(
+                solids_below,
+                [
+                    "Square:2 -",
+                    "Dot:12 -",
+                    "Part:22 -",
+                    "Holder:28 Implemented Solids.cs:33",
+                    "Get:30 Implemented Solids.cs:35",
+                    "Texts:33 -",
+                    "Get:35 -",
+                    "Wide:39 Overridden Solids.cs:40",
+                    "Wider:40 -",
+                ]
+            );
+        } else {
+            let expected = interfaces(
+                "Shapes.cs:14 Shapes.cs:25 Solids.cs:14",
+                "Shapes.cs:15 Solids.cs:15 Solids.cs:24",
+                "Shapes.cs:16 Shapes.cs:26 Solids.cs:17",
+                "Shapes.cs:17 Shapes.cs:27 Solids.cs:18",
+            );
+            assert_eq!(below[..7], expected);
+            // Nothing for a class and its members.
+            assert!(below[7..15].iter().all(|m| m.ends_with(" -")), "{below:?}");
+            assert_eq!(below[15..], WIDE);
+            assert!(
+                solids_below.iter().all(|m| m.ends_with(" -")),
+                "{solids_below:?}"
+            );
+        }
+        // Upwards both give the same.
+        assert_eq!(
+            types::above(&mut h, shapes, &files),
+            [
+                "Area:14 Implements Shapes.cs:4",
+                "Label:15 Implements Shapes.cs:5",
+                "Changed:16 Implements Shapes.cs:7",
+                "this:17 Implements Shapes.cs:8",
+                "Count:18 Implements Shapes.cs:9",
+                "Draw:19 -",
+                "Draw:20 -",
+                "Area:25 Implements Shapes.cs:4",
+                "Changed:26 Implements Shapes.cs:7",
+                "this:27 Implements Shapes.cs:8",
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            types::above(&mut h, solids, &files),
+            [
+                "Area:4 Implements Shapes.cs:14",
+                "Label:5 Overrides Shapes.cs:15",
+                "Changed:6 Implements Shapes.cs:16",
+                "this:7 Implements Shapes.cs:17",
+                "Draw:8 Overrides Shapes.cs:19",
+                "Draw:9 Overrides Shapes.cs:20",
+                // The explicit ones, and one that replaces a default body.
+                "Area:14 Implements Shapes.cs:4",
+                "Label:15 Implements Shapes.cs:5",
+                "Describe:16 Overrides Shapes.cs:6",
+                "Changed:17 Implements Shapes.cs:7",
+                "this:18 Implements Shapes.cs:8",
+                "Count:19 Implements Shapes.cs:9",
+                // In the part without the base list.
+                "Label:24 Implements Shapes.cs:5",
+                "Count:25 Implements Shapes.cs:9",
+                "Get:35 Implements Solids.cs:30",
+                "Dispose:36 -",
+                "Width:39 Implements Shapes.cs:30",
+                // The base record's property is the interface's already.
+                "Width:40 -",
+                "More:40 -",
+            ],
+            "{name}"
+        );
+    }
+}
+
+/// The files the servers watch through WEEP (`docs/csharp.md`, "The files
+/// roslyn-ls watches"): each registers its watchers and takes what another
+/// program did to a file from the notification alone. roslyn-ls names its
+/// project's `project.assets.json` by itself (a restore it then loads the
+/// project after) and watches nothing on its own; csharp-ls names sources
+/// and projects, not what a restore writes.
+#[test]
+fn csharp_servers_follow_the_files_they_are_told_of() {
+    use lsp_types::notification::{DidChangeWatchedFiles, Notification};
+    let Some(fx) = fixture() else {
+        eprintln!("skipped: no dotnet on PATH");
+        return;
+    };
+    let other = fx.root.join("Other.cs");
+    let assets = fx.root.join("obj").join("project.assets.json");
+    let mut seen = Vec::new();
+    for only in [None, Some("csharp-ls")] {
+        let _ = std::fs::remove_file(&other);
+        let (mut h, name) = match fx.start(only) {
+            Ok(started) => started,
+            Err(why) => {
+                eprintln!("skipped: {why}");
+                continue;
+            }
+        };
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name.clone());
+        let tell = |h: &mut Harness, path: &std::path::Path, kind: u32| {
+            let uri = crate::uri(path).unwrap();
+            h.client.notify_raw(
+                DidChangeWatchedFiles::METHOD,
+                serde_json::json!({"changes": [{"uri": uri, "type": kind}]}),
+            );
+        };
+        let missing = |codes: &[String]| codes.iter().any(|c| c == "CS0103");
+        // What it answers, not what it last published: csharp-ls publishes
+        // again only when a file is deleted (the app drops that then).
+        let answered = |h: &mut Harness, wanted: bool| {
+            h.settle(1);
+            h.events
+                .retain(|e| !matches!(e, Event::Diagnostics(p) if p.uri == fx.program));
+            pulled(h, &fx, 60, |codes| missing(codes) == wanted);
+        };
+        // The project loaded: the regular expression's generator ran.
+        pulled(&mut h, &fx, 180, |codes| {
+            missing(codes) && !codes.iter().any(|c| c == "CS8795")
+        });
+        let watchers: Vec<String> = h
+            .client
+            .file_watchers()
+            .map(|w| serde_json::to_string(w).unwrap())
+            .collect();
+        assert!(
+            watchers
+                .iter()
+                .any(|w| w.contains("cs,") || w.contains(".cs")),
+            "{watchers:?}"
+        );
+        let roslyn = name != "csharp-ls";
+        assert_eq!(
+            watchers
+                .iter()
+                .any(|w| w.contains(r#""pattern":"project.assets.json""#)),
+            roslyn,
+            "{name}: {watchers:?}"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(crate::live::inotify_watches(h.client.pid()), 0, "{name}");
+
+        // Created, changed and deleted by another program.
+        let text = "namespace Probe;\npublic static partial class Program { static int Missing() => 0; }\n";
+        std::fs::write(&other, text).unwrap();
+        tell(&mut h, &other, 1);
+        answered(&mut h, false);
+        std::fs::write(&other, text.replace("Missing", "Found")).unwrap();
+        tell(&mut h, &other, 2);
+        answered(&mut h, true);
+        std::fs::write(&other, text).unwrap();
+        tell(&mut h, &other, 2);
+        answered(&mut h, false);
+        std::fs::remove_file(&other).unwrap();
+        tell(&mut h, &other, 3);
+        answered(&mut h, true);
+
+        if roslyn {
+            // A restore (no package: nothing to fetch), then what it wrote
+            // told: the project is loaded again.
+            let mut restore = std::process::Command::new("dotnet");
+            restore.arg("restore").current_dir(&fx.root);
+            restore
+                .env("HOME", &fx.home)
+                .env("DOTNET_CLI_HOME", &fx.home)
+                .env("NUGET_PACKAGES", fx.home.join("nuget"))
+                .env("TMPDIR", &fx.temp)
+                .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+            let out = restore.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert!(assets.exists());
+            h.settle(2);
+            let before = h.events.len();
+            tell(&mut h, &assets, 1);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !h.events[before..].iter().any(
+                |e| matches!(e, Event::Log(l) if l.contains("completed load of") && l.contains("Probe.csproj")),
+            ) {
+                assert!(std::time::Instant::now() < deadline, "not loaded again");
+                h.settle(1);
+            }
+        }
+    }
+}
+
 /// A folder as the .NET tools name it: links resolved (macOS's temporary
 /// folder sits behind one), without the `\\?\` Windows resolves to, which
 /// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).

@@ -489,6 +489,9 @@ actions!(frame_meter, [ToggleFrameRate]);
 // Vim mode's vimrc (`workspace/vim_rc.rs`), WEEP's own: Fleet's plugin reads
 // none that it says.
 actions!(vim_rc, [EditVimRc, ReloadVimRc]);
+actions!(helix, [EditHelixConfig, ReloadHelixConfig]);
+// Helix's `:lsp-restart`, WEEP's own: Fleet has no id for it.
+actions!(smart, [RestartLanguageServers]);
 
 // M12: the TODO tool (`workspace/todo.rs`), WEEP's own: Fleet has none.
 actions!(todo, [TodoJumpToTool, TodoRefresh]);
@@ -498,6 +501,9 @@ actions!(todo, [TodoJumpToTool, TodoRefresh]);
 // The Java and Kotlin pack: Fleet's `choose-jdk`, the same selector for
 // the JDK kind whatever file is active.
 actions!(toolchain, [SelectToolchain, ChooseJdk]);
+// The HTTP client (`docs/http.md`), WEEP's own: the environment a request
+// file's requests run with, answered in `workspace/http.rs`.
+actions!(http, [SelectHttpEnvironment]);
 
 // M10, the history lane (`workspace/snapshots.rs`): Fleet's ids for its
 // Snapshots tool (`fleet.plugins.localHistory.frontend`'s
@@ -608,6 +614,9 @@ actions!(
         // Step 5, the SQL console (`workspace/console.rs`).
         DatabaseRun,
         DatabaseRunFile,
+        // Step 18, the query plan.
+        DatabaseExplain,
+        DatabaseExplainAnalyze,
         DatabaseAttach,
         DatabaseCommit,
         DatabaseRollback,
@@ -626,6 +635,10 @@ actions!(
     ]
 );
 
+// Docker (`docs/docker.md`): Fleet's `docker/new-tool`,
+// `docker/jump-to-tool` and `docker/item-context-menu/delete`.
+actions!(docker, [DockerNewTool, DockerJumpToTool, DockerDelete]);
+
 // M12, the locations lane: WEEP's own `weep/recent-locations` and
 // `weep/recent-changed-locations` (`workspace/recent_locations.rs`).
 actions!(locations, [RecentLocations, RecentChangedLocations]);
@@ -641,6 +654,33 @@ actions!(
         NextBookmark,
         PreviousBookmark,
         BookmarksJumpToTool,
+        // The leftovers (2026-12-24): `weep/bookmarks/toggle-with-mnemonic`
+        // (the chooser), `weep/bookmarks/new-list`, and a mnemonic's toggle
+        // and jump per digit, `weep/bookmarks/toggle-1` … `toggle-0` and
+        // `weep/bookmarks/goto-1` … `goto-0`, each an action of its own so
+        // the keymap can bind it.
+        ToggleBookmarkWithMnemonic,
+        NewBookmarkList,
+        ToggleBookmark1,
+        ToggleBookmark2,
+        ToggleBookmark3,
+        ToggleBookmark4,
+        ToggleBookmark5,
+        ToggleBookmark6,
+        ToggleBookmark7,
+        ToggleBookmark8,
+        ToggleBookmark9,
+        ToggleBookmark0,
+        GotoBookmark1,
+        GotoBookmark2,
+        GotoBookmark3,
+        GotoBookmark4,
+        GotoBookmark5,
+        GotoBookmark6,
+        GotoBookmark7,
+        GotoBookmark8,
+        GotoBookmark9,
+        GotoBookmark0,
     ]
 );
 

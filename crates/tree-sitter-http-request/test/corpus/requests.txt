@@ -1,0 +1,405 @@
+================================================================================
+A request with headers, a body, a script and a redirect
+================================================================================
+
+POST https://example.com/items HTTP/1.1
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "{{name}}"
+}
+
+> {%
+  client.global.set("id", response.body.id);
+%}
+>> out.json
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (http_version)
+    (header
+      (header_name)
+      (header_value))
+    (header
+      (header_name)
+      (header_value
+        (variable
+          (variable_name))))
+    (body
+      (variable
+        (variable_name)))
+    (response_handler
+      (script))
+    (response_redirect
+      (path))))
+
+================================================================================
+Separators, comments and tags
+================================================================================
+
+### List the items
+# @name listItems
+# @no-redirect
+# @timeout = 600
+// a comment
+#
+GET https://example.com/items
+
+###
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request_separator
+    (separator_name))
+  (comment
+    (tag
+      (tag_name)
+      (tag_value)))
+  (comment
+    (tag
+      (tag_name)))
+  (comment
+    (tag
+      (tag_name)
+      (tag_value)))
+  (comment)
+  (comment)
+  (request
+    (method)
+    (target))
+  (request_separator))
+
+================================================================================
+File variables and placeholders
+================================================================================
+
+@host = https://example.com
+@token={{$uuid}}
+@empty =
+
+GET {{host}}/items/{{ id }}?t={{token}}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (variable_name)
+    (variable_value))
+  (variable_declaration
+    (variable_name)
+    (variable_value
+      (variable
+        (variable_name))))
+  (variable_declaration
+    (variable_name))
+  (request
+    (method)
+    (target
+      (variable
+        (variable_name))
+      (variable
+        (variable_name))
+      (variable
+        (variable_name)))))
+
+================================================================================
+The short form and a target over several lines
+================================================================================
+
+https://example.com/items
+  ?page=1
+  &size={{size}} HTTP/2
+Accept: */*
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (target
+      (variable
+        (variable_name)))
+    (http_version)
+    (header
+      (header_name)
+      (header_value))))
+
+================================================================================
+A pre-request script, an input file, a handler file and a forced redirect
+================================================================================
+
+< {% request.variables.set("n", 1) %}
+PUT /items/1
+Content-Type: application/json
+
+< ./item.json
+> ./check.js
+>>! ./out/{{name}}.json
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (pre_request_script
+    (script))
+  (request
+    (method)
+    (target)
+    (header
+      (header_name)
+      (header_value))
+    (body
+      (input_file
+        (path)))
+    (handler_file
+      (path))
+    (response_redirect
+      (path
+        (variable
+          (variable_name))))))
+
+================================================================================
+Requests with no blank line, and a comment among the headers
+================================================================================
+
+GET /a
+Accept: text/plain
+# X-Off: 1
+X-On: 1
+###
+DELETE /b
+### last
+HEAD /c
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (header
+      (header_name)
+      (header_value))
+    (comment)
+    (header
+      (header_name)
+      (header_value)))
+  (request_separator)
+  (request
+    (method)
+    (target))
+  (request_separator
+    (separator_name))
+  (request
+    (method)
+    (target)))
+
+================================================================================
+A body's lines are its text up to the separator
+================================================================================
+
+POST /notes
+Content-Type: text/xml
+
+# not a comment
+GET /not-a-request
+<note a="1">
+  <b>{{text}}</b>
+</note>
+
+### next
+GET /c
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (header
+      (header_name)
+      (header_value))
+    (body
+      (variable
+        (variable_name))))
+  (request_separator
+    (separator_name))
+  (request
+    (method)
+    (target)))
+
+================================================================================
+A blank line of spaces under the first line starts the body
+================================================================================
+
+POST /x
+   
+body
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (body)))
+
+================================================================================
+Windows line ends
+================================================================================
+
+GET /x
+Accept: a/b
+
+{}
+###
+# @name n
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (header
+      (header_name)
+      (header_value))
+    (body))
+  (request_separator)
+  (comment
+    (tag
+      (tag_name)
+      (tag_value))))
+
+================================================================================
+A method alone, the file ending without a newline
+================================================================================
+
+### n
+GET
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request_separator
+    (separator_name))
+  (request
+    (method)))
+
+================================================================================
+A header's name alone, the file ending without a newline
+================================================================================
+
+GET /x
+Acc
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (header
+      (header_name))))
+
+================================================================================
+A body's last line without a newline
+================================================================================
+
+POST /x
+
+{"a": 1}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (body)))
+
+================================================================================
+An open placeholder
+================================================================================
+
+GET /x/{{id
+Accept: {{
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target
+      (variable
+        (variable_name)))
+    (header
+      (header_name)
+      (header_value
+        (variable)))))
+
+================================================================================
+An open script
+================================================================================
+
+GET /x
+
+> {%
+  client.log(1)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (response_handler
+      (script))))
+
+================================================================================
+A separator ending the file after a body
+================================================================================
+
+GET /x
+
+body
+###
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (body))
+  (request_separator))
+
+================================================================================
+A multipart body
+================================================================================
+
+POST /upload
+Content-Type: multipart/form-data; boundary=b
+
+--b
+Content-Disposition: form-data; name="f"; filename="a.txt"
+
+< ./a.txt
+--b--
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (request
+    (method)
+    (target)
+    (header
+      (header_name)
+      (header_value))
+    (body
+      (input_file
+        (path)))))

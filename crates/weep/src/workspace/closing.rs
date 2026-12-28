@@ -13,6 +13,7 @@
 //! (its app delegate has no `applicationShouldTerminate:`). Nothing in it
 //! tells a logout apart either. Read in gpui's source, not tried.
 
+use super::terminal_close::{with_running, Ending};
 use super::*;
 use crate::dialog::DialogButton;
 use crate::start_page::{session_after, SessionChange};
@@ -397,16 +398,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let close = Close::new(&self.open_tabs(cx), tabs);
-        if close.asked.is_empty() {
-            for id in close.tabs {
-                if let Some((p, ix)) = self.tab_place(id) {
-                    self.remove_tab(p, ix, cx);
-                    self.focus_editor_now(window, cx);
-                    self.after_activate(cx);
-                } else {
-                    // An editor tab dropped on a panel.
-                    self.remove_docked(id, cx);
+        // M13: the terminals among them.
+        let terminals: Vec<usize> = self
+            .every_tab()
+            .filter(|tab| close.tabs.contains(&tab.id()))
+            .filter_map(|tab| match &tab.view {
+                TabView::Tool(hosted) if hosted.tab.tool == Tool::Terminal => {
+                    Some(hosted.tab.instance)
                 }
+                _ => None,
+            })
+            .collect();
+        if close.asked.is_empty() {
+            let tabs = close.tabs.clone();
+            if !self.ask_about_terminals(&terminals, cx, move |this, window, cx| {
+                this.close_tabs_now(tabs, window, cx)
+            }) {
+                self.close_tabs_now(close.tabs, window, cx);
             }
             return;
         }
@@ -421,6 +429,12 @@ impl Workspace {
             }
             _ => (SOME_UNSAVED.into(), "Save All"),
         };
+        // One question for both.
+        let running = Ending {
+            terminals: self.terminals_running(Some(&terminals), cx),
+            ..Ending::default()
+        };
+        let message = with_running(message, &running);
         self.confirm_unsaved(
             Asking::Other,
             message,
@@ -446,6 +460,20 @@ impl Workspace {
         );
     }
 
+    /// Closes `tabs`, asking nothing.
+    fn close_tabs_now(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        for id in tabs {
+            if let Some((p, ix)) = self.tab_place(id) {
+                self.remove_tab(p, ix, cx);
+                self.focus_editor_now(window, cx);
+                self.after_activate(cx);
+            } else {
+                // An editor tab dropped on a panel.
+                self.remove_docked(id, cx);
+            }
+        }
+    }
+
     /// The window's close button (or Alt+F4, or the desktop) asks whether
     /// it may close. Nothing is shown from here: gpui may be in the middle
     /// of an event (on X11 it would panic), so the question comes after it.
@@ -454,8 +482,14 @@ impl Workspace {
             // The databases pack: a transaction is open, and closing rolls
             // it back (`workspace/console.rs` asks).
             // The same for a result grid's pending changes
-            // (`workspace/grid_edits.rs`).
-            CloseRequest::Close if self.transactions_hold(cx) || self.grid_edits_hold(cx) => {
+            // (`workspace/grid_edits.rs`), and for what the close would end:
+            // a program running in a terminal, a test or a coverage run
+            // (`Workspace::ending`, `workspace/terminal_close.rs`).
+            CloseRequest::Close
+                if self.transactions_hold(cx)
+                    || self.grid_edits_hold(cx)
+                    || !self.ending(cx).is_empty() =>
+            {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update(cx, |this, cx| this.request_close(cx));
                 })
@@ -485,7 +519,27 @@ impl Workspace {
             return;
         }
         match close_request(self.has_unsaved(cx), self.asking) {
-            CloseRequest::Close => self.close_now(cx),
+            CloseRequest::Close => {
+                let running = self.ending(cx);
+                if running.is_empty() {
+                    self.close_now(cx);
+                    return;
+                }
+                self.ask_about_ending(
+                    "Close the window?",
+                    "Close Window",
+                    &running,
+                    cx,
+                    // Something may be unsaved by now.
+                    |this, cx| {
+                        if this.has_unsaved(cx) {
+                            this.ask_close(cx);
+                        } else {
+                            this.close_now(cx);
+                        }
+                    },
+                );
+            }
             CloseRequest::Ask => self.ask_close(cx),
             CloseRequest::Nothing => {}
         }
@@ -496,7 +550,12 @@ impl Workspace {
     pub(super) fn close_window_command(&mut self, cx: &mut Context<Self>) {
         let request = close_request(self.has_unsaved(cx), self.asking);
         let quits = closing_last_quits(cx) && open_windows(cx).len() == 1;
-        if request == CloseRequest::Close && quits && Self::settings(cx).warn_before_quitting() {
+        // What runs in the window is asked about anyway: once is enough.
+        if request == CloseRequest::Close
+            && quits
+            && Self::settings(cx).warn_before_quitting()
+            && self.ending(cx).is_empty()
+        {
             // Once this dialog has given the focus back: the next one may
             // take it.
             self.confirm_quit(cx, |_, cx| {
@@ -520,7 +579,7 @@ impl Workspace {
         let window = self.window.window_id();
         self.confirm_unsaved(
             Asking::Close,
-            SOME_UNSAVED.into(),
+            with_running(SOME_UNSAVED.into(), &self.ending(cx)),
             "Save All",
             asked.clone(),
             cx,
@@ -558,10 +617,11 @@ impl Workspace {
         cx.defer(move |cx| quit(Some(window), cx));
     }
 
-    fn ask_quit(&mut self, cx: &mut Context<Self>) {
+    /// `running`: every window's programs and runs, which end too.
+    fn ask_quit(&mut self, running: &Ending, cx: &mut Context<Self>) {
         self.confirm_unsaved(
             Asking::Quit,
-            SOME_UNSAVED.into(),
+            with_running(SOME_UNSAVED.into(), running),
             "Save All",
             Vec::new(),
             cx,
@@ -637,7 +697,11 @@ impl Workspace {
     /// the banner's Overwrite or a save of the file itself. Every one is
     /// tried and each failure shown; false when any of them still has
     /// unsaved edits.
-    fn save_documents(&mut self, documents: &[EntityId], cx: &mut Context<Self>) -> bool {
+    pub(super) fn save_documents(
+        &mut self,
+        documents: &[EntityId],
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut saved = true;
         for id in documents {
             let editor = self.editor_of(*id, cx).filter(|e| e.read(cx).is_dirty(cx));
@@ -792,6 +856,8 @@ pub fn init(cx: &mut App) {
             workspace.read(cx).stop_runs(cx);
             workspace.update(cx, |w, _| w.stop_packs());
         }
+        // The HTTP client: no response document outlives its tab.
+        http::delete_responses();
         cx.global::<OpenWindows>().left_runs.stop();
         async {}
     })
@@ -816,6 +882,16 @@ fn open_windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
         .iter()
         .filter_map(|(window, workspace)| Some((*window, workspace.upgrade()?)))
         .collect()
+}
+
+/// Whether a window other than the one of the workspace `but` has the file
+/// at `path` open.
+pub(super) fn shown_elsewhere(path: &Path, but: EntityId, cx: &App) -> bool {
+    open_windows(cx)
+        .iter()
+        .filter(|(_, w)| w.entity_id() != but)
+        .flat_map(|(_, w)| &w.read(cx).documents)
+        .any(|d| d.read(cx).path.as_deref() == Some(path))
 }
 
 impl Workspace {
@@ -864,7 +940,8 @@ impl Workspace {
 /// quit stops it later): yes for a configuration's own run; no for a
 /// `dependsOn` step with more to start after it (`chain_pending`), which
 /// only ran for what can no longer start, so it is stopped and nothing
-/// after it starts. A quit stops every run and starts nothing either
+/// after it starts; no for a coverage run, whose result had only this
+/// window's Coverage tool to go to. A quit stops every run and starts nothing either
 /// (`RunView::stop_process`). WEEP's rule: Fleet's close was not probed.
 fn left_going(chain_pending: bool) -> bool {
     !chain_pending
@@ -882,6 +959,14 @@ fn window_closed(cx: &mut App, id: WindowId) {
         .iter()
         .position(|(w, _)| *w == id)
         .map(|ix| roots.remove(ix).1);
+    // M12: the bookmarks of a root no other window has open are let go.
+    let left = &cx.global::<OpenWindows>().roots;
+    let closed = root
+        .clone()
+        .filter(|root| !left.iter().any(|(_, r)| r == root));
+    if let (Some(root), Some(store)) = (closed, crate::bookmarks::BookmarkStore::try_global(cx)) {
+        store.update(cx, |store, cx| store.workspace_closed(&root, cx));
+    }
     // The closed window is gone from `cx.windows()` already.
     let quits = last && {
         use crate::start_page::{after_last, AfterLast, LAST_WINDOW_QUITS};
@@ -916,6 +1001,7 @@ fn window_closed(cx: &mut App, id: WindowId) {
             this.stop_servers(cx);
             this.stop_packs();
             this.leave_pack_seams(cx);
+            this.http_drop_responses(cx);
         });
     }
     let quit = &cx.global::<OpenWindows>().quit;
@@ -959,7 +1045,29 @@ pub fn quit(from: Option<WindowId>, cx: &mut App) {
     let unsaved = open.iter().any(|(_, w)| w.read(cx).has_unsaved(cx));
     let warn = Workspace::settings(cx).warn_before_quitting();
     let find = |id| open.iter().find(|(w, _)| w.window_id() == id);
-    match quit_request(asked, from, active, &ids, unsaved, warn) {
+    let request = quit_request(asked, from, active, &ids, unsaved, warn);
+    // M13: programs running in terminals, test and coverage runs, asked
+    // about in the place of the plain warning; with something unsaved, that
+    // question names them.
+    let running = every_running(&open, cx);
+    if matches!(request, QuitRequest::Quit | QuitRequest::Warn(_)) && !running.is_empty() {
+        let host = [from, active].into_iter().flatten();
+        let host = host.filter_map(find).next().or(open.iter().find(|(_, w)| {
+            let workspace = w.read(cx);
+            !workspace.ending(cx).is_empty()
+        }));
+        if let Some((window, workspace)) = host {
+            let id = window.window_id();
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+            workspace.update(cx, |this, cx| {
+                this.ask_about_ending("Quit WEEP?", "Quit", &running, cx, move |_, cx| {
+                    cx.defer(move |cx| quit_warned(id, cx));
+                });
+            });
+        }
+        return;
+    }
+    match request {
         QuitRequest::Quit => cx.quit(),
         QuitRequest::Ask(host) => ask_quit(host, cx),
         QuitRequest::Warn(host) => {
@@ -993,6 +1101,29 @@ fn quit_warned(host: WindowId, cx: &mut App) {
     }
 }
 
+/// What quitting would end and asks about, in every window (M13).
+fn every_running(open: &[(AnyWindowHandle, Entity<Workspace>)], cx: &App) -> Ending {
+    let mut all = Ending::default();
+    for (_, workspace) in open {
+        all.extend(workspace.read(cx).ending(cx));
+    }
+    all
+}
+
+/// A terminal's notification was clicked (M13, `terminal_status.rs`): its
+/// window comes to the front with that terminal.
+pub(super) fn show_terminal(window: u64, terminal: usize, cx: &mut App) {
+    let open = open_windows(cx);
+    let find = |(w, _): &&(AnyWindowHandle, Entity<Workspace>)| w.window_id().as_u64() == window;
+    if let Some((window, workspace)) = open.iter().find(find) {
+        cx.activate(true);
+        let _ = window.update(cx, |_, window, cx| {
+            window.activate_window();
+            workspace.update(cx, |this, cx| this.show_terminal(terminal, window, cx));
+        });
+    }
+}
+
 /// Asks in `host` about every window's unsaved documents.
 fn ask_quit(host: WindowId, cx: &mut App) {
     let open = open_windows(cx);
@@ -1008,7 +1139,8 @@ fn ask_quit(host: WindowId, cx: &mut App) {
         });
     }
     if let Some((_, workspace)) = open.iter().find(|(w, _)| w.window_id() == host) {
-        workspace.update(cx, |this, cx| this.ask_quit(cx));
+        let running = every_running(&open, cx);
+        workspace.update(cx, |this, cx| this.ask_quit(&running, cx));
         cx.global_mut::<OpenWindows>().quit = Some((host, asked));
     }
 }

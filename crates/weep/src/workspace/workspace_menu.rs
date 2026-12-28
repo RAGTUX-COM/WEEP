@@ -300,6 +300,6 @@ mod tests {
                 },
             ]
         );
-        assert!(recent_rows(&[a.clone()], &a, &HashMap::new(), None).is_empty());
+        assert!(recent_rows(std::slice::from_ref(&a), &a, &HashMap::new(), None).is_empty());
     }
 }

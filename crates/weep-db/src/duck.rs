@@ -194,6 +194,36 @@ fn type_name(handle: &LogicalTypeHandle) -> String {
     }
 }
 
+/// A plainly written number as DuckDB's exact decimal; none with an
+/// exponent, or past its 38 digits.
+fn decimal(text: &str) -> Option<duckdb::types::Decimal> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let digits: String = [whole, fraction].concat();
+    let value: i128 = digits.parse().ok()?;
+    let scale = u8::try_from(fraction.len()).ok()?;
+    let count = digits.trim_start_matches('-').len();
+    let width = u8::try_from(count).ok()?;
+    duckdb::types::Decimal::new(width, scale, value).ok()
+}
+
+/// A value to bind. A text goes as one DuckDB types by its place, as it
+/// does a quoted literal; an exact number as a double where it is no
+/// decimal of DuckDB's width.
+fn bound(value: &Value) -> Duck {
+    match value {
+        Value::Null => Duck::Null,
+        Value::Bool(value) => Duck::Boolean(*value),
+        Value::Int(value) => Duck::BigInt(*value),
+        Value::Float(value) => Duck::Double(*value),
+        Value::Number(text) => decimal(text)
+            .map(Duck::Decimal)
+            .or_else(|| text.parse().ok().map(Duck::Double))
+            .unwrap_or_else(|| Duck::Text(text.clone())),
+        Value::Text(text) | Value::Other(text) => Duck::Text(text.clone()),
+        Value::Bytes(bytes) => Duck::Blob(bytes.clone()),
+    }
+}
+
 /// Whether the statement is a query, whose `Count` column would be its own.
 fn asks(sql: &str) -> bool {
     value::only_reads(sql) || matches!(value::first_word(sql).as_str(), "with" | "from")
@@ -417,14 +447,29 @@ impl DuckDb {
     /// `Count` column (one row for an INSERT, UPDATE or DELETE, none for the
     /// rest) or an empty `Success` one, and one with `RETURNING` has changed
     /// its rows already.
-    pub fn start(&mut self, sql: &str) -> Result<Started, Error> {
+    ///
+    /// `bind`: the values of its parameters by DuckDB's numbers.
+    pub fn start(&mut self, sql: &str, bind: &[(usize, Value)]) -> Result<Started, Error> {
         let statement = self.connection.prepare(sql).map_err(error)?;
         // SAFETY: from `Box::into_raw`, freed only by `Stream::drop`; every
         // borrow of it is derived from this pointer.
         let pointer = NonNull::from(Box::leak(Box::new(statement)));
         let statement: &'static mut Statement<'static> = unsafe { &mut *pointer.as_ptr() };
         // `raw_query` then walks the result this started.
-        let streamed = statement.stream_arrow([]).map(drop);
+        let streamed = if bind.is_empty() {
+            statement.stream_arrow([]).map(drop)
+        } else {
+            // One a parameter; a number the text leaves out (`$2` alone) is
+            // no parameter of DuckDB's, and it says so.
+            let values = (1..=statement.parameter_count()).map(|index| {
+                let value = bind.iter().find(|(at, _)| *at == index);
+                value.map_or(Duck::Null, |(_, value)| bound(value))
+            });
+            let values: Vec<Duck> = values.collect();
+            statement
+                .stream_arrow(duckdb::params_from_iter(values))
+                .map(drop)
+        };
         let count = statement.column_count();
         let mut kinds = Vec::with_capacity(count);
         let mut columns = Vec::with_capacity(count);
@@ -478,8 +523,13 @@ impl DuckDb {
         })))
     }
 
-    pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
-        let (mut stream, columns) = match self.start(sql)? {
+    pub fn run(
+        &mut self,
+        sql: &str,
+        bind: &[(usize, Value)],
+        limit: usize,
+    ) -> Result<Outcome, Error> {
+        let (mut stream, columns) = match self.start(sql, bind)? {
             Started::Did(Outcome::Rows(mut whole)) => {
                 whole.more = whole.rows.len() > limit;
                 whole.rows.truncate(limit);
@@ -499,7 +549,7 @@ impl DuckDb {
     }
 
     pub(crate) fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {
-        self.run(sql, usize::MAX).map(catalog::rows)
+        self.run(sql, &[], usize::MAX).map(catalog::rows)
     }
 
     /// The catalog, from DuckDB's own table functions (`duckdb_schemas()`

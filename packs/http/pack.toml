@@ -1,0 +1,6 @@
+# A bundled pack (`docs/plugins.md`): the HTTP client's request files
+# (`docs/http.md`), in the format a third party writes.
+id = "http"
+name = "HTTP Client"
+version = "0.1.0"
+description = "HTTP request files (.http, .rest): the grammar and comments"

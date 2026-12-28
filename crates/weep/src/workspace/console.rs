@@ -65,16 +65,17 @@ use crate::document::{Problem, Severity};
 use crate::list_popup::{ListPopup, ListPopupEvent, ListRow};
 use crate::query_output::{result_title, LogEntry, OutputEvent, QueryOutput};
 use gpui::{AnyElement, Subscription, WeakEntity};
-use serde_json::Value;
+use serde_json::Value as Json;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::time::SystemTime;
 use weep_db::catalog::Schema;
 use weep_db::grid::PAGE_ROWS;
 use weep_db::log::{self, Entry, Log, Sent, What};
+use weep_db::plan::Form;
 use weep_db::script;
 use weep_db::session::TransactionState;
-use weep_db::{Driver, Outcome, ResultSet, Transactions};
+use weep_db::{Ask, Driver, Outcome, ResultSet, Transactions, Value};
 
 /// The document's diagnostic sources the console writes (`Document::
 /// set_diagnostics_from`): an error's place, and the statement running.
@@ -270,7 +271,7 @@ pub fn status_words(connection: Option<&ConnectionInfo>) -> (String, String) {
 
 /// The attachments as `layout.json` keeps them: a file's path relative to
 /// the workspace to its connection's scope and key.
-pub fn attachments_to_json(root: &Path, attached: &HashMap<PathBuf, ConnectionId>) -> Value {
+pub fn attachments_to_json(root: &Path, attached: &HashMap<PathBuf, ConnectionId>) -> Json {
     let mut map = serde_json::Map::new();
     let mut rows: Vec<(&PathBuf, &ConnectionId)> = attached.iter().collect();
     rows.sort();
@@ -285,17 +286,17 @@ pub fn attachments_to_json(root: &Path, attached: &HashMap<PathBuf, ConnectionId
             serde_json::json!({ "scope": scope, "key": id.key }),
         );
     }
-    Value::Object(map)
+    Json::Object(map)
 }
 
-pub fn attachments_from_json(root: &Path, value: Option<&Value>) -> HashMap<PathBuf, ConnectionId> {
+pub fn attachments_from_json(root: &Path, value: Option<&Json>) -> HashMap<PathBuf, ConnectionId> {
     let mut out = HashMap::new();
-    for (name, entry) in value.and_then(Value::as_object).into_iter().flatten() {
-        let scope = match entry.get("scope").and_then(Value::as_str) {
+    for (name, entry) in value.and_then(Json::as_object).into_iter().flatten() {
+        let scope = match entry.get("scope").and_then(Json::as_str) {
             Some("user") => Scope::User,
             _ => Scope::Workspace,
         };
-        if let Some(key) = entry.get("key").and_then(Value::as_str) {
+        if let Some(key) = entry.get("key").and_then(Json::as_str) {
             let id = ConnectionId {
                 scope,
                 key: key.to_string(),
@@ -340,12 +341,23 @@ pub fn shown(
     }
 }
 
+/// What a run waits for, or does with each of its statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Doing {
+    /// The caret's statement or the selection's, or (`whole`) the file's.
+    Run { whole: bool },
+    /// Its query plan (step 18).
+    Explain(Form),
+}
+
 /// Why a statement was sent.
 #[derive(Clone, Debug, PartialEq)]
 enum Purpose {
     /// A statement of a run, its result kept under `key`; `title`: its
     /// result tab's own name (a table's).
     Statement { key: u64, title: Option<String> },
+    /// Its query plan alone.
+    Explain,
 }
 
 /// A page or a count asked of a result tab's kept result.
@@ -371,7 +383,10 @@ struct Batch {
     id: u64,
     connection: ConnectionId,
     path: Option<PathBuf>,
-    rest: VecDeque<Piece>,
+    /// Each with the values of its parameters.
+    rest: VecDeque<(Piece, Vec<Value>)>,
+    /// The plan of each is asked in place of its result.
+    explain: Option<Form>,
     /// The file's version the pieces' ranges are of.
     version: u64,
     /// The result tab's name where the run is a table's rows.
@@ -411,7 +426,12 @@ pub(super) struct ConsoleState {
     ends: HashMap<RequestId, String>,
     /// The connection list that is up, the file it is for, the rows'
     /// connections and what to run once one is chosen.
-    popup: Option<(Entity<ListPopup>, PathBuf, Vec<ConnectionId>, Option<bool>)>,
+    #[allow(clippy::type_complexity)] // the four parts are named above
+    popup: Option<(Entity<ListPopup>, PathBuf, Vec<ConnectionId>, Option<Doing>)>,
+    /// The form that asks for a run's parameters (`query_params.rs`), and
+    /// what was typed for each file's while WEEP runs.
+    pub(super) params: super::query_params::ParamsForm,
+    pub(super) typed: super::query_params::Typed,
     /// The documents with an error's place set, each with the watch that
     /// takes it away at the next edit.
     errors: HashMap<EntityId, Subscription>,
@@ -441,6 +461,8 @@ impl ConsoleState {
             next_key: 0,
             ends: HashMap::new(),
             popup: None,
+            params: None,
+            typed: HashMap::new(),
             errors: HashMap::new(),
             close_confirmed: false,
             editors: Vec::new(),
@@ -453,6 +475,8 @@ impl ConsoleState {
 pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
     d.on_action(cx.listener(Workspace::database_run))
         .on_action(cx.listener(Workspace::database_run_file))
+        .on_action(cx.listener(Workspace::database_explain))
+        .on_action(cx.listener(Workspace::database_explain_analyze))
         .on_action(cx.listener(Workspace::database_attach))
         .on_action(cx.listener(Workspace::database_commit))
         .on_action(cx.listener(Workspace::database_rollback))
@@ -479,11 +503,12 @@ impl Workspace {
             .detach();
         cx.subscribe(&output, |this, _, event: &OutputEvent, cx| match event {
             OutputEvent::OpenAt { path, offset } => {
-                this.open_path(path.clone(), false, cx);
-                if let Some(editor) = this.active_editor().cloned() {
-                    editor.update(cx, |e, cx| e.select_range(*offset..*offset, cx));
+                let place = |e: &mut EditorView, cx: &mut Context<EditorView>| {
+                    e.select_range(*offset..*offset, cx)
+                };
+                if let Some(handle) = this.open_at(path, false, cx, place) {
+                    this.focus_later(handle, cx);
                 }
-                this.focus_active_editor(cx);
             }
             OutputEvent::Closed(grid) => {
                 // The tab's result is closed with it.
@@ -565,8 +590,8 @@ impl Workspace {
     }
 
     /// The list of connections in the Goto frame. `then`: the run that
-    /// waits for the choice (`whole`).
-    fn show_connections(&mut self, path: PathBuf, then: Option<bool>, cx: &mut Context<Self>) {
+    /// waits for the choice.
+    fn show_connections(&mut self, path: PathBuf, then: Option<Doing>, cx: &mut Context<Self>) {
         let connections = self.databases.store.read(cx).connections();
         let current = attached(
             self.console.attached.get(&path),
@@ -613,8 +638,8 @@ impl Workspace {
                         &this.root,
                         attachments_to_json(&this.root, &this.console.attached),
                     );
-                    if let Some(whole) = then {
-                        this.run_console(whole, cx);
+                    if let Some(doing) = then {
+                        this.run_console(doing, cx);
                     }
                 }
                 // The last row.
@@ -658,6 +683,12 @@ impl Workspace {
                     .history
                     .as_ref()
                     .map(|h| h.0.clone().into_any_element())
+            })
+            .or_else(|| {
+                self.console
+                    .params
+                    .as_ref()
+                    .map(|p| p.0.clone().into_any_element())
             })
     }
 
@@ -733,7 +764,7 @@ impl Workspace {
             range: statement.range,
         };
         self.clear_console_error(&path, cx);
-        self.start_batch(info.id, Some(path), vec![piece], None, cx);
+        self.ask_then_run(info.id, Some(path), vec![piece], None, cx);
         true
     }
 
@@ -747,7 +778,7 @@ impl Workspace {
             cx.propagate();
             return;
         }
-        self.run_console(false, cx);
+        self.run_console(Doing::Run { whole: false }, cx);
     }
 
     /// `weep/database/run-file`: every statement of the active SQL file.
@@ -761,46 +792,101 @@ impl Workspace {
             );
             return;
         }
-        self.run_console(true, cx);
+        self.run_console(Doing::Run { whole: true }, cx);
     }
 
-    fn run_console(&mut self, whole: bool, cx: &mut Context<Self>) {
+    /// `weep/database/explain`: the plan of the statement at the caret or
+    /// the selection's, which is not run.
+    fn database_explain(&mut self, _: &DatabaseExplain, _: &mut Window, cx: &mut Context<Self>) {
+        self.explain_console(Form::Plan, cx);
+    }
+
+    /// `weep/database/explain-analyze`: the plan with what running it gave,
+    /// under `weep_db::plan`'s rule.
+    fn database_explain_analyze(
+        &mut self,
+        _: &DatabaseExplainAnalyze,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.explain_console(Form::Analyze, cx);
+    }
+
+    fn explain_console(&mut self, form: Form, cx: &mut Context<Self>) {
+        if self.console_file(cx).is_none() {
+            self.notify(
+                Level::Info,
+                "No SQL file",
+                Some("Open a .sql file to see a statement's plan".into()),
+                cx,
+            );
+            return;
+        }
+        self.run_console(Doing::Explain(form), cx);
+    }
+
+    fn run_console(&mut self, doing: Doing, cx: &mut Context<Self>) {
         let Some((editor, path)) = self.console_file(cx) else {
             return;
         };
         let Some(info) = self.console_connection(&path, cx) else {
             // Several connections and none chosen: choose, then run.
-            self.show_connections(path, Some(whole), cx);
+            self.show_connections(path, Some(doing), cx);
             return;
         };
         let text = editor.read(cx).document.read(cx).buffer.text();
         let selection = editor.update(cx, |e, cx| e.selection_range(cx));
         // `weep.database.runFileOutsideStatement` is read here, as the run
         // is decided.
-        let scope = if whole {
-            RunScope::File
-        } else {
-            RunScope::Caret {
+        let scope = match doing {
+            Doing::Run { whole: true } => RunScope::File,
+            Doing::Run { whole: false } => RunScope::Caret {
                 outside_whole: Self::settings(cx).weep_database_run_file_outside_statement(),
-            }
+            },
+            Doing::Explain(_) => RunScope::Caret {
+                outside_whole: false,
+            },
         };
         let pieces = pieces(&text, &info.driver, selection, scope);
         if pieces.is_empty() {
-            self.notify(Level::Info, "No statement to run here", None, cx);
+            let words = match doing {
+                Doing::Run { .. } => "No statement to run here",
+                Doing::Explain(_) => "No statement to explain here",
+            };
+            self.notify(Level::Info, words, None, cx);
             return;
+        }
+        let explain = match doing {
+            Doing::Run { .. } => None,
+            Doing::Explain(form) => Some(form),
+        };
+        // What cannot be explained is said before anything is sent.
+        if let Some(form) = explain {
+            let refused = match pieces.as_slice() {
+                [piece] => weep_db::plan::check(&piece.sql, &info.driver, form)
+                    .err()
+                    .map(|e| e.message),
+                _ => Some("a plan is of one statement: select one".to_string()),
+            };
+            if let Some(words) = refused {
+                self.notify(Level::Info, "No plan for this", Some(words), cx);
+                return;
+            }
         }
         // A run in a file takes the last run's error mark with it.
         self.clear_console_error(&path, cx);
-        self.start_batch(info.id, Some(path), pieces, None, cx);
+        self.ask_then_run(info.id, Some(path), pieces, explain, cx);
     }
 
     /// Starts a run: its first statement is sent, the next when it answers.
+    /// Each comes with its parameters' values (`query_params.rs`).
     pub(super) fn start_batch(
         &mut self,
         connection: ConnectionId,
         path: Option<PathBuf>,
-        pieces: Vec<Piece>,
+        pieces: Vec<(Piece, Vec<Value>)>,
         title: Option<String>,
+        explain: Option<Form>,
         cx: &mut Context<Self>,
     ) {
         self.console.next_batch += 1;
@@ -814,6 +900,7 @@ impl Workspace {
             connection,
             path,
             rest: pieces.into(),
+            explain,
             version,
             title,
         });
@@ -826,17 +913,18 @@ impl Workspace {
         let Some(at) = self.console.batches.iter().position(|b| b.id == batch) else {
             return;
         };
-        let Some(mut piece) = self.console.batches[at].rest.pop_front() else {
+        let Some((mut piece, values)) = self.console.batches[at].rest.pop_front() else {
             self.console.batches.remove(at);
             return;
         };
-        let (connection, path, title, version) = {
+        let (connection, path, title, version, explain) = {
             let batch = &self.console.batches[at];
             (
                 batch.connection.clone(),
                 batch.path.clone(),
                 batch.title.clone(),
                 batch.version,
+                batch.explain,
             )
         };
         // The file may have been edited since the run began: the statement
@@ -849,13 +937,23 @@ impl Workspace {
         }
         self.console.next_key += 1;
         let key = self.console.next_key;
+        let purpose = match explain {
+            Some(_) => Purpose::Explain,
+            None => Purpose::Statement { key, title },
+        };
+        let ask = Ask {
+            sql: piece.sql,
+            values,
+            explain,
+        };
         let sent = self.send_statement(
             &connection,
-            &piece.sql,
+            key,
+            ask,
             PAGE_ROWS,
             path.as_ref().map(|_| piece.range.start),
             path.clone(),
-            Purpose::Statement { key, title },
+            purpose,
             Some(batch),
             cx,
         );
@@ -872,7 +970,8 @@ impl Workspace {
     fn send_statement(
         &mut self,
         connection: &ConnectionId,
-        sql: &str,
+        key: u64,
+        ask: Ask,
         limit: usize,
         start: Option<usize>,
         path: Option<PathBuf>,
@@ -886,11 +985,11 @@ impl Workspace {
             .info(connection)
             .map(|info| info.name)
             .unwrap_or_default();
-        let Purpose::Statement { key, .. } = &purpose;
-        let key = *key;
-        let Some(request) = store.update(cx, |store, cx| {
-            store.run_kept(connection, key, sql, limit, cx)
-        }) else {
+        // As written: its parameters' values go to neither the log nor the
+        // history.
+        let sql = ask.sql.clone();
+        let request = store.update(cx, |store, cx| store.ask(connection, key, ask, limit, cx));
+        let Some(request) = request else {
             self.notify_error(
                 "Cannot run the statement",
                 "Its connection is no longer in the connections file".into(),
@@ -908,7 +1007,7 @@ impl Workspace {
                 version,
                 sent: Sent {
                     connection: name,
-                    sql: sql.to_string(),
+                    sql,
                     start,
                 },
                 connection: connection.clone(),
@@ -1006,12 +1105,14 @@ impl Workspace {
             return;
         };
         let range = 0..sql.chars().count();
-        let pieces = vec![Piece { sql, range }];
+        // A table's name in quotes holds no parameter.
+        let pieces = vec![(Piece { sql, range }, Vec::new())];
         self.start_batch(
             connection.clone(),
             None,
             pieces,
             Some(table.to_string()),
+            None,
             cx,
         );
     }
@@ -1020,7 +1121,7 @@ impl Workspace {
 
     /// The edits to a console's file since `version`; none where the file
     /// is not open or the log no longer reaches that far.
-    fn console_edits_since(
+    pub(super) fn console_edits_since(
         &self,
         path: &Path,
         version: u64,
@@ -1030,7 +1131,7 @@ impl Workspace {
         doc.read(cx).buffer.edits_since(version)
     }
 
-    fn console_document(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
+    pub(super) fn console_document(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
         self.documents
             .iter()
             .find(|d| d.read(cx).path.as_deref() == Some(path))
@@ -1285,7 +1386,11 @@ impl Workspace {
                 };
                 self.show_result(rows.clone(), source, window, cx);
             }
-            (Purpose::Statement { .. }, Ok(_)) => output.update(cx, |o, cx| o.show_log(cx)),
+            (Purpose::Explain, Ok(Outcome::Plan(plan))) => {
+                let title = format!("Plan: {}", result_title(&pending.sent.sql));
+                output.update(cx, |o, cx| o.show_plan((**plan).clone(), title, cx));
+            }
+            (_, Ok(_)) => output.update(cx, |o, cx| o.show_log(cx)),
             (_, Err(error)) => {
                 output.update(cx, |o, cx| o.show_log(cx));
                 if let (Some(path), Some(at)) = (&path, error_at) {

@@ -14,8 +14,11 @@
 //!   row with `--debug-jvm`, and once the JVM it starts says it waits for a
 //!   debugger, java-debug attaches to it (a test, rung 3's one test, is such
 //!   a row); `maven` with a phase that runs Surefire: the same with
-//!   `-Dmaven.surefire.debug`. The run goes on beside the session, its lines
-//!   in the session's run tab;
+//!   `-Dmaven.surefire.debug=<options>` on a free port WEEP chose (the
+//!   row's own switch and port where it has one; `-Dmaven.failsafe.debug`
+//!   for integration tests alone, [`maven_debug`]). The run goes on beside
+//!   the session, its lines in the session's run tab, and ends with the
+//!   session when the user stops it;
 //! - WEEP's own `weep.jvm-attach` (Fleet has no attach form for the JVM):
 //!   an attach to a JVM's debug port, `host` (default `localhost`) and
 //!   `port`, with `projectName` for its sources when given.
@@ -126,44 +129,33 @@ pub fn start(config: &RunConfig, cx: &PlanContext) -> Result<DebugPlan, String> 
             Arc::new(move |answers| launch_step(&wanted, &launch, answers))
         }
         "gradle" | "maven" => {
-            let line = debug_build_line(config, cx, &x)?;
+            let build: BuildLine = {
+                let (config, root) = (config.clone(), cx.root.to_path_buf());
+                let env_file = cx.env_file.map(Path::to_path_buf);
+                Arc::new(move || {
+                    let cx = PlanContext {
+                        root: &root,
+                        env_file: env_file.as_deref(),
+                        config_dir: None,
+                        skip_dependencies: false,
+                        python_paths: &[],
+                        cache_dir: None,
+                    };
+                    let x = |text: &str| {
+                        weep_run::config::expand_variables(text, &root, home.as_deref())
+                    };
+                    debug_build_line(&config, &cx, &x, &weep_dap::jvm::free_port)
+                })
+            };
+            // A row that cannot be debugged says so before anything starts.
+            build()?;
             let name = config.name.clone();
-            let maven = config.kind == "maven";
             Arc::new(move |answers| match answers {
                 [] => Ok(ask_port()),
                 [port_answer, ..] => {
                     let address = debug_address(port_answer)?;
-                    let (name, cwd) = (name.clone(), line.cwd.clone());
-                    let attach = move |port: u16| {
-                        weep_dap::jvm::attach(
-                            &name,
-                            "localhost",
-                            port,
-                            None,
-                            ATTACH_TIMEOUT_MS,
-                            &cwd,
-                            address.clone(),
-                        )
-                    };
-                    // Gradle passes the JVM's "Listening" line on; Maven's
-                    // Surefire does not, so its port is watched.
-                    let then = if maven {
-                        const PORT: u16 = weep_dap::jvm::SUREFIRE_DEBUG_PORT;
-                        Then::Port(PortWait {
-                            after: Arc::new(|l| weep_dap::jvm::surefire_banner(l).then_some(())),
-                            taken: Arc::new(|| weep_dap::jvm::port_taken(PORT)),
-                            start: Arc::new(move || attach(PORT)),
-                        })
-                    } else {
-                        Then::Line(Arc::new(move |l| {
-                            weep_dap::jvm::listening_port(l).map(&attach)
-                        }))
-                    };
-                    Ok(ServerStep::Done(DebugPlan::Prelude(Prelude {
-                        command: line.clone(),
-                        then,
-                        words: None,
-                    })))
+                    let prelude = build_prelude(name.clone(), build.clone(), address)?;
+                    Ok(ServerStep::Done(DebugPlan::Prelude(prelude)))
                 }
             })
         }
@@ -175,6 +167,55 @@ pub fn start(config: &RunConfig, cx: &PlanContext) -> Result<DebugPlan, String> 
         }
     };
     Ok(DebugPlan::Server(ServerPlan { server, next }))
+}
+
+/// Makes a `gradle` or `maven` row's line and the port its JVM waits on
+/// ([`debug_build_line`]).
+type BuildLine = Arc<dyn Fn() -> Result<(weep_run::Command, Option<u16>), String> + Send + Sync>;
+
+/// The build tool's run and the attach to the JVM it starts. Its line is
+/// made for this start: a restart makes it again, with another free port
+/// (the last run's may be held still, or be another program's by then).
+fn build_prelude(
+    name: String,
+    build: BuildLine,
+    address: (String, u16),
+) -> Result<Prelude, String> {
+    let (command, port) = build()?;
+    let attach = {
+        let (name, cwd, address) = (name.clone(), command.cwd.clone(), address.clone());
+        move |port: u16| {
+            weep_dap::jvm::attach(
+                &name,
+                "localhost",
+                port,
+                None,
+                ATTACH_TIMEOUT_MS,
+                &cwd,
+                address.clone(),
+            )
+        }
+    };
+    // Gradle passes the JVM's "Listening" line on; Maven's Surefire does
+    // not, so its port (the row's own, else the one WEEP chose) is watched.
+    let then = match port {
+        Some(port) => Then::Port(PortWait {
+            after: Arc::new(|l| weep_dap::jvm::surefire_banner(l).then_some(())),
+            taken: Arc::new(move || weep_dap::jvm::port_taken(port)),
+            start: Arc::new(move || attach(port)),
+        }),
+        None => Then::Line(Arc::new(move |l| {
+            weep_dap::jvm::listening_port(l).map(&attach)
+        })),
+    };
+    Ok(Prelude {
+        command,
+        then,
+        words: None,
+        again: Some(Arc::new(move || {
+            build_prelude(name.clone(), build.clone(), address.clone())
+        })),
+    })
 }
 
 fn user_home() -> Option<PathBuf> {
@@ -331,27 +372,133 @@ fn gradle_debuggable(task: &str) -> bool {
 }
 
 /// Whether a Maven goal runs Surefire's tests (a lifecycle phase from
-/// `test` on, or Surefire's own goal).
+/// `test` on, or Surefire's own goal, short or with its coordinates).
 fn maven_runs_tests(goal: &str) -> bool {
     matches!(
         goal,
-        "test" | "package" | "integration-test" | "verify" | "install" | "deploy" | "surefire:test"
-    )
+        "test" | "package" | "integration-test" | "verify" | "install" | "deploy"
+    ) || (goal.contains("surefire") && goal.ends_with(":test"))
+}
+
+/// Whether a Maven goal runs Failsafe's integration tests where the
+/// project has them (the phases from `integration-test` on, or Failsafe's
+/// own goal).
+fn maven_runs_integration_tests(goal: &str) -> bool {
+    matches!(goal, "integration-test" | "verify" | "install" | "deploy")
+        || (goal.contains("failsafe") && goal.ends_with(":integration-test"))
+}
+
+/// How a Maven row's forked test JVM is made to wait for the debugger:
+/// the port it waits on, and the switch WEEP adds to the line (none where
+/// the row has its own).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MavenDebug {
+    port: u16,
+    switch: Option<String>,
+}
+
+/// The value a Maven line gives the user property `key` (`-Dkey`,
+/// `-Dkey=value`, `-D key=value`): `Some(None)` for the bare switch.
+fn maven_property<'a>(words: &'a [String], key: &str) -> Option<Option<&'a str>> {
+    let mut found = None;
+    let mut iter = words.iter();
+    while let Some(word) = iter.next() {
+        let defined = match word.strip_prefix("-D") {
+            Some("") => iter.next().map(String::as_str),
+            other => other,
+        };
+        let Some(defined) = defined else { continue };
+        if defined == key {
+            found = Some(None);
+        } else if let Some(value) = defined.strip_prefix(key).and_then(|v| v.strip_prefix('=')) {
+            found = Some(Some(value));
+        }
+    }
+    found
+}
+
+/// [`MavenDebug`] of a Maven row's `words` (its tasks and arguments).
+///
+/// - The row's own `-Dmaven.surefire.debug` or `-Dmaven.failsafe.debug`
+///   stands: nothing is added, and the port is its `address=` (5005 for
+///   the bare switch, the plugins' default). One that names no port is
+///   refused in words: nobody could know where the JVM waits.
+/// - Else WEEP adds the switch with a port `free` chose (so two sessions
+///   run side by side, and a 5005 in use is no dead end); the bare switch
+///   and 5005 only where no port could be had.
+/// - Which plugin: Failsafe's where the row runs integration tests alone
+///   (Failsafe's own goal with no phase that runs Surefire first) or
+///   picks them (`-Dit.test=` with no `-Dtest=`, on a phase that reaches
+///   them); else Surefire's, whose fork is the first to run. One session
+///   debugs one fork.
+fn maven_debug(
+    name: &str,
+    words: &[String],
+    free: &dyn Fn() -> Option<u16>,
+) -> Result<MavenDebug, String> {
+    use weep_dap::jvm::{forked_debug_options, forked_debug_port, FAILSAFE_DEBUG, SUREFIRE_DEBUG};
+    let goals: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|w| !w.starts_with('-'))
+        .collect();
+    let unit = goals.iter().any(|g| maven_runs_tests(g));
+    let integration = goals.iter().any(|g| maven_runs_integration_tests(g));
+    if !unit && !integration {
+        // estimate: the words.
+        return Err(format!(
+            "'{name}': Maven debugs Surefire's tests (-Dmaven.surefire.debug) and Failsafe's \
+             (-Dmaven.failsafe.debug); debug a main class with a maven-run row"
+        ));
+    }
+    for key in [SUREFIRE_DEBUG, FAILSAFE_DEBUG] {
+        if let Some(value) = maven_property(words, key) {
+            // estimate: the words.
+            let port = forked_debug_port(value).ok_or_else(|| {
+                format!(
+                    "'{name}': its own -D{key} names no port (address=<port>) for the debugger \
+                     to attach to"
+                )
+            })?;
+            return Ok(MavenDebug { port, switch: None });
+        }
+    }
+    let picks_integration =
+        maven_property(words, "it.test").is_some() && maven_property(words, "test").is_none();
+    let key = if integration && (!unit || picks_integration) {
+        FAILSAFE_DEBUG
+    } else {
+        SUREFIRE_DEBUG
+    };
+    Ok(match free() {
+        Some(port) => MavenDebug {
+            port,
+            switch: Some(format!("-D{key}={}", forked_debug_options(port))),
+        },
+        None => MavenDebug {
+            port: weep_dap::jvm::SUREFIRE_DEBUG_PORT,
+            switch: Some(format!("-D{key}")),
+        },
+    })
 }
 
 /// The build tool's line a `gradle` or `maven` row debugs with: the row's
 /// own line as its run would start it (`weep_run::jvm`: the one program
 /// rule, the row's `tasks` and `args`, Fleet's Maven keys), with the
 /// switch that makes the JVM it starts wait for a debugger: `--debug-jvm`
-/// after the first task that runs one, `-Dmaven.surefire.debug` at a Maven
-/// line's end.
+/// after the first task that runs one; at a Maven line's end
+/// `-Dmaven.surefire.debug=<options>` (or Failsafe's) with a port `free`
+/// chose, unless the row has its own ([`maven_debug`]). With a Maven line
+/// comes the port its fork waits on (Gradle says its own in a line).
 fn debug_build_line(
     config: &RunConfig,
     cx: &PlanContext,
     x: &dyn Fn(&str) -> String,
-) -> Result<weep_run::Command, String> {
+    free: &dyn Fn() -> Option<u16>,
+) -> Result<(weep_run::Command, Option<u16>), String> {
     let tasks = words(config, "tasks", x).unwrap_or_default();
     let mut row = config.clone();
+    let mut port = None;
     if config.kind == "gradle" {
         let Some(at) = tasks.iter().position(|t| gradle_debuggable(t)) else {
             // estimate: the words.
@@ -365,19 +512,15 @@ fn debug_build_line(
         with.insert(at + 1, "--debug-jvm".into());
         row.rest.insert("tasks".into(), serde_json::json!(with));
     } else {
-        if !tasks.iter().any(|g| maven_runs_tests(g)) {
-            return Err(format!(
-                "'{}': Maven debugs Surefire's tests (-Dmaven.surefire.debug); debug a main \
-                 class with a maven-run row",
-                config.name
-            ));
-        }
         let mut args = words(config, "args", x).unwrap_or_else(|| config.args.clone());
-        args.push("-Dmaven.surefire.debug".into());
+        let all: Vec<String> = tasks.iter().chain(&args).cloned().collect();
+        let debug = maven_debug(&config.name, &all, free)?;
+        port = Some(debug.port);
+        args.extend(debug.switch);
         row.rest.remove("args");
         row.args = args;
     }
-    row.command(cx.root, cx.env_file)
+    Ok((row.command(cx.root, cx.env_file)?, port))
 }
 
 /// The console's words for a `redefineClasses` answer.
@@ -614,10 +757,13 @@ mod tests {
             panic!()
         };
         assert_eq!(prelude.command.program, "mvn");
-        assert_eq!(
-            prelude.command.args,
-            ["test", "-Dtest=AppTest", "-Dmaven.surefire.debug"]
-        );
+        // The switch with a port WEEP chose, at the line's end.
+        let (switch, before) = prelude.command.args.split_last().unwrap();
+        assert_eq!(before, ["test", "-Dtest=AppTest"]);
+        let options = switch.strip_prefix("-Dmaven.surefire.debug=").unwrap();
+        let port = weep_dap::jvm::forked_debug_port(Some(options)).unwrap();
+        assert_ne!(port, 0);
+        assert_eq!(options, weep_dap::jvm::forked_debug_options(port));
         // Surefire says nothing of its waiting JVM: the port is watched
         // from its banner on.
         let Then::Port(wait) = &prelude.then else {
@@ -625,13 +771,149 @@ mod tests {
         };
         assert!((wait.after)("[INFO] Compiling 1 source file").is_none());
         assert!((wait.after)("[INFO]  T E S T S").is_some());
+        assert!(!(wait.taken)());
+        let held = std::net::TcpListener::bind(("127.0.0.1", port));
+        assert!(held.is_err() || (wait.taken)());
         let weep_dap::Start::Configured(c) = (wait.start)() else {
             panic!()
         };
         assert_eq!(c.arguments["request"], "attach");
-        assert_eq!(c.arguments["port"], 5005);
+        assert_eq!(c.arguments["port"], port);
+        // Started again, the first port still held: another one, in the line
+        // and in the attach.
+        let _held = held;
+        let again = (prelude.again.as_ref().unwrap())().unwrap();
+        let options = again.command.args.last().unwrap();
+        let options = options.strip_prefix("-Dmaven.surefire.debug=").unwrap();
+        let next = weep_dap::jvm::forked_debug_port(Some(options)).unwrap();
+        assert_ne!(next, port);
+        let Then::Port(wait) = &again.then else {
+            panic!()
+        };
+        let weep_dap::Start::Configured(c) = (wait.start)() else {
+            panic!()
+        };
+        assert_eq!(c.arguments["port"], next);
+        assert_eq!(c.address, Some(("127.0.0.1".into(), 7)));
+        assert!(again.again.is_some(), "and the time after that");
         let compile = row(json!({"name": "C", "type": "maven", "tasks": ["compile"]}));
         assert!(start_err(&compile).contains("maven-run"));
+    }
+
+    #[test]
+    fn a_maven_rows_port_is_its_own_or_a_free_one() {
+        let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let free = || Some(41000);
+        let of = |words: &[&str]| maven_debug("T", &w(words), &free);
+        let ours = |key: &str| {
+            Ok(MavenDebug {
+                port: 41000,
+                switch: Some(format!(
+                    "-D{key}=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:41000"
+                )),
+            })
+        };
+        // No switch of the row's: WEEP's, with the free port.
+        assert_eq!(of(&["test", "-Dtest=A"]), ours("maven.surefire.debug"));
+        assert_eq!(of(&["verify"]), ours("maven.surefire.debug"));
+        // Two sessions: two ports.
+        let next = std::cell::Cell::new(41000u16);
+        let counting = || {
+            next.set(next.get() + 1);
+            Some(next.get())
+        };
+        let first = maven_debug("T", &w(&["test"]), &counting).unwrap();
+        let second = maven_debug("T", &w(&["test"]), &counting).unwrap();
+        assert_ne!(first.port, second.port);
+        // No port to be had: the bare switch, the plugin's 5005.
+        assert_eq!(
+            maven_debug("T", &w(&["test"]), &|| None),
+            Ok(MavenDebug {
+                port: 5005,
+                switch: Some("-Dmaven.surefire.debug".into())
+            })
+        );
+        // The row's own switch stands: bare, with options, as two words.
+        let own = |port| Ok(MavenDebug { port, switch: None });
+        assert_eq!(of(&["test", "-Dmaven.surefire.debug"]), own(5005));
+        assert_eq!(of(&["test", "-Dmaven.surefire.debug=true"]), own(5005));
+        assert_eq!(
+            of(&[
+                "test",
+                "-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:8000"
+            ]),
+            own(8000)
+        );
+        assert_eq!(
+            of(&[
+                "-D",
+                "maven.surefire.debug=-Xrunjdwp:transport=dt_socket,address=8001",
+                "test"
+            ]),
+            own(8001)
+        );
+        assert_eq!(
+            of(&[
+                "verify",
+                "-Dmaven.failsafe.debug=-agentlib:jdwp=address=*:8002,server=y"
+            ]),
+            own(8002)
+        );
+        // One that names no port is refused in words.
+        let none = of(&[
+            "test",
+            "-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y",
+        ]);
+        assert!(none.unwrap_err().contains("names no port"));
+        // Failsafe's switch for integration tests alone: its own goal, or
+        // `-Dit.test` on a phase that reaches them; Surefire's fork is the
+        // first of a `verify` otherwise, and of one that picks a unit test.
+        assert_eq!(
+            of(&["failsafe:integration-test"]),
+            ours("maven.failsafe.debug")
+        );
+        assert_eq!(
+            of(&[
+                "compile",
+                "org.apache.maven.plugins:maven-failsafe-plugin:3.2.5:integration-test"
+            ]),
+            ours("maven.failsafe.debug")
+        );
+        assert_eq!(
+            of(&["verify", "-Dit.test=AppIT"]),
+            ours("maven.failsafe.debug")
+        );
+        assert_eq!(
+            of(&["verify", "-Dit.test=AppIT", "-Dtest=AppTest"]),
+            ours("maven.surefire.debug")
+        );
+        assert_eq!(
+            of(&["test", "-Dit.test=AppIT"]),
+            ours("maven.surefire.debug")
+        );
+        assert_eq!(
+            of(&["test", "failsafe:integration-test"]),
+            ours("maven.surefire.debug")
+        );
+        // Nothing that runs a test JVM.
+        assert!(of(&["compile"]).unwrap_err().contains("maven-run"));
+        assert!(of(&[]).is_err());
+        // The row's line: its own switch is not said twice.
+        let config = row(json!({
+            "name": "T", "type": "maven", "tasks": ["test"],
+            "args": ["-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:8000"]
+        }));
+        let cx = context(Path::new("/nowhere"));
+        let (line, port) = debug_build_line(&config, &cx, &|t: &str| t.to_string(), &free).unwrap();
+        assert_eq!(port, Some(8000));
+        assert_eq!(line.args.len(), 2);
+        // Gradle's line names no port: its JVM says it.
+        let gradle = row(json!({"name": "G", "type": "gradle", "tasks": ["test"]}));
+        let (line, port) = debug_build_line(&gradle, &cx, &|t: &str| t.to_string(), &free).unwrap();
+        assert_eq!(port, None);
+        assert!(line
+            .args
+            .ends_with(&["test".to_string(), "--debug-jvm".to_string()]));
     }
 
     #[test]

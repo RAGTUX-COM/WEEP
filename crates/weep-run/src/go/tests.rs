@@ -363,3 +363,89 @@ fn the_real_go_runs_the_offered_rows() {
     }
     assert_eq!(said, ["app [--one two three]", "svc"]);
 }
+
+#[test]
+fn the_generate_lines_of_a_file_are_go_generates_own() {
+    let text = "package p\n\n//go:generate stringer -type=Pill  \r\n// go:generate no\n\t//go:generate indented\n//go:generatex no\n//go:generate\n//go:generate\ttouch \u{e9}.txt\nvar s = `\n//go:generate in a raw string\n`\n";
+    let found = generate_lines(text);
+    let commands: Vec<&str> = found.iter().map(|g| g.command.as_str()).collect();
+    assert_eq!(
+        commands,
+        ["stringer -type=Pill", "touch \u{e9}.txt", "in a raw string"]
+    );
+    assert_eq!(found[0].line, "//go:generate stringer -type=Pill");
+    let chars: Vec<char> = text.chars().collect();
+    for g in &found {
+        let word: String = chars[g.word.clone()].iter().collect();
+        assert_eq!(word, "//go:generate");
+    }
+    let root = Path::new("/w");
+    let row = generate_row(Path::new("/w/pills/pill.go"), root, &found[0]).unwrap();
+    assert_eq!(row["type"], "command");
+    assert_eq!(row["name"], "go generate: stringer -type=Pill");
+    assert_eq!(row["program"], "go");
+    assert_eq!(
+        row["args"],
+        json!([
+            "generate",
+            "-run",
+            "^//go:generate stringer -type=Pill$",
+            "pill.go"
+        ])
+    );
+    assert_eq!(row["workingDir"], "pills");
+    assert_eq!(row["environment"]["GOTOOLCHAIN"], "local");
+    assert!(row["environment"].get("GOPROXY").is_none());
+}
+
+/// Against the real `go`: the icon's row runs its own line alone, a line
+/// with `regexp`'s own characters too; nothing fetched.
+#[cfg(unix)]
+#[test]
+fn the_real_go_generates_one_line() {
+    if weep_toolchain::find_on("go", std::env::var_os("PATH").as_deref()).is_none() {
+        eprintln!("skipped: no go on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("w");
+    let text = "package gen\n\n//go:generate touch one.txt\n//go:generate touch a+b(1).txt\n//go:generate touch three.txt\n";
+    write(&root, "go.mod", "module example.com/weep/gen\n\ngo 1.21\n");
+    write(&root, "gen/gen.go", text);
+    let file = root.join("gen/gen.go");
+    let lines = generate_lines(text);
+    assert_eq!(lines.len(), 3);
+    let scratch = dir.path().join("go");
+    let made = |ix: usize| -> Vec<String> {
+        let config = row(generate_row(&file, &root, &lines[ix]).unwrap());
+        let command = config.command_with_home(&root, None, None).unwrap();
+        assert_eq!(command.cwd, root.join("gen"));
+        let out = std::process::Command::new(&command.program)
+            .args(&command.args)
+            .current_dir(&command.cwd)
+            .envs(command.env.iter().map(|(k, v)| (k, v)))
+            .env("HOME", &scratch)
+            .env("GOPATH", scratch.join("path"))
+            .env("GOCACHE", scratch.join("cache"))
+            .env("GOMODCACHE", scratch.join("path/pkg/mod"))
+            .env("GOENV", "off")
+            .env("GOPROXY", "off")
+            .env("GOFLAGS", "-modcacherw")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut names: Vec<String> = std::fs::read_dir(root.join("gen"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".txt"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(made(0), ["one.txt"]);
+    assert_eq!(made(1), ["a+b(1).txt", "one.txt"]);
+}

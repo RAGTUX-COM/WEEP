@@ -3,3 +3,6 @@
 * text=auto eol=lf
 # Kept byte for byte: a test tool's console output, its line ends mixed.
 crates/weep-run/src/testing/dotnet/fixtures/mstest.console -text
+# Kept byte for byte: the HTTP grammar's corpus, one of whose cases is a
+# request with CRLF line ends, which `eol=lf` would store without them.
+crates/tree-sitter-http-request/test/corpus/requests.txt -text

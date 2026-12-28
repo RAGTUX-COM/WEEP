@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use std::sync::OnceLock;
+use weep_cargo::command::Unwatched;
 
 fn command(args: &[&str]) -> weep_run::Command {
     weep_run::Command {
@@ -211,7 +212,7 @@ fn pytest_covers_under_pytest_cov() {
     let Some(f) = fixture() else { return };
     let root = f.root.join("pt");
     // The whole project: pytest, which the project configures.
-    let coverage = (COVERER.run)(&root, None, &[]).unwrap();
+    let coverage = (COVERER.run)(&root, None, &[], &Unwatched).unwrap();
     assert_eq!(coverage.through, "pytest --cov");
     assert_eq!(coverage.tests_failed, None);
     check_sign(&coverage, &root.join("calc.py"));
@@ -229,7 +230,7 @@ fn unittest_covers_under_coverage_run() {
         "targets": ["test_calc"], "workingDir": f.root.join("ut").to_string_lossy(),
     });
     let args = (COVERER.args)(&row).unwrap();
-    let coverage = (COVERER.run)(&f.root, None, &args).unwrap();
+    let coverage = (COVERER.run)(&f.root, None, &args, &Unwatched).unwrap();
     assert_eq!(coverage.through, "coverage run -m unittest");
     assert_eq!(coverage.tests_failed, None);
     check_sign(&coverage, &f.root.join("ut/calc.py"));
@@ -244,7 +245,7 @@ fn failed_tests_still_cover() {
         "targets": ["test_f.py"], "workingDir": f.root.join("fail").to_string_lossy(),
     });
     let args = (COVERER.args)(&row).unwrap();
-    let coverage = (COVERER.run)(&f.root, None, &args).unwrap();
+    let coverage = (COVERER.run)(&f.root, None, &args, &Unwatched).unwrap();
     let said = coverage.tests_failed.clone().unwrap();
     assert!(said.contains("failed"), "{said}");
     assert!(!lines(&coverage, &f.root.join("fail/test_f.py")).is_empty());
@@ -263,10 +264,10 @@ fn extra_paths_reach_a_coverage_run() {
     });
     let args = (COVERER.args)(&row).unwrap();
     // pytest stops at the collection: no report, its words.
-    let without = (COVERER.run)(&root, None, &args).unwrap_err();
+    let without = (COVERER.run)(&root, None, &args, &Unwatched).unwrap_err();
     assert!(without.contains("No module named 'helper'"), "{without}");
     weep_toolchain::set_run_paths(&root, "python", vec![root.join("vendor")]);
-    let with = (COVERER.run)(&root, None, &args);
+    let with = (COVERER.run)(&root, None, &args, &Unwatched);
     weep_toolchain::set_run_paths(&root, "python", Vec::new());
     let with = with.unwrap();
     assert_eq!(with.tests_failed, None);
@@ -310,8 +311,18 @@ fn a_missing_coverage_module_is_said_with_its_install_line() {
             "targets": ["test_a.py"], "workingDir": root.to_string_lossy(),
         })
     };
-    let pytest = (COVERER.run)(&root, None, &(COVERER.args)(&row("pytest")).unwrap());
-    let unittest = (COVERER.run)(&root, None, &(COVERER.args)(&row("unittest")).unwrap());
+    let pytest = (COVERER.run)(
+        &root,
+        None,
+        &(COVERER.args)(&row("pytest")).unwrap(),
+        &Unwatched,
+    );
+    let unittest = (COVERER.run)(
+        &root,
+        None,
+        &(COVERER.args)(&row("unittest")).unwrap(),
+        &Unwatched,
+    );
     weep_toolchain::deactivate(&root);
     let pytest = pytest.unwrap_err();
     assert!(pytest.contains("pytest-cov is not installed"), "{pytest}");
@@ -336,4 +347,61 @@ fn a_missing_coverage_module_is_said_with_its_install_line() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(!names.iter().any(|n| n.contains("cov")), "{names:?}");
+}
+
+/// 2026-12-24: a uv project with no environment at all is told apart from
+/// files, and said with the line that makes one.
+#[test]
+fn a_uv_project_without_an_environment_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("mono");
+    let member = root.join("packages/core");
+    std::fs::create_dir_all(&member).unwrap();
+    let system = dir.path().join("usr/bin/python3");
+    std::fs::create_dir_all(system.parent().unwrap()).unwrap();
+    std::fs::write(&system, "").unwrap();
+    let ask = |dir: &Path, python: &Path| uv_project_without_environment(dir, Some(python), None);
+    // No uv: nothing to say.
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"mono\"\n").unwrap();
+    assert_eq!(ask(&root, &system), None);
+    // uv's table, or its lock file; a member is its workspace's.
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"mono\"\n\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n",
+    )
+    .unwrap();
+    assert_eq!(ask(&root, &system), Some(root.clone()));
+    assert_eq!(ask(&member, &system), Some(root.clone()));
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"mono\"\n").unwrap();
+    std::fs::write(root.join("uv.lock"), "version = 1\n").unwrap();
+    assert_eq!(ask(&root, &system), Some(root.clone()));
+    assert_eq!(
+        uv_project_without_environment(&root, None, None),
+        Some(root.clone())
+    );
+    // Another environment chosen for the workspace: the run is in it.
+    let other = dir.path().join("envs/other");
+    std::fs::create_dir_all(other.join("bin")).unwrap();
+    std::fs::write(other.join("pyvenv.cfg"), "version = 3.13.1\n").unwrap();
+    assert_eq!(ask(&root, &other.join("bin/python")), None);
+    // uv's named environment, then its `.venv`: an environment is there.
+    let named = root.join("env-x");
+    std::fs::create_dir_all(&named).unwrap();
+    std::fs::write(named.join("pyvenv.cfg"), "").unwrap();
+    assert_eq!(
+        uv_project_without_environment(&root, Some(&system), Some("env-x".as_ref())),
+        None
+    );
+    assert_eq!(ask(&root, &system), Some(root.clone()));
+    std::fs::create_dir_all(root.join(".venv")).unwrap();
+    std::fs::write(root.join(".venv/pyvenv.cfg"), "").unwrap();
+    assert_eq!(ask(&root, &system), None);
+    // The words name the project and the line.
+    let said = missing_without_environment("pytest-cov", &root, Some(&system));
+    assert!(
+        said.starts_with("pytest-cov is not installed in the interpreter the tests ran under (")
+            && said.contains("makes it (WEEP makes none unasked)")
+            && said.ends_with("then: uv add --dev pytest-cov"),
+        "{said}"
+    );
 }

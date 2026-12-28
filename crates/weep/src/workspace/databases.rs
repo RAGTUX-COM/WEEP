@@ -1077,8 +1077,9 @@ mod tests {
         // Step 12's seven connection actions.
         // 37, and the revisit's step 13's 7 (the export menu and its four
         // new formats, the two imports), and step 17's two copies.
-        assert_eq!(listed(true, true).len(), 57);
-        assert!(own.count() >= 57);
+        // Step 18's two plans.
+        assert_eq!(listed(true, true).len(), 59);
+        assert!(own.count() >= 59);
         assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
         assert!(has_table_file(["data/rows.parquet"]));
         assert!(has_table_file(["book.xlsx"]));

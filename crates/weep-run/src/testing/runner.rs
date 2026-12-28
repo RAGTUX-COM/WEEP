@@ -38,6 +38,7 @@ use crate::config::{Command, RunConfig};
 use std::any::Any;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, RwLock};
 
 /// A function a seam holds: a native one, or one supplied at run time
@@ -84,6 +85,11 @@ pub type FailureRule = dyn Fn(&str, Option<&str>) -> Option<Failure> + Send + Sy
 pub type TextsRule = dyn Fn(&Comparison) -> (String, String) + Send + Sync;
 /// A runner's plan for a prepared command ([`Runner::plan`]).
 pub type PlanRule = dyn Fn(&Command, &Prepared) -> Option<Box<dyn Plan>> + Send + Sync;
+
+/// The configuration that debugs one test, from a program that has to be
+/// asked ([`Runner::debug_ask`]). Blocks, for a limited time; the flag set
+/// gives it up. The error is what the tool says.
+pub type DebugAsk = fn(&Command, &TestId, &AtomicBool) -> Result<RunConfig, String>;
 
 /// A test's name in parts, for its row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -323,7 +329,11 @@ pub struct Runner {
     pub plan: Func<PlanRule>,
     /// The configuration that debugs one test of the run whose own
     /// command is the given one; `None` where nothing is left to launch.
+    /// Asked as the tool draws: starts nothing and does not wait.
     pub debug_one: fn(&Command, &TestId) -> Option<RunConfig>,
+    /// The same, for a runner that must ask a program first (`ctest` for a
+    /// test's command): on a worker thread, on the user's click alone.
+    pub debug_ask: Option<DebugAsk>,
     /// Whether the tests the syntax tree finds in a source file are this
     /// runner's, and then the folder of the file's project. Reads the
     /// project's files (its manifest, the runner's configuration) and
@@ -377,6 +387,7 @@ impl Runner {
                 }) as Box<dyn Plan>)
             })),
             debug_one: |_, _| None,
+            debug_ask: None,
             claims_source: |_| None,
             from_source: |_, _, _| Vec::new(),
         }

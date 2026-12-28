@@ -797,6 +797,7 @@ pub const SUREFIRE: Runner = Runner {
         Some(Box::new(SurefirePlan::new(command)) as Box<dyn Plan>)
     }),
     debug_one,
+    debug_ask: None,
     claims_source,
     from_source,
 };

@@ -781,7 +781,7 @@ pub fn parse(text: &str, column: &Writable, old: &Value, driver: &Driver) -> Res
                 .or_else(|| trimmed.strip_prefix("0x"))
                 .ok_or_else(|| format!("{name} takes bytes written as \\x and their hex"))?;
             let hex: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
-            if hex.len() % 2 != 0 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            if !hex.len().is_multiple_of(2) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err(format!("“{text}” is not \\x and pairs of hex digits"));
             }
             Ok(Value::Bytes(
@@ -1189,7 +1189,7 @@ fn changed(outcome: &Outcome) -> u64 {
     match outcome {
         Outcome::Rows(rows) => rows.rows.len() as u64 + u64::from(rows.more),
         Outcome::Changed(n) => *n,
-        Outcome::Done => 0,
+        Outcome::Done | Outcome::Plan(_) => 0,
     }
 }
 

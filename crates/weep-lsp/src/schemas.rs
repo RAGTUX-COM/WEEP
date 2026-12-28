@@ -45,6 +45,34 @@ pub enum Answer {
     Fetch,
 }
 
+/// yaml-language-server's word for a schema it did not get, before the
+/// schema's name in quotes, and what it says for the reason, whatever the
+/// reason was (1.23.0).
+const YAML_FAILED: &str = "Unable to load schema from '";
+const YAML_REASON: &str = "': No content.";
+
+/// The YAML pack: that server's errors for a schema it did not get, said
+/// with WEEP's reason and as warnings: the file's `$schema` is at an
+/// address and downloads are off, or it is no file the server may read
+/// (`weep_toolchain::node::confined`). Every other diagnostic is as sent.
+pub fn say_refusals(diagnostics: &mut [lsp_types::Diagnostic], config: &Value) {
+    for d in diagnostics {
+        let name = d
+            .message
+            .strip_prefix(YAML_FAILED)
+            .and_then(|rest| rest.split_once(YAML_REASON))
+            .map(|(name, _)| name.to_string());
+        let Some(name) = name else { continue };
+        let why = match (fetchable(&name), downloads_enabled(config)) {
+            (true, false) => DOWNLOADS_OFF,
+            (true, true) => continue,
+            (false, _) => "it is no file of this workspace that can be read",
+        };
+        d.message = format!("Schema '{name}' not loaded: {why}");
+        d.severity = Some(lsp_types::DiagnosticSeverity::WARNING);
+    }
+}
+
 /// Whether the server's settings (its own section's tree) turn schema
 /// downloads on: `schemaDownload.enable`, VS Code's key.
 pub fn downloads_enabled(config: &Value) -> bool {
@@ -172,6 +200,39 @@ mod tests {
 
     fn json_row() -> &'static weep_lang::Server {
         weep_lang::server("json").unwrap()
+    }
+
+    /// yaml-language-server's words for a schema it did not get.
+    #[test]
+    fn a_refused_schema_is_said_with_the_reason() {
+        let error = |message: &str| lsp_types::Diagnostic {
+            message: message.into(),
+            severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+            ..Default::default()
+        };
+        let said = |message: &str, on: bool| {
+            let mut found = [error(message)];
+            say_refusals(&mut found, &json!({"schemaDownload": {"enable": on}}));
+            let [d] = found;
+            (
+                d.message,
+                d.severity == Some(lsp_types::DiagnosticSeverity::WARNING),
+            )
+        };
+        let remote = "Unable to load schema from 'https://x.invalid/a.json': No content.";
+        let (message, warning) = said(remote, false);
+        assert!(warning && message.contains("weep.json.schemaDownload.enable"));
+        // With downloads on the fetch failed: the server's own words.
+        assert_eq!(said(remote, true), (remote.into(), false));
+        let local = "Unable to load schema from '/etc/passwd': No content.";
+        for on in [false, true] {
+            let (message, warning) = said(local, on);
+            assert!(warning && message.starts_with("Schema '/etc/passwd' not loaded"));
+        }
+        assert_eq!(
+            said("Value is not accepted.", false).0,
+            "Value is not accepted."
+        );
     }
 
     #[test]

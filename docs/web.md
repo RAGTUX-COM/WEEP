@@ -13,7 +13,7 @@ The detailed record stays in `docs/web/`, a document per lane and one for the wi
 `format.md` (step 2), `markup.md` (step 3), `package.md` (step 4), `tests.md` (step 5),
 `debug.md` (step 6), `wiring.md` (the five put together), `closing.md` (the pack's closing
 pass) and, for step 7, `frameworks.md` with a document per framework lane (`vue.md`,
-`tailwind.md`, `svelte.md`, `astro.md`). Each lists its files, its ids,
+`tailwind.md`, `svelte.md`, `astro.md`); and `checkers.md` (the project's own checker). Each lists its files, its ids,
 its estimates, what it saw and what it left, with the commands that test it. This document is
 the summary over them and the one to keep current; where a lane's document was written before
 the wiring or the review, "Where a lane's document is behind the code" below says what
@@ -289,6 +289,7 @@ it on ("The network", below).
 | The HTML, CSS, JSON servers | A file of their language opened in an editor, inside the workspace (review A15), with Smart Mode on. A missing one is said once on the machine |
 | Run icons on a test file's calls | A web file whose imports or project name a runner (a configuration file, a `package.json` key or dependency); read at open, 250 ms after an edit and at a save; a file with no test call reads nothing from the disk |
 | Run icons on scripts, hints, findings and completion in `package.json` | The file opened in an editor |
+| "Check" on a package's row in the npm tool | Its checker is listed in a `package.json` at or above it and installed (`docs/web/checkers.md`); it runs only when started |
 | A package manager, `node`, a test runner, js-debug | The user runs or debugs a script, a row or a test |
 | The js-debug choice in the attach dialog | A process called `node`, with JavaScript present |
 | Step 7: Vue's, Svelte's, Astro's server | A file of theirs opened with Smart Mode on; Vue's only beside vtsls (else said once) |
@@ -339,10 +340,11 @@ registry and each package manager's lock file; without them no test reaches the 
 
 In `docs/weep-ids.md`, "The web pack": the settings prefixes `weep.html.*`, `weep.css.*`,
 `weep.scss.*`, `weep.less.*`, `weep.json.*` with `weep.json.schemas` and
-`weep.json.schemaDownload.enable`; `weep.npm.registryLookups`; the run.json fields
+`weep.json.schemaDownload.enable`; `weep.npm.registryLookups`; the run.json type
+`weep.web-check` with `checker` and `tsconfig`; the run.json fields
 `weep.port`, `weep.host`, `weep.webRoot` and the values `browserKind: "edge"` and
 `packageManagerKind: "bun"`; the folders `adapters/`, `schemas/`, `browser-profiles/`,
-`test-reporters/`, `npm-registry/` and the file `servers/missing-said`; the environment variables
+`test-reporters/`, `npm-registry/`, `web-check/` and the file `servers/missing-said`; the environment variables
 `WEEP_DAP_TCP`, `WEEP_TEST_NODE_MODULES`, `WEEP_TEST_NPM_INSTALL`, `WEEP_NPM_ONLINE`. No action
 id was added: Fleet's `reformat-code`, `comment-line`, `comment-block`, `go-to-declaration`,
 `run/test/show-comparison-failure` and the `debug/*` actions carry the pack, and the M9 ids
@@ -550,6 +552,13 @@ skin, is `docs/web/closing.md`.
 - **Step 7's own closing pass** (2026-12-09, after the frameworks were built) is recorded in
   `docs/web/frameworks.md`, "The closing pass".
 
+### The project's checker (`docs/web/checkers.md`)
+
+Built 2026-12-27. A package's row in the npm tool checks the whole project with what the project
+has (`tsc`, `vue-tsc`, `svelte-check` or `astro check`), in a run tab under the workspace's
+Node.js, its findings in the Problems tool. `references` are followed, and nothing is written into
+the project. Only on the user's act.
+
 ## What was seen
 
 On Linux under `tools/fleet-probe/xprobe.py` (Xvfb, scale 2, scratch config, a scratch `HOME`
@@ -585,6 +594,7 @@ function is tested and the surface was not looked at.
 | "Memory" not found in Goto's Actions in a JavaScript-only folder | Seen | Not seen |
 | A browser session, the attach dialog on a node process, the missing adapter's notification and install | Tested (a headless Chromium, the install's archive) | Not seen |
 | The npm tool's Debug row, `package.json`'s completion beside the JSON server, Coverage on a web project, the registry rows' presence | Tested | Not seen |
+| The project's checker (`docs/web/checkers.md`): the package row's play button and menu, the run, its findings in Problems, once beside vtsls' | Seen 2026-12-27 (vue-tsc) | Seen (the list and the button) |
 | macOS, Windows | Not seen | Not seen |
 
 Against Fleet (the markup lane, Fleet 1.48 offline under `xprobe.py`, by eye): the style
@@ -635,9 +645,8 @@ the pack:
   `buildChoices`); `weep.cargo.registryLookups` stays, crates.io's alone beside npm's key
   (`docs/weep-ids.md`). The tab and Goto's titles name the build tools present.
 - Step 7 (`docs/web/frameworks.md`, "Left", and each lane's record): Svelte's colours and
-  Tailwind's surfaces not measured against Fleet; rename, links and inlay hints still go to
-  the first server on a file; vtsls' names among a Vue template's tag completion; the project
-  checkers (decision 10).
+  Tailwind's surfaces not measured against Fleet. Rename, links, inlay hints and a tag's
+  completion with several servers on a file: done 2026-12-27.
 
 ## Out, and why
 
@@ -660,9 +669,7 @@ the pack:
 
 ## Not taken yet
 
-From the probe's tiers, neither built nor out: project-wide TypeScript errors from
-`tsc --noEmit`; the colour picker; postfix templates and surround-with beyond what the server
+From the probe's tiers, neither built nor out: the colour picker; postfix templates and surround-with beyond what the server
 sends; class and id links between HTML and CSS; the SchemaStore catalog; snapshot updates;
 `npm outdated` and "Run 'npm install'"; the HTTP client and a static preview server (the
-roadmap's Services); the project checkers `vue-tsc`, `svelte-check` and `astro check` (step 7's
-decision 10).
+roadmap's Services). Built since: the project's own checker (`docs/web/checkers.md`).

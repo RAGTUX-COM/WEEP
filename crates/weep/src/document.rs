@@ -24,9 +24,11 @@ use crate::breakpoints::{BreakpointStore, Removed, Tracked};
 use crate::run_icons::{Generated, RunIcons};
 use gpui::{AppContext, Context, EventEmitter, Task};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Mutex;
 use weep_lsp::inlay::{Hint, Side};
 use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
 use weep_syntax::{Fold, Highlighter, InputEdit, Language, Span, Symbol, SyntaxTree};
@@ -51,6 +53,7 @@ struct IndentSource {
     tab_size: usize,
     style: IndentStyle,
     auto_detect: bool,
+    language: Option<Language>,
 }
 
 /// M12: the source [`Document::problems_by_source`] names for the parser's
@@ -81,6 +84,16 @@ pub struct Problem {
     /// `problem.deprecated`.
     pub deprecated: bool,
     pub diagnostic: Option<weep_lsp::lsp_types::Diagnostic>,
+}
+
+/// One server's inlay hints for a document, in its current text.
+#[derive(Clone, Debug)]
+struct HintSource {
+    /// The server's id; empty for hints of WEEP's own (`set_inlay_hints`).
+    source: &'static str,
+    /// The server's place in the order the file's servers are asked.
+    place: usize,
+    hints: Vec<Hint>,
 }
 
 /// One list of problems a source gave for a document.
@@ -250,6 +263,9 @@ pub struct Document {
     /// them), in the order they are drawn, and a counter bumped whenever
     /// they change.
     inlay_hints: Vec<Hint>,
+    /// The lists `inlay_hints` is laid together from, one of each server
+    /// on the file, each in the current text (`HintSource`).
+    inlay_sources: Vec<HintSource>,
     inlay_generation: u64,
     /// The server's runnables (M7).
     run_icons: Option<RunIcons>,
@@ -301,6 +317,26 @@ pub struct Document {
 
 fn modified_time(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// The files this process saved, each with its time on disk right after.
+static SAVED: Mutex<BTreeMap<PathBuf, std::time::SystemTime>> = Mutex::new(BTreeMap::new());
+
+/// Whether the file at `path` is on the disk as a save in WEEP left it: no
+/// other program (git among them) wrote it since.
+pub fn is_as_saved_here(path: &std::path::Path) -> bool {
+    let saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = saved.get(path).copied();
+    saved.is_some() && saved == modified_time(path)
+}
+
+/// `path` was just written by a save, its time on disk now `at`.
+fn saved_here(path: &std::path::Path, at: Option<std::time::SystemTime>) {
+    let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    match at {
+        Some(at) => saved.insert(path.to_path_buf(), at),
+        None => saved.remove(path),
+    };
 }
 
 /// Whether a file last read or written at `then` (none: it was not there)
@@ -361,6 +397,7 @@ impl Document {
             pack_vision: Vec::new(),
             pack_marks: Vec::new(),
             inlay_hints: Vec::new(),
+            inlay_sources: Vec::new(),
             inlay_generation: 0,
             run_icons: None,
             source_icons: None,
@@ -643,6 +680,7 @@ impl Document {
             tab_size: settings.editor_tab_size(),
             style: settings.editor_indent_style(),
             auto_detect: settings.editor_auto_detect_indentation(),
+            language: self.language,
         };
         if self.indent_source.as_ref() == Some(&source) {
             return;
@@ -651,6 +689,10 @@ impl Document {
             IndentStyle::Tabs => Indent::tabs(source.tab_size),
             IndentStyle::Spaces => Indent::spaces(source.tab_size),
         };
+        // The YAML pack: two spaces, and never a tab.
+        if let Some(width) = self.language.and_then(weep_syntax::indent::own_width) {
+            indent.width = width;
+        }
         let ec = &self.editorconfig;
         if let Some(width) = ec.indent_size.or(ec.tab_width) {
             indent.width = width.max(1);
@@ -665,6 +707,9 @@ impl Document {
                     indent.width = ec.tab_width.unwrap_or(source.tab_size).max(1);
                 }
             }
+        }
+        if self.language.is_some_and(weep_syntax::indent::never_tabs) {
+            indent.use_tabs = false;
         }
         self.buffer.set_indent(indent);
         self.indent_source = Some(source);
@@ -750,6 +795,7 @@ impl Document {
         std::fs::write(&path, self.buffer.text_for_file())?;
         self.buffer.mark_saved();
         self.disk_modified = modified_time(&path);
+        saved_here(&path, self.disk_modified);
         self.conflict = false;
         cx.emit(DocumentEvent::Saved);
         cx.notify();
@@ -1331,6 +1377,23 @@ impl Document {
         }
     }
 
+    /// The server `source` left a file other servers are still on: its
+    /// problems and inlay hints go, theirs stay. `false` when it was the
+    /// last with problems: then what no source is kept of goes too (the
+    /// tokens, the lenses, the marks), and the servers left are asked for
+    /// theirs again.
+    pub fn server_left(&mut self, source: &'static str, cx: &mut Context<Self>) -> bool {
+        self.drop_inlay_hints_from(source, cx);
+        if self.drop_diagnostics_from(source, cx) {
+            return true;
+        }
+        let kept = std::mem::take(&mut self.inlay_sources);
+        self.clear_server_state(cx);
+        self.inlay_sources = kept;
+        self.merge_inlay_hints();
+        false
+    }
+
     /// The server's semantic tokens for buffer `version`, as char ranges.
     pub fn set_semantic_spans(
         &mut self,
@@ -1572,12 +1635,74 @@ impl Document {
         rows
     }
 
-    /// The server's inlay hints for buffer `version`.
+    /// The file's inlay hints for buffer `version`, whoever gave the ones
+    /// before: a manifest's help or a SQL file's catalog, where no server
+    /// has any.
     pub fn set_inlay_hints(&mut self, version: u64, hints: Vec<Hint>, cx: &mut Context<Self>) {
         if self.replace_inlay_hints(hints) {
             cx.notify();
         }
         self.move_inlay_hints(version);
+    }
+
+    /// The inlay hints of the server `source` for buffer `version`, in the
+    /// place of its last ones: the other servers' stay. `place` is the
+    /// server's in the order the file's are asked, which orders the hints
+    /// of one place.
+    pub fn set_inlay_hints_from(
+        &mut self,
+        source: &'static str,
+        place: usize,
+        version: u64,
+        hints: Vec<Hint>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.take_inlay_hints_from(source, place, version, hints) {
+            cx.notify();
+        }
+    }
+
+    /// The server `source` left: its hints go, the others' stay.
+    pub fn drop_inlay_hints_from(&mut self, source: &str, cx: &mut Context<Self>) {
+        self.inlay_sources.retain(|s| s.source != source);
+        if self.merge_inlay_hints() {
+            cx.notify();
+        }
+    }
+
+    fn take_inlay_hints_from(
+        &mut self,
+        source: &'static str,
+        place: usize,
+        version: u64,
+        mut hints: Vec<Hint>,
+    ) -> bool {
+        if version != self.buffer.version() {
+            match self.buffer.edits_with_text_since(version) {
+                Some(edits) => move_hints(&mut hints, &edits),
+                None => hints.clear(),
+            }
+        }
+        self.inlay_sources.retain(|s| s.source != source);
+        self.inlay_sources.push(HintSource {
+            source,
+            place,
+            hints,
+        });
+        self.inlay_sources.sort_by_key(|s| s.place);
+        self.merge_inlay_hints()
+    }
+
+    /// `inlay_hints` from the servers' lists; whether they are others now.
+    fn merge_inlay_hints(&mut self) -> bool {
+        let lists = self.inlay_sources.iter().map(|s| s.hints.as_slice());
+        let hints = weep_lsp::inlay::together(lists);
+        let changed = self.inlay_hints != hints;
+        if changed {
+            self.inlay_hints = hints;
+            self.inlay_generation += 1;
+        }
+        changed
     }
 
     /// `editor.showInlayHints` went off.
@@ -1597,14 +1722,18 @@ impl Document {
         self.inlay_generation
     }
 
-    /// Whether these are other hints than before.
+    /// These hints alone, in the place of every list; whether they are
+    /// others than before.
     fn replace_inlay_hints(&mut self, hints: Vec<Hint>) -> bool {
-        let changed = self.inlay_hints != hints;
-        if changed {
-            self.inlay_hints = hints;
-            self.inlay_generation += 1;
-        }
-        changed
+        self.inlay_sources = match hints.is_empty() {
+            true => Vec::new(),
+            false => vec![HintSource {
+                source: "",
+                place: 0,
+                hints,
+            }],
+        };
+        self.merge_inlay_hints()
     }
 
     /// Moves the inlay hints through the edits since `version` (none are
@@ -1614,9 +1743,14 @@ impl Document {
             return;
         }
         match self.buffer.edits_with_text_since(version) {
-            Some(edits) => move_hints(&mut self.inlay_hints, &edits),
-            None => self.inlay_hints.clear(),
+            Some(edits) => {
+                for source in &mut self.inlay_sources {
+                    move_hints(&mut source.hints, &edits);
+                }
+            }
+            None => self.inlay_sources.clear(),
         }
+        self.merge_inlay_hints();
         self.inlay_generation += 1;
     }
 
@@ -2496,6 +2630,48 @@ mod tests {
             padding_left: false,
             padding_right: false,
         }
+    }
+
+    #[test]
+    fn a_servers_inlay_hints_never_wipe_anothers() {
+        let mut doc = Document::new(None, "let a = f(1);", &Settings::parse("{}").unwrap());
+        let named = |offset, label: &str| Hint {
+            label: label.into(),
+            ..hint(offset, Side::Previous)
+        };
+        let shown = |doc: &Document| -> Vec<String> {
+            let hints = doc.inlay_hints().iter();
+            hints.map(|h| format!("{}{}", h.offset, h.label)).collect()
+        };
+        let asked = doc.buffer.version();
+        // The second in the order answers first; the order is the servers'.
+        assert!(doc.take_inlay_hints_from("markup", 1, asked, vec![named(5, "m")]));
+        assert!(doc.take_inlay_hints_from("types", 0, asked, vec![named(5, "t")]));
+        assert_eq!(shown(&doc), ["5t", "5m"]);
+        // An empty answer is that server's alone, and the same hint of both
+        // shows once.
+        assert!(doc.take_inlay_hints_from("types", 0, asked, Vec::new()));
+        assert_eq!(shown(&doc), ["5m"]);
+        assert!(!doc.take_inlay_hints_from("types", 0, asked, vec![named(5, "m")]));
+        assert_eq!(shown(&doc), ["5m"]);
+        // An edit moves both; a late answer about the text before it is
+        // moved to where the others are, and only its own are replaced.
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.set_cursor(&doc.buffer, 0);
+        cursor.insert(&mut doc.buffer, "  ");
+        doc.move_inlay_hints(asked);
+        assert_eq!(shown(&doc), ["7m"]);
+        assert!(doc.take_inlay_hints_from("types", 0, asked, vec![named(5, "t")]));
+        assert_eq!(shown(&doc), ["7t", "7m"]);
+        // One leaves: the other's stay.
+        doc.inlay_sources.retain(|s| s.source != "types");
+        assert!(doc.merge_inlay_hints());
+        assert_eq!(shown(&doc), ["7m"]);
+        // WEEP's own take the place of all.
+        assert!(doc.replace_inlay_hints(vec![named(1, "w")]));
+        assert_eq!(shown(&doc), ["1w"]);
+        assert!(doc.replace_inlay_hints(Vec::new()));
+        assert!(doc.inlay_sources.is_empty());
     }
 
     /// A document with hints at each `‹` (a type: the text before it) and

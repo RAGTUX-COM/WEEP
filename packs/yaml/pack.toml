@@ -1,0 +1,7 @@
+# A bundled pack (`docs/plugins.md`, `docs/yaml.md`): YAML, with Red Hat's
+# yaml-language-server, in the format a third party writes. A pack of its
+# own: YAML files sit in projects of every language.
+id = "yaml"
+name = "YAML"
+version = "0.1.0"
+description = "YAML: the grammar, comments and yaml-language-server, its schemas fetched only when allowed"

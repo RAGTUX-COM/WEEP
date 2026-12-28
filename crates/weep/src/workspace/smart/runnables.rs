@@ -132,6 +132,15 @@ impl Workspace {
         config: RunConfig,
         cx: &mut Context<Self>,
     ) {
+        // The HTTP client: a request started before is looked for in its
+        // file as it is now.
+        let config = match self.http_row_now(&config, cx) {
+            Ok(config) => self.http_started(config, cx),
+            Err(e) => {
+                self.notify_error("Cannot run", e, cx);
+                return;
+            }
+        };
         if self.launch_config(&config, cx) {
             self.run_icons.last_run = Some(config);
         }

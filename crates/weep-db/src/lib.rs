@@ -22,6 +22,9 @@
 //!   kind each is; [`log`], the console's output log; [`history`], the
 //!   statements each connection ran, kept between runs (never one a
 //!   password could be in).
+//! - [`plan`]: a statement's query plan, read from each database's own
+//!   `EXPLAIN` into one tree; [`params`], the parameters a statement asks a
+//!   value for and how each gets it.
 //! - [`edit`]: editing a result's rows: whether it can be, the changes
 //!   pending, the statements they become and their submit.
 //! - [`complete`]: completion at a caret from the catalog: what the caret
@@ -60,7 +63,9 @@ pub mod inspect;
 pub mod library;
 pub mod log;
 mod mysql;
+pub mod params;
 mod pg;
+pub mod plan;
 pub mod reveal;
 pub mod script;
 pub mod secrets;
@@ -81,6 +86,6 @@ pub use connections::{
 };
 pub use secrets::{Keep, Keyring, Memory, SavePassword, Step};
 pub use session::{
-    Canceller, Closed, Credentials, Ended, Event, Open, Session, TransactionState, Worker,
+    Ask, Canceller, Closed, Credentials, Ended, Event, Open, Session, TransactionState, Worker,
 };
 pub use value::{Column, Error, ErrorKind, Notice, Origin, Outcome, ResultSet, Value};

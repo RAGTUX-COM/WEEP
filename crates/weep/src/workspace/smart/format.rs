@@ -27,7 +27,7 @@ use gpui::WeakEntity;
 use std::collections::VecDeque;
 use std::time::Duration;
 use weep_format::{FailureKind, Found, Glob, Lookup, Notices, Outcome, Step};
-use weep_lang::formatters::{Formatter, Mode, Runs, FORMATTERS};
+use weep_lang::formatters::{Formatter, Mode, ModeValue, Runs, FORMATTERS};
 
 /// How long a step may take before the reformat goes on without it
 /// (estimate; Prettier answered in about 130 ms on this machine, Stylelint
@@ -37,6 +37,10 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 /// so; the app's own timer for it waits this much longer, for a run that
 /// could not end (estimate).
 const CLI_GRACE: Duration = Duration::from_secs(1);
+
+/// What `=` says where nothing formats a selection.
+const NO_RANGE_FORMATTING: &str =
+    "No language server formats a selection here (:format does the file)";
 
 /// What a reformat is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,11 +102,17 @@ struct RowSettings {
 }
 
 fn row_settings(row: &Formatter, settings: &weep_settings::Settings) -> RowSettings {
-    let mode = settings
-        .str(row.mode_key)
-        .and_then(Mode::parse)
-        .unwrap_or(row.mode_default);
-    let glob = Glob::new(settings.str(row.glob_key).unwrap_or(row.glob_default));
+    // A row's mode is one of Fleet's three, or a boolean key's (a switch).
+    let mode = row.mode_of(match settings.get(row.mode_key) {
+        Some(serde_json::Value::Bool(on)) => Some(ModeValue::Switch(*on)),
+        Some(serde_json::Value::String(s)) => Some(ModeValue::Text(s)),
+        _ => None,
+    });
+    let glob = Glob::new(
+        row.glob_key
+            .and_then(|key| settings.str(key))
+            .unwrap_or(row.glob_default),
+    );
     let specific = row
         .binary_key
         .and_then(|k| settings.str(k))
@@ -220,6 +230,91 @@ impl Workspace {
                 step,
             })
             .collect()
+    }
+
+    /// Whether the project's own formatter runs on `path` in the server's
+    /// stead and takes a range of it.
+    fn formats_ranges(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        self.format_steps(path, true, cx).iter().any(|planned| {
+            matches!(planned.step, Step::Tool(row)
+                if matches!(&row.runs, Runs::Cli(cli) if cli.range.is_some()))
+        })
+    }
+
+    /// Helix mode's `=`: the one selection formatted, by the project's own
+    /// formatter where it stands in for the server's and takes a range
+    /// (Prettier), else by the server's range formatting. What cannot be
+    /// done is said in the status bar, as Helix says it, and nothing else is
+    /// formatted in its place: `:format` does the file.
+    pub(in crate::workspace) fn format_selection(
+        &mut self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) {
+        let say = |text: String, cx: &mut Context<Self>| {
+            editor.update(cx, |e, cx| e.vim_say(text, true, cx));
+        };
+        let ranges = editor.update(cx, |e, cx| e.selection_ranges(cx));
+        let [range] = &ranges[..] else {
+            return say("= formats one selection at a time".into(), cx);
+        };
+        let Some(path) = editor.read(cx).path(cx) else {
+            return say(NO_RANGE_FORMATTING.into(), cx);
+        };
+        if self.formats_ranges(&path, cx) {
+            // Nothing selected (the row after the final line break) would be
+            // the whole file here.
+            if range.is_empty() {
+                return;
+            }
+            let purpose = Purpose::Reformat(Some(range.clone()));
+            return self.reformat(editor, purpose, cx);
+        }
+        // The server's copy of the text first.
+        let document = editor.read(cx).document.clone();
+        self.smart_document_changed(&document, cx);
+        let wanted = method::<RangeFormatting>();
+        let located = self
+            .serving(&path, wanted)
+            .filter(|ix| self.smart.servers[*ix].client.provides(wanted))
+            .and_then(|ix| self.locate_at(ix, editor, Some(range.start), cx));
+        let Some(located) = located else {
+            return say(NO_RANGE_FORMATTING.into(), cx);
+        };
+        let (server, asked) = (located.server, located.version);
+        let enc = self.encoding_of(server);
+        let (options, end) = {
+            let buffer = &document.read(cx).buffer;
+            (
+                formatting_options(buffer.indent),
+                sent(buffer, range.end, enc),
+            )
+        };
+        let editor = editor.downgrade();
+        self.request::<RangeFormatting>(
+            server,
+            lsp::DocumentRangeFormattingParams {
+                text_document: lsp::TextDocumentIdentifier { uri: located.uri },
+                range: lsp::Range {
+                    start: located.position,
+                    end,
+                },
+                options,
+                work_done_progress_params: no_progress(),
+            },
+            move |this, answer, cx| {
+                let Some(editor) = editor.upgrade() else {
+                    return;
+                };
+                if let Err(e) = &answer {
+                    let why = e.message.lines().next().unwrap_or_default();
+                    let text = format!("The selection was not formatted: {why}");
+                    editor.update(cx, |e, cx| e.vim_say(text, true, cx));
+                    return;
+                }
+                this.formatted(&editor, server, answer, asked, cx);
+            },
+        );
     }
 
     /// The running, ready server of the row `server` on `path`.
@@ -675,5 +770,20 @@ mod tests {
         // A value Fleet does not have leaves the default.
         let odd = settings(serde_json::json!({"prettier.mode": "Sometimes"}));
         assert_eq!(row_settings(prettier, &odd).mode, Mode::Auto);
+        // A row whose mode is a boolean key (Fleet's `go.imports`), with no
+        // glob key: the row's glob is its default.
+        let imports = weep_lang::formatters::formatter("goimports").unwrap();
+        assert_eq!(row_settings(imports, &none).mode, Mode::Disabled);
+        let on = settings(serde_json::json!({"go.imports": true}));
+        let s = row_settings(imports, &on);
+        assert_eq!(s.mode, Mode::Enabled);
+        assert!(s
+            .glob
+            .as_ref()
+            .unwrap()
+            .matches(root, Path::new("/w/cmd/a.go")));
+        assert!(!s.glob.unwrap().matches(root, Path::new("/w/go.mod")));
+        let text = settings(serde_json::json!({"go.imports": "Enabled"}));
+        assert_eq!(row_settings(imports, &text).mode, Mode::Disabled);
     }
 }

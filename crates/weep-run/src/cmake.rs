@@ -9,9 +9,12 @@
 //! reads it).
 
 use crate::cargo::{CargoTarget, DebugBuild, Selector};
-use crate::config::{Command, RunConfig};
+use crate::config::{expand_variables, Command, RunConfig};
+use crate::testing::cc::cover;
 use serde_json::Value;
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
+use weep_cargo::BuildTool;
 use weep_cmake::{rows, Action, Call};
 
 pub use weep_cmake::rows::{is_row, CMAKE, CTEST};
@@ -49,6 +52,63 @@ pub fn row_command(
     let call = rows::call(&config.kind, &config.name, &fields(config, x), root)?;
     let program = weep_cmake::launcher::program().display().to_string();
     Ok((program, call.to_args(), call.display()))
+}
+
+/// The CMake build tool with its coverage ([`cover::COVERER`], which
+/// resolves rows and so lives here): what the app finds by `name`.
+pub fn build_tool(name: &str) -> Option<Arc<BuildTool>> {
+    static TOOL: LazyLock<Arc<BuildTool>> = LazyLock::new(|| {
+        Arc::new(BuildTool {
+            coverage: Some(cover::COVERER),
+            ..weep_cmake::CMAKE
+        })
+    });
+    (name == TOOL.id).then(|| TOOL.clone())
+}
+
+/// `config` with its places absolute and Fleet's variables expanded, for a
+/// reader that has the row and not the workspace at `root` (a coverage
+/// run's, which starts in the project's folder). A row of another type
+/// comes back as it is.
+pub fn rooted(config: &RunConfig, root: &Path) -> RunConfig {
+    let mut out = config.clone();
+    if !is_row(&config.kind) {
+        return out;
+    }
+    let absolute = |text: &str| {
+        let text = expand_variables(text, root, None);
+        root.join(text).display().to_string()
+    };
+    for key in ["project", "file"] {
+        if let Some(Value::String(place)) = out.rest.get_mut(key) {
+            if !place.is_empty() {
+                *place = absolute(place);
+            }
+        }
+    }
+    for arg in &mut out.args {
+        *arg = expand_variables(arg, root, None);
+    }
+    for value in out.environment.values_mut() {
+        *value = expand_variables(value, root, None);
+    }
+    out.working_dir = Some(absolute(out.working_dir.as_deref().unwrap_or("")));
+    out.environment_file = out.environment_file.as_deref().map(absolute);
+    // The project the row leaves unsaid is the workspace's, or the file's.
+    if out.kind == CTEST || out.rest.get("file").is_none() {
+        let unsaid = out.rest.get("project").and_then(Value::as_str);
+        if unsaid.is_none_or(str::is_empty) {
+            out.rest
+                .insert("project".into(), Value::String(root.display().to_string()));
+        }
+    } else if out.rest.get("project").is_none() {
+        let file = out.rest.get("file").and_then(Value::as_str).map(Path::new);
+        if let Some(top) = file.and_then(|f| weep_cmake::top_source(root, f)) {
+            out.rest
+                .insert("project".into(), Value::String(top.display().to_string()));
+        }
+    }
+    out
 }
 
 /// The launcher's call a resolved command makes, if it is one.
@@ -91,6 +151,33 @@ mod tests {
 
     fn row(value: Value) -> RunConfig {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_rooted_row_resolves_the_same_from_anywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app/src")).unwrap();
+        std::fs::write(root.join("app/CMakeLists.txt"), "project(x)\n").unwrap();
+        std::fs::write(root.join("app/src/t.cpp"), "").unwrap();
+        for value in [
+            serde_json::json!({"type": "weep.cmake", "name": "t", "target": "t",
+                "project": "app", "args": ["$PROJECT_DIR$/x"], "workingDir": "app"}),
+            serde_json::json!({"type": "weep.cmake", "name": "t", "file": "app/src/t.cpp"}),
+            serde_json::json!({"type": "weep.ctest", "name": "t", "project": "app"}),
+        ] {
+            let config = row(value);
+            let there = config.command(root, None).unwrap();
+            let elsewhere = rooted(&config, root)
+                .command(&root.join("app"), None)
+                .unwrap();
+            assert_eq!(elsewhere.args, there.args);
+            assert_eq!(elsewhere.cwd, there.cwd);
+        }
+        let other = row(serde_json::json!({"type": "command", "name": "c", "program": "x"}));
+        assert_eq!(rooted(&other, root), other);
+        assert!(build_tool("cmake").unwrap().coverage.is_some());
+        assert!(build_tool("cargo").is_none());
     }
 
     #[test]

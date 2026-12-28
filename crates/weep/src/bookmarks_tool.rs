@@ -20,10 +20,23 @@
 //! The tui skin: `▾ ◆ name  dir  2` per file, `  ■ 12: text` per bookmark
 //! (an invalid one dim), the selected row filled; the field after the
 //! line's number while renaming.
+//!
+//! The leftovers (2026-12-24). A bookmark with a mnemonic shows it where
+//! the icon is: WEEP's chip ([`mnemonic_chip`]: the character on the
+//! bookmark's yellow), in the tui skin the character on a yellow cell.
+//! Lists (`bookmarks::Lists`): while the workspace has its first list
+//! alone the tool is as above. With a second one each list is a foldable
+//! row over its files (the folder icon, its name in semibold, "default"
+//! after the default one's, the count's badge; tui `▾ ≡ name  default  3`),
+//! the files and bookmarks one step further in. F2 on a list's row renames
+//! it in place, Delete deletes it (the workspace asks when it holds
+//! bookmarks); the rows' menus hold New List, Rename List, Set as Default
+//! List, Delete List and, on a bookmark, Move to List. A new list's name is
+//! typed in a row of its own at the end. What the rows are is [`rows`].
 
 use crate::actions::PopupCancel;
 use crate::assets::{file_icon, icon};
-use crate::bookmarks::{row_text, BookmarkStore, FileBookmarks};
+use crate::bookmarks::{row_text, BookmarkList, BookmarkStore, FileBookmarks};
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
 use crate::input::{InputEvent, TextInput};
@@ -53,24 +66,68 @@ pub enum BookmarksToolEvent {
         at: Point<Pixels>,
         entries: Rc<RefCell<Vec<MenuEntry>>>,
     },
+    /// Delete this list; the workspace asks first when it holds bookmarks.
+    DeleteList { id: u64 },
 }
 
 /// A line's text from an open document (the workspace sets it; the disk
 /// otherwise).
 pub type LineSource = Rc<dyn Fn(&Path, usize, &App) -> Option<String>>;
 
+/// A row's identity across changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RowKey {
+    /// The list's id; 0 while lists do not show.
+    pub list: u64,
+    /// The file, for a file's row and a bookmark's.
+    pub path: Option<PathBuf>,
+    /// The bookmark's id (`Bookmark::id`, `Invalid::id`).
+    pub mark: Option<u64>,
+}
+
+impl RowKey {
+    fn list(list: u64) -> RowKey {
+        RowKey {
+            list,
+            path: None,
+            mark: None,
+        }
+    }
+
+    fn file(list: u64, path: &Path) -> RowKey {
+        RowKey {
+            list,
+            path: Some(path.to_path_buf()),
+            mark: None,
+        }
+    }
+}
+
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
+    /// A list, shown only while the workspace has more than one.
+    List {
+        id: u64,
+        name: String,
+        count: usize,
+        folded: bool,
+        /// New bookmarks go to it.
+        default: bool,
+    },
     File {
+        list: u64,
         path: PathBuf,
         name: String,
         /// The folder relative to the root; `None` at the root.
         dir: Option<String>,
         count: usize,
         folded: bool,
+        /// Under a list's row: one step further in.
+        nested: bool,
     },
     Mark {
+        list: u64,
         path: PathBuf,
         /// The bookmark's id (`Bookmark::id`, `Invalid::id`).
         id: u64,
@@ -79,82 +136,216 @@ pub enum Row {
         text: String,
         /// Its line was deleted.
         invalid: bool,
+        mnemonic: Option<char>,
+        nested: bool,
     },
+    /// The field a new list's name is typed in, after every other row.
+    NewList,
 }
 
 impl Row {
-    /// The row's identity across changes: the file, and the id for a
-    /// bookmark.
-    pub fn key(&self) -> (PathBuf, Option<u64>) {
+    pub fn key(&self) -> RowKey {
         match self {
-            Row::File { path, .. } => (path.clone(), None),
-            Row::Mark { path, id, .. } => (path.clone(), Some(*id)),
+            Row::List { id, .. } => RowKey::list(*id),
+            Row::File { list, path, .. } => RowKey::file(*list, path),
+            Row::Mark { list, path, id, .. } => RowKey {
+                list: *list,
+                path: Some(path.clone()),
+                mark: Some(*id),
+            },
+            Row::NewList => RowKey::list(u64::MAX),
         }
     }
 }
 
-/// The rows for `files` (the store's, under `root`): a file row, then its
-/// bookmarks in line order unless folded, the invalid ones among them by
-/// the line they were on.
+/// A workspace's lists as the tool groups by them (`bookmarks::Lists`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Groups {
+    pub lists: Vec<BookmarkList>,
+    /// The default list's id.
+    pub default: u64,
+    /// Whether lists show: false with the first list alone.
+    pub shown: bool,
+}
+
+impl Groups {
+    /// The workspace's first list alone, unshown.
+    pub fn one() -> Groups {
+        Groups {
+            lists: vec![BookmarkList {
+                id: 0,
+                name: String::new(),
+            }],
+            default: 0,
+            shown: false,
+        }
+    }
+
+    /// The list a bookmark in the lists `ids` is shown in.
+    fn resolve(&self, ids: &[u64]) -> u64 {
+        crate::bookmarks::resolve(&self.lists, ids)
+    }
+}
+
+/// The rows for `files` (the store's, under `root`). While lists do not
+/// show: a file row, then its bookmarks in line order unless folded, the
+/// invalid ones among them by the line they were on. While they show: a
+/// row per list in the order they were made, with the count of its
+/// bookmarks, then unless folded the same rows for the bookmarks in it (a
+/// file under each list that holds one of its bookmarks).
 pub fn rows(
     files: &[FileBookmarks],
     root: &Path,
-    folded: &HashSet<PathBuf>,
+    groups: &Groups,
+    folded: &HashSet<RowKey>,
     mut text: impl FnMut(&Path, usize) -> Option<String>,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
-    for f in files {
-        let path = &f.path;
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.display().to_string());
-        let dir = path
-            .parent()
-            .and_then(|d| d.strip_prefix(root).ok())
-            .map(|d| d.to_string_lossy().replace('\\', "/"))
-            .filter(|d| !d.is_empty());
-        let is_folded = folded.contains(path);
-        rows.push(Row::File {
-            path: path.clone(),
-            name,
-            dir,
-            count: f.valid.len() + f.invalid.len(),
-            folded: is_folded,
-        });
-        if is_folded {
-            continue;
+    let one = [BookmarkList {
+        id: 0,
+        name: String::new(),
+    }];
+    let lists: &[BookmarkList] = if groups.shown { &groups.lists } else { &one };
+    for list in lists {
+        let within = |ids: &[u64]| !groups.shown || groups.resolve(ids) == list.id;
+        if groups.shown {
+            let count: usize = files
+                .iter()
+                .map(|f| {
+                    f.valid.iter().filter(|b| within(&b.lists)).count()
+                        + f.invalid.iter().filter(|b| within(&b.lists)).count()
+                })
+                .sum();
+            let is_folded = folded.contains(&RowKey::list(list.id));
+            rows.push(Row::List {
+                id: list.id,
+                name: list.name.clone(),
+                count,
+                folded: is_folded,
+                default: list.id == groups.default,
+            });
+            if is_folded {
+                continue;
+            }
         }
-        let mut marks: Vec<Row> = f
-            .valid
-            .iter()
-            .map(|b| {
+        for f in files {
+            let path = &f.path;
+            let mut marks: Vec<Row> = Vec::new();
+            for b in f.valid.iter().filter(|b| within(&b.lists)) {
                 let line_text = text(path, b.line);
-                Row::Mark {
+                marks.push(Row::Mark {
+                    list: list.id,
                     path: path.clone(),
                     id: b.id,
                     line: b.line,
                     text: row_text(b.line, b.description.as_deref(), line_text.as_deref()),
                     invalid: false,
-                }
-            })
-            .chain(f.invalid.iter().map(|b| Row::Mark {
+                    mnemonic: b.mnemonic,
+                    nested: groups.shown,
+                });
+            }
+            for b in f.invalid.iter().filter(|b| within(&b.lists)) {
+                marks.push(Row::Mark {
+                    list: list.id,
+                    path: path.clone(),
+                    id: b.id,
+                    line: b.line,
+                    text: row_text(b.line, b.description.as_deref(), Some(&b.text)),
+                    invalid: true,
+                    mnemonic: b.mnemonic,
+                    nested: groups.shown,
+                });
+            }
+            if marks.is_empty() {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            let dir = path
+                .parent()
+                .and_then(|d| d.strip_prefix(root).ok())
+                .map(|d| d.to_string_lossy().replace('\\', "/"))
+                .filter(|d| !d.is_empty());
+            let is_folded = folded.contains(&RowKey::file(list.id, path));
+            rows.push(Row::File {
+                list: list.id,
                 path: path.clone(),
-                id: b.id,
-                line: b.line,
-                text: row_text(b.line, b.description.as_deref(), Some(&b.text)),
-                invalid: true,
-            }))
-            .collect();
-        // Stable: a valid one before an invalid one of the same line.
-        marks.sort_by_key(|r| match r {
-            Row::Mark { line, .. } => *line,
-            Row::File { .. } => 0,
-        });
-        rows.extend(marks);
+                name,
+                dir,
+                count: marks.len(),
+                folded: is_folded,
+                nested: groups.shown,
+            });
+            if is_folded {
+                continue;
+            }
+            // Stable: a valid one before an invalid one of the same line.
+            marks.sort_by_key(|r| match r {
+                Row::Mark { line, .. } => *line,
+                _ => 0,
+            });
+            rows.extend(marks);
+        }
     }
     rows
 }
+
+/// What the field in the list edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Editing {
+    /// A bookmark's description.
+    Description(RowKey),
+    /// A list's name.
+    ListName(u64),
+    /// A list to be made ([`Row::NewList`]).
+    NewList,
+}
+
+impl Editing {
+    /// The row the field is on.
+    fn key(&self) -> RowKey {
+        match self {
+            Editing::Description(key) => key.clone(),
+            Editing::ListName(id) => RowKey::list(*id),
+            Editing::NewList => Row::NewList.key(),
+        }
+    }
+}
+
+/// WEEP's mark of a bookmark with a mnemonic, where the bookmark's icon
+/// is: the character in the background's colour on a rounded square of
+/// the bookmark's yellow, in the icon's box (estimates:
+/// `docs/fleet-probe.md`, "Bookmarks: mnemonics and lists").
+pub fn mnemonic_chip(mnemonic: char, color: gpui::Hsla, theme: &Theme, m: &Metrics) -> gpui::Div {
+    div()
+        .size(px(m.icon_size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size(px(m.icon_size * MNEMONIC_BOX))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(m.icon_size * MNEMONIC_RADIUS))
+                .bg(color)
+                .text_color(theme.background_primary)
+                .text_size(px(m.icon_size * MNEMONIC_FONT))
+                .line_height(px(m.icon_size * MNEMONIC_BOX))
+                .font_weight(FontWeight::BOLD)
+                .child(SharedString::from(mnemonic.to_string())),
+        )
+}
+
+/// The chip's square, its corner radius and its character's size, as
+/// parts of the icon box (estimates; the editor's gutter paints the same).
+pub const MNEMONIC_BOX: f32 = 0.875;
+pub const MNEMONIC_RADIUS: f32 = 0.1875;
+pub const MNEMONIC_FONT: f32 = 0.6875;
 
 fn bind_keys(cx: &mut App) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -169,6 +360,9 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameBookmark, ctx),
     ]);
 }
+
+/// A list's glyph in the tui skin (JetBrains Mono has it).
+const LIST_GLYPH: &str = "≡";
 
 /// The tool with no bookmark (estimate: WEEP's words, after the
 /// Breakpoints tool's).
@@ -188,12 +382,12 @@ pub struct BookmarksTool {
     pub line_source: Option<LineSource>,
     /// Files' lines as last read from disk, with the time they were written.
     disk: HashMap<PathBuf, (Option<SystemTime>, Vec<String>)>,
-    folded: HashSet<PathBuf>,
-    selected: Option<(PathBuf, Option<u64>)>,
+    folded: HashSet<RowKey>,
+    selected: Option<RowKey>,
     /// Where the selection was, for when its row goes.
     selected_ix: usize,
-    /// The bookmark whose description the field edits.
-    renaming: Option<(PathBuf, u64)>,
+    /// What the field edits.
+    renaming: Option<Editing>,
     input: Entity<TextInput>,
     scroll: ScrollHandle,
     tui_scroll: RowScroll,
@@ -259,11 +453,34 @@ impl BookmarksTool {
             return Vec::new();
         };
         let files = store.read(cx).listed(&self.root);
+        let groups = self.groups(cx);
         self.disk.retain(|p, _| files.iter().any(|f| &f.path == p));
-        self.folded.retain(|p| files.iter().any(|f| &f.path == p));
+        self.folded.retain(|k| match &k.path {
+            Some(p) => files.iter().any(|f| &f.path == p),
+            None => groups.lists.iter().any(|l| l.id == k.list),
+        });
         let folded = self.folded.clone();
         let root = self.root.clone();
-        rows(&files, &root, &folded, |p, l| self.line_text(p, l, cx))
+        let mut rows = rows(&files, &root, &groups, &folded, |p, l| {
+            self.line_text(p, l, cx)
+        });
+        if self.renaming == Some(Editing::NewList) {
+            rows.push(Row::NewList);
+        }
+        rows
+    }
+
+    /// The workspace's lists as the rows group by them.
+    fn groups(&self, cx: &App) -> Groups {
+        let Some(store) = BookmarkStore::try_global(cx) else {
+            return Groups::one();
+        };
+        let lists = store.read(cx).lists(&self.root);
+        Groups {
+            lists: lists.all(&self.root),
+            default: lists.default_id(),
+            shown: lists.shown(),
+        }
     }
 
     /// The selected row's index in `rows`: its key's, else the place it
@@ -293,24 +510,26 @@ impl BookmarksTool {
     }
 
     fn set_folded(&mut self, fold: bool, cx: &mut Context<Self>) {
-        let Some((path, _)) = self.selected.clone() else {
+        let Some(key) = self.selected.clone() else {
             return;
         };
+        // A bookmark's row folds its file.
+        let key = RowKey { mark: None, ..key };
         let changed = if fold {
-            self.folded.insert(path.clone())
+            self.folded.insert(key.clone())
         } else {
-            self.folded.remove(&path)
+            self.folded.remove(&key)
         };
         if changed {
-            // The selection goes to the file's row.
-            self.selected = Some((path, None));
+            // The selection goes to the folded row.
+            self.selected = Some(key);
             cx.notify();
         }
     }
 
-    fn toggle_fold(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if !self.folded.remove(path) {
-            self.folded.insert(path.to_path_buf());
+    fn toggle_fold(&mut self, key: &RowKey, cx: &mut Context<Self>) {
+        if !self.folded.remove(key) {
+            self.folded.insert(key.clone());
         }
         cx.notify();
     }
@@ -322,48 +541,81 @@ impl BookmarksTool {
             .and_then(|ix| rows.get(ix).cloned());
         match row {
             Some(Row::Mark { path, line, .. }) => cx.emit(BookmarksToolEvent::Open { path, line }),
-            Some(Row::File { path, .. }) => self.toggle_fold(&path, cx),
-            None => {}
+            Some(row @ (Row::File { .. } | Row::List { .. })) => self.toggle_fold(&row.key(), cx),
+            Some(Row::NewList) | None => {}
         }
     }
 
     fn delete(&mut self, _: &DeleteBookmark, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((path, Some(id))) = self.selected.clone() {
-            remove(&path, id, cx);
+        match self.selected.clone() {
+            Some(RowKey {
+                path: Some(path),
+                mark: Some(id),
+                ..
+            }) => remove(&path, id, cx),
+            Some(RowKey {
+                list, path: None, ..
+            }) if self.groups(cx).lists.len() > 1 => {
+                cx.emit(BookmarksToolEvent::DeleteList { id: list })
+            }
+            _ => {}
         }
     }
 
     fn rename(&mut self, _: &RenameBookmark, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((path, Some(id))) = self.selected.clone() {
-            self.start_rename(path, id, window, cx);
+        match self.selected.clone() {
+            Some(key @ RowKey { mark: Some(_), .. }) => self.start_rename(key, window, cx),
+            Some(RowKey {
+                list, path: None, ..
+            }) => self.start_rename_list(list, window, cx),
+            _ => {}
         }
     }
 
+    /// The field with `text`, selected, on the row of `editing`.
+    fn edit(&mut self, editing: Editing, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| {
+            i.set_text(text, cx);
+            i.select_all(cx);
+        });
+        self.selected = Some(editing.key());
+        self.renaming = Some(editing);
+        self.reveal = true;
+        let handle = self.input.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
     /// The field over the bookmark's label, holding its description.
-    pub fn start_rename(
-        &mut self,
-        path: PathBuf,
-        id: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(store) = BookmarkStore::try_global(cx) else {
+    pub fn start_rename(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(store), Some(path), Some(id)) =
+            (BookmarkStore::try_global(cx), key.path.clone(), key.mark)
+        else {
             return;
         };
         let Some(description) = store.read(cx).description(&path, id) else {
             return;
         };
         let text = description.unwrap_or_default();
-        self.input.update(cx, |i, cx| {
-            i.set_text(&text, cx);
-            i.select_all(cx);
-        });
-        self.selected = Some((path.clone(), Some(id)));
-        self.renaming = Some((path, id));
-        self.reveal = true;
-        let handle = self.input.read(cx).focus_handle(cx);
-        handle.focus(window, cx);
-        cx.notify();
+        self.edit(Editing::Description(key), &text, window, cx);
+    }
+
+    /// The field over a list's name.
+    pub fn start_rename_list(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = self.groups(cx);
+        if !groups.shown {
+            return;
+        }
+        if let Some(list) = groups.lists.iter().find(|l| l.id == id) {
+            let name = list.name.clone();
+            self.edit(Editing::ListName(id), &name, window, cx);
+        }
+    }
+
+    /// `weep/bookmarks/new-list`: a row at the end with the field for the
+    /// new list's name (estimate: the IDEs' default name, "New List").
+    pub fn start_new_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(Editing::NewList, "New List", window, cx);
     }
 
     fn on_input(
@@ -376,10 +628,26 @@ impl BookmarksTool {
         match event {
             InputEvent::Submit { .. } => {
                 let text = input.read(cx).text().to_string();
-                if let (Some((path, id)), Some(store)) =
+                let root = self.root.clone();
+                if let (Some(editing), Some(store)) =
                     (self.renaming.take(), BookmarkStore::try_global(cx))
                 {
-                    store.update(cx, |s, cx| s.set_description(&path, id, &text, cx));
+                    match editing {
+                        Editing::Description(RowKey {
+                            path: Some(path),
+                            mark: Some(id),
+                            ..
+                        }) => store.update(cx, |s, cx| s.set_description(&path, id, &text, cx)),
+                        Editing::Description(_) => {}
+                        Editing::ListName(id) => {
+                            store.update(cx, |s, cx| s.rename_list(&root, id, &text, cx))
+                        }
+                        Editing::NewList => {
+                            let id = store.update(cx, |s, cx| s.create_list(&root, &text, cx));
+                            self.selected = Some(RowKey::list(id));
+                            self.reveal = true;
+                        }
+                    }
                 }
                 self.shell.focus_handle().focus(window, cx);
                 cx.notify();
@@ -403,44 +671,123 @@ impl BookmarksTool {
             Row::Mark { path, line, .. } if count >= 2 => {
                 cx.emit(BookmarksToolEvent::Open { path, line })
             }
-            Row::File { path, .. } if count >= 2 => self.toggle_fold(&path, cx),
+            row @ (Row::File { .. } | Row::List { .. }) if count >= 2 => {
+                self.toggle_fold(&row.key(), cx)
+            }
             _ => {}
         }
     }
 
-    /// The row menu (estimate: WEEP's words): Rename Bookmark, Delete
-    /// Bookmark on a bookmark; nothing on a file.
+    /// The row menu (estimate: WEEP's words). On a bookmark: Rename
+    /// Bookmark, Move to List (a submenu of the other lists, while lists
+    /// show), New List, Delete Bookmark. On a list: Rename List, Set as
+    /// Default List, New List, Delete List. On a file: New List.
     fn menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.select(ix, cx);
-        let Some((path, Some(id))) = self.selected.clone() else {
+        let Some(key) = self.selected.clone() else {
             return;
         };
+        let groups = self.groups(cx);
         let entity = cx.entity();
-        let item = |label: &'static str, f: crate::menu::SelectFn| {
+        let item = |label: &str, enabled: bool, f: crate::menu::SelectFn| {
             MenuEntry::Item(MenuItem {
-                label: label.into(),
+                label: SharedString::from(label.to_string()),
                 shortcut: None,
                 action: Box::new(PopupCancel),
-                enabled: true,
+                enabled,
                 on_select: Some(f),
                 icon: None,
                 extra: Default::default(),
             })
         };
-        let rename_path = path.clone();
-        let entries = vec![
+        let new_list = {
+            let entity = entity.clone();
             item(
-                "Rename Bookmark",
-                Rc::new(move |window, cx| {
-                    let path = rename_path.clone();
-                    entity.update(cx, |t, cx| t.start_rename(path, id, window, cx));
-                }),
-            ),
-            item(
-                "Delete Bookmark",
-                Rc::new(move |_, cx| remove(&path, id, cx)),
-            ),
-        ];
+                "New List",
+                true,
+                Rc::new(move |window, cx| entity.update(cx, |t, cx| t.start_new_list(window, cx))),
+            )
+        };
+        let root = self.root.clone();
+        let entries = match (key.path.clone(), key.mark) {
+            (Some(path), Some(id)) => {
+                let mut entries = vec![{
+                    let (entity, key) = (entity.clone(), key.clone());
+                    item(
+                        "Rename Bookmark",
+                        true,
+                        Rc::new(move |window, cx| {
+                            let key = key.clone();
+                            entity.update(cx, |t, cx| t.start_rename(key, window, cx));
+                        }),
+                    )
+                }];
+                if groups.shown {
+                    let lists = groups
+                        .lists
+                        .iter()
+                        .map(|l| {
+                            let (path, to) = (path.clone(), l.id);
+                            item(
+                                &l.name,
+                                l.id != key.list,
+                                Rc::new(move |_, cx| {
+                                    if let Some(store) = BookmarkStore::try_global(cx) {
+                                        store.update(cx, |s, cx| s.move_to_list(&path, id, to, cx));
+                                    }
+                                }),
+                            )
+                        })
+                        .collect();
+                    entries.push(MenuEntry::Submenu {
+                        label: "Move to List".into(),
+                        entries: lists,
+                        filter: None,
+                    });
+                }
+                entries.push(new_list);
+                entries.push(item(
+                    "Delete Bookmark",
+                    true,
+                    Rc::new(move |_, cx| remove(&path, id, cx)),
+                ));
+                entries
+            }
+            (None, _) if groups.shown => {
+                let list = key.list;
+                let rename = entity.clone();
+                let delete = entity.clone();
+                vec![
+                    item(
+                        "Rename List",
+                        true,
+                        Rc::new(move |window, cx| {
+                            rename.update(cx, |t, cx| t.start_rename_list(list, window, cx))
+                        }),
+                    ),
+                    item(
+                        "Set as Default List",
+                        groups.default != list,
+                        Rc::new(move |_, cx| {
+                            if let Some(store) = BookmarkStore::try_global(cx) {
+                                store.update(cx, |s, cx| s.set_default_list(&root, list, cx));
+                            }
+                        }),
+                    ),
+                    new_list,
+                    item(
+                        "Delete List",
+                        groups.lists.len() > 1,
+                        Rc::new(move |_, cx| {
+                            delete.update(cx, |_, cx| {
+                                cx.emit(BookmarksToolEvent::DeleteList { id: list })
+                            })
+                        }),
+                    ),
+                ]
+            }
+            _ => vec![new_list],
+        };
         cx.emit(BookmarksToolEvent::Menu {
             at,
             entries: Rc::new(RefCell::new(entries)),
@@ -495,8 +842,7 @@ impl Render for BookmarksTool {
             return root.child(empty);
         }
         // A bookmark gone while renamed ends the rename.
-        if let Some((path, id)) = &self.renaming {
-            let key = (path.clone(), Some(*id));
+        if let Some(key) = self.renaming.as_ref().map(Editing::key) {
             if !rows.iter().any(|r| r.key() == key) {
                 self.renaming = None;
             }
@@ -547,141 +893,203 @@ impl BookmarksTool {
             }
         }
         let anchor = self.shell.anchor.clone();
-        let renaming = self.renaming.clone();
-        let children: Vec<AnyElement> =
-            rows.into_iter()
-                .enumerate()
-                .map(|(ix, row)| {
-                    let is_selected = selected == Some(ix);
-                    let click = entity.clone();
-                    let menu = entity.clone();
-                    let inner = div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .rounded(px(m.tree_row_radius))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .gap(px(m.tree_icon_gap))
-                        .pr(px(m.search_badge_right))
-                        .when(is_selected && focused, |d| d.bg(theme.list_bg_focused))
-                        .when(is_selected && !focused, |d| d.bg(theme.list_bg_selected))
-                        .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)));
-                    let inner = match &row {
-                        Row::File {
-                            path,
-                            name,
-                            dir,
-                            count,
-                            folded,
-                        } => {
-                            let fold = entity.clone();
-                            let path = path.clone();
+        let renaming = self.renaming.as_ref().map(Editing::key);
+        // A list's rows lie one step further in: an icon and its gap, so a
+        // file's chevron stands under its list's icon.
+        let step = |nested: bool| {
+            if nested {
+                m.icon_size + m.tree_icon_gap
+            } else {
+                0.
+            }
+        };
+        let children: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let is_selected = selected == Some(ix);
+                let click = entity.clone();
+                let menu = entity.clone();
+                let inner = div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .rounded(px(m.tree_row_radius))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .gap(px(m.tree_icon_gap))
+                    .pr(px(m.search_badge_right))
+                    .when(is_selected && focused, |d| d.bg(theme.list_bg_focused))
+                    .when(is_selected && !focused, |d| d.bg(theme.list_bg_selected))
+                    .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)));
+                let editing = renaming.as_ref() == Some(&row.key());
+                let field = || {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(m.search_result_row - 2. * m.search_result_fill_inset))
+                        .child(self.input.clone())
+                };
+                let chevron = |folded: bool, key: RowKey| {
+                    let fold = entity.clone();
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "bookmark-chevron".into(),
+                            ix as u64,
+                        ))
+                        .flex_shrink_0()
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            fold.update(cx, |t, cx| t.toggle_fold(&key, cx));
+                        })
+                        .child(icon(
+                            if folded {
+                                "expui/general/chevronRight"
+                            } else {
+                                "expui/general/chevronDown"
+                            },
+                            m.icon_size,
+                            theme.icon_secondary,
+                        ))
+                };
+                let inner = match &row {
+                    Row::List {
+                        name,
+                        count,
+                        folded,
+                        default,
+                        ..
+                    } => {
+                        let inner = inner
+                            .pl(px(m.search_result_chevron_x))
+                            .child(chevron(*folded, row.key()))
+                            .child(icon(
+                                "expui/nodes/folder",
+                                m.icon_size,
+                                theme.icon_secondary,
+                            ));
+                        if editing {
+                            inner.child(field())
+                        } else {
                             inner
-                                .pl(px(m.search_result_chevron_x))
                                 .child(
                                     div()
-                                        .id(ElementId::NamedInteger(
-                                            "bookmark-chevron".into(),
-                                            ix as u64,
-                                        ))
-                                        .flex_shrink_0()
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            fold.update(cx, |t, cx| t.toggle_fold(&path, cx));
-                                        })
-                                        .child(icon(
-                                            if *folded {
-                                                "expui/general/chevronRight"
-                                            } else {
-                                                "expui/general/chevronDown"
-                                            },
-                                            m.icon_size,
-                                            theme.icon_secondary,
-                                        )),
-                                )
-                                .child(icon(file_icon(name), m.icon_size, theme.icon_secondary))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .text_color(theme.list_text)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(SharedString::from(name.clone())),
                                 )
-                                .children(dir.clone().map(|d| {
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_color(theme.list_text_secondary)
-                                        .child(crate::label::fitted(d))
-                                }))
+                                .when(*default, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(theme.list_text_secondary)
+                                            .child("default"),
+                                    )
+                                })
                                 .child(div().flex_1().min_w_0())
                                 .child(badge(*count, &theme, &m))
                         }
-                        Row::Mark {
-                            path,
-                            id,
-                            line,
-                            text,
-                            invalid,
-                        } => {
-                            let editing = renaming.as_ref() == Some(&(path.clone(), *id));
-                            let (icon_color, text_color) = if *invalid {
-                                (theme.icon_secondary, theme.text_tertiary)
-                            } else {
-                                (theme.icon_yellow, theme.list_text)
-                            };
-                            let inner = inner.pl(px(m.search_result_line_x)).child(icon(
-                                "expui/gutter/bookmark",
-                                m.icon_size,
-                                icon_color,
-                            ));
-                            if editing {
-                                inner
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(text_color)
-                                            .child(SharedString::from(format!("{}:", line + 1))),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .h(px(m.search_result_row
-                                                - 2. * m.search_result_fill_inset))
-                                            .child(self.input.clone()),
-                                    )
-                            } else {
-                                inner.child(
+                    }
+                    Row::NewList => inner
+                        .pl(px(m.search_result_chevron_x
+                            + m.icon_size
+                            + m.tree_icon_gap))
+                        .child(icon(
+                            "expui/nodes/folder",
+                            m.icon_size,
+                            theme.icon_secondary,
+                        ))
+                        .child(field()),
+                    Row::File {
+                        name,
+                        dir,
+                        count,
+                        folded,
+                        nested,
+                        ..
+                    } => inner
+                        .pl(px(m.search_result_chevron_x + step(*nested)))
+                        .child(chevron(*folded, row.key()))
+                        .child(icon(file_icon(name), m.icon_size, theme.icon_secondary))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.list_text)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(SharedString::from(name.clone())),
+                        )
+                        .children(dir.clone().map(|d| {
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_color(theme.list_text_secondary)
+                                .child(crate::label::fitted(d))
+                        }))
+                        .child(div().flex_1().min_w_0())
+                        .child(badge(*count, &theme, &m)),
+                    Row::Mark {
+                        line,
+                        text,
+                        invalid,
+                        mnemonic,
+                        nested,
+                        ..
+                    } => {
+                        let (icon_color, text_color) = if *invalid {
+                            (theme.icon_secondary, theme.text_tertiary)
+                        } else {
+                            (theme.icon_yellow, theme.list_text)
+                        };
+                        let inner = inner.pl(px(m.search_result_line_x + step(*nested))).child(
+                            match mnemonic {
+                                Some(c) => {
+                                    mnemonic_chip(*c, icon_color, &theme, &m).into_any_element()
+                                }
+                                None => icon("expui/gutter/bookmark", m.icon_size, icon_color)
+                                    .into_any_element(),
+                            },
+                        );
+                        if editing {
+                            inner
+                                .child(
                                     div()
-                                        .min_w_0()
-                                        .overflow_hidden()
+                                        .flex_shrink_0()
                                         .text_color(text_color)
-                                        .child(SharedString::from(text.clone())),
+                                        .child(SharedString::from(format!("{}:", line + 1))),
                                 )
-                            }
+                                .child(field())
+                        } else {
+                            inner.child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_color(text_color)
+                                    .child(SharedString::from(text.clone())),
+                            )
                         }
-                    };
-                    div()
-                        .id(ElementId::NamedInteger("bookmark-row".into(), ix as u64))
-                        .h(px(m.search_result_row))
-                        .py(px(m.search_result_fill_inset))
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .on_click(move |e, _, cx| {
-                            let count = e.click_count();
-                            click.update(cx, |t, cx| t.click(ix, count, cx))
-                        })
-                        .on_mouse_down(MouseButton::Right, move |e, _, cx| {
-                            let at = e.position;
-                            menu.update(cx, |t, cx| t.menu(ix, at, cx));
-                        })
-                        .when(selected == Some(ix), |d| d.child(anchor.child()))
-                        .child(inner)
-                        .into_any_element()
-                })
-                .collect();
+                    }
+                };
+                div()
+                    .id(ElementId::NamedInteger("bookmark-row".into(), ix as u64))
+                    .h(px(m.search_result_row))
+                    .py(px(m.search_result_fill_inset))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .on_click(move |e, _, cx| {
+                        let count = e.click_count();
+                        click.update(cx, |t, cx| t.click(ix, count, cx))
+                    })
+                    .on_mouse_down(MouseButton::Right, move |e, _, cx| {
+                        let at = e.position;
+                        menu.update(cx, |t, cx| t.menu(ix, at, cx));
+                    })
+                    .when(selected == Some(ix), |d| d.child(anchor.child()))
+                    .child(inner)
+                    .into_any_element()
+            })
+            .collect();
         div()
             .id("bookmarks")
             .size_full()
@@ -717,7 +1125,7 @@ impl BookmarksTool {
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
         let anchor = self.shell.anchor.clone();
-        let renaming = self.renaming.clone();
+        let renaming = self.renaming.as_ref().map(Editing::key);
         let mark = |text: String, color| {
             div()
                 .w(px(cell.w))
@@ -758,66 +1166,133 @@ impl BookmarksTool {
                         menu.update(cx, |t, cx| t.menu(ix, at, cx));
                     })
                     .when(is_selected, |d| d.child(anchor.child()));
+                let editing = renaming.as_ref() == Some(&row.key());
+                let field = || {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(cell.h))
+                        .bg(theme.input_bg)
+                        .child(self.input.clone())
+                };
+                let blank = |n: usize| div().w(cell.cols(n)).flex_shrink_0();
+                let count_cells = |count: usize| {
+                    div()
+                        .flex_shrink_0()
+                        .text_color(theme.text_tertiary)
+                        .child(SharedString::from(count.to_string()))
+                };
                 match row {
+                    // `▾ ≡ name  default  3`.
+                    Row::List {
+                        name,
+                        count,
+                        folded,
+                        default,
+                        ..
+                    } => {
+                        let base = base
+                            .child(mark(
+                                if folded { "▸" } else { "▾" }.into(),
+                                theme.icon_secondary,
+                            ))
+                            .child(blank(1))
+                            .child(mark(LIST_GLYPH.into(), theme.icon_secondary))
+                            .child(blank(1));
+                        if editing {
+                            base.child(field()).into_any_element()
+                        } else {
+                            base.child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_color(theme.list_text)
+                                    .child(SharedString::from(name)),
+                            )
+                            .when(default, |d| {
+                                d.child(
+                                    div()
+                                        .ml(cell.cols(2))
+                                        .flex_shrink_0()
+                                        .text_color(theme.text_tertiary)
+                                        .child("default"),
+                                )
+                            })
+                            .child(div().flex_1().min_w(px(cell.w)))
+                            .child(count_cells(count))
+                            .child(blank(1))
+                            .into_any_element()
+                        }
+                    }
+                    Row::NewList => base
+                        .child(blank(2))
+                        .child(mark(LIST_GLYPH.into(), theme.icon_secondary))
+                        .child(blank(1))
+                        .child(field())
+                        .into_any_element(),
                     Row::File {
                         name,
                         dir,
                         count,
                         folded,
+                        nested,
                         ..
                     } => {
                         let (glyph, color) = skin::file_glyph(&name, &theme);
-                        base.child(mark(
-                            if folded { "▸" } else { "▾" }.into(),
-                            theme.icon_secondary,
-                        ))
-                        // `▾ ◆ name`: a blank cell between the chevron and
-                        // the file's glyph, as the Symbols tool's rows have.
-                        .child(div().w(px(cell.w)).flex_shrink_0())
-                        .child(mark(glyph.into(), color))
-                        .child(div().w(px(cell.w)).flex_shrink_0())
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_color(theme.list_text)
-                                .child(SharedString::from(name)),
-                        )
-                        .children(dir.map(|d| {
-                            div()
-                                .ml(cell.cols(2))
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_color(theme.text_tertiary)
-                                .child(SharedString::from(d))
-                        }))
-                        .child(div().flex_1().min_w(px(cell.w)))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.text_tertiary)
-                                .child(SharedString::from(count.to_string())),
-                        )
-                        .child(div().w(px(cell.w)).flex_shrink_0())
-                        .into_any_element()
+                        base.child(blank(if nested { 2 } else { 0 }))
+                            .child(mark(
+                                if folded { "▸" } else { "▾" }.into(),
+                                theme.icon_secondary,
+                            ))
+                            // `▾ ◆ name`: a blank cell between the chevron and
+                            // the file's glyph, as the Symbols tool's rows have.
+                            .child(blank(1))
+                            .child(mark(glyph.into(), color))
+                            .child(blank(1))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_color(theme.list_text)
+                                    .child(SharedString::from(name)),
+                            )
+                            .children(dir.map(|d| {
+                                div()
+                                    .ml(cell.cols(2))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_color(theme.text_tertiary)
+                                    .child(SharedString::from(d))
+                            }))
+                            .child(div().flex_1().min_w(px(cell.w)))
+                            .child(count_cells(count))
+                            .child(blank(1))
+                            .into_any_element()
                     }
                     Row::Mark {
-                        path,
-                        id,
                         line,
                         text,
                         invalid,
+                        mnemonic,
+                        nested,
+                        ..
                     } => {
-                        let editing = renaming.as_ref() == Some(&(path, id));
                         let (glyph_color, text_color) = if invalid {
                             (theme.text_tertiary, theme.text_tertiary)
                         } else {
                             (theme.icon_yellow, theme.list_text)
                         };
                         let base = base
-                            .child(div().w(cell.cols(2)).flex_shrink_0())
-                            .child(mark(crate::bookmarks::GLYPH.into(), glyph_color))
-                            .child(div().w(px(cell.w)).flex_shrink_0());
+                            .child(blank(if nested { 4 } else { 2 }))
+                            .child(match mnemonic {
+                                // The character on a cell of the bookmark's yellow.
+                                Some(c) => mark(c.to_string(), theme.background_primary)
+                                    .bg(glyph_color)
+                                    .flex()
+                                    .justify_center(),
+                                None => mark(crate::bookmarks::GLYPH.into(), glyph_color),
+                            })
+                            .child(blank(1));
                         if editing {
                             base.child(
                                 div()
@@ -825,14 +1300,7 @@ impl BookmarksTool {
                                     .text_color(text_color)
                                     .child(SharedString::from(format!("{}: ", line + 1))),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(cell.h))
-                                    .bg(theme.input_bg)
-                                    .child(self.input.clone()),
-                            )
+                            .child(field())
                             .into_any_element()
                         } else {
                             base.child(
@@ -875,84 +1343,218 @@ mod tests {
 
     fn mark(path: &str, id: u64, line: usize, text: &str, invalid: bool) -> Row {
         Row::Mark {
+            list: 0,
             path: PathBuf::from(path),
             id,
             line,
             text: text.into(),
             invalid,
+            mnemonic: None,
+            nested: false,
+        }
+    }
+
+    fn bookmark(id: u64, line: usize, description: Option<&str>) -> Bookmark {
+        Bookmark {
+            id,
+            line,
+            description: description.map(Into::into),
+            mnemonic: None,
+            lists: Vec::new(),
+        }
+    }
+
+    fn files() -> Vec<FileBookmarks> {
+        vec![
+            FileBookmarks {
+                path: PathBuf::from("/w/main.rs"),
+                valid: vec![bookmark(1, 0, None), bookmark(2, 4, Some("the loop"))],
+                invalid: vec![Invalid {
+                    id: 3,
+                    line: 2,
+                    text: "    gone();".into(),
+                    description: None,
+                    mnemonic: None,
+                    lists: Vec::new(),
+                }],
+            },
+            FileBookmarks {
+                path: PathBuf::from("/w/src/lib.rs"),
+                valid: vec![bookmark(4, 9, None)],
+                invalid: Vec::new(),
+            },
+        ]
+    }
+
+    fn text(_: &Path, line: usize) -> Option<String> {
+        match line {
+            0 => Some("fn main() {".to_string()),
+            4 => Some("    loop {".to_string()),
+            _ => None,
         }
     }
 
     #[test]
     fn rows_read_line_colon_text_grouped_by_file() {
         let root = Path::new("/w");
-        let files = vec![
-            FileBookmarks {
-                path: PathBuf::from("/w/main.rs"),
-                valid: vec![
-                    Bookmark {
-                        id: 1,
-                        line: 0,
-                        description: None,
-                    },
-                    Bookmark {
-                        id: 2,
-                        line: 4,
-                        description: Some("the loop".into()),
-                    },
-                ],
-                invalid: vec![Invalid {
-                    id: 3,
-                    line: 2,
-                    text: "    gone();".into(),
-                    description: None,
-                }],
-            },
-            FileBookmarks {
-                path: PathBuf::from("/w/src/lib.rs"),
-                valid: vec![Bookmark {
-                    id: 4,
-                    line: 9,
-                    description: None,
-                }],
-                invalid: Vec::new(),
-            },
-        ];
-        let text = |_: &Path, line: usize| match line {
-            0 => Some("fn main() {".to_string()),
-            4 => Some("    loop {".to_string()),
-            _ => None,
-        };
-        let got = rows(&files, root, &HashSet::new(), text);
+        let files = files();
+        let got = rows(&files, root, &Groups::one(), &HashSet::new(), text);
         assert_eq!(
             got,
             vec![
                 Row::File {
+                    list: 0,
                     path: PathBuf::from("/w/main.rs"),
                     name: "main.rs".into(),
                     dir: None,
                     count: 3,
                     folded: false,
+                    nested: false,
                 },
                 mark("/w/main.rs", 1, 0, "1: fn main() {", false),
                 mark("/w/main.rs", 3, 2, "3: gone();", true),
                 mark("/w/main.rs", 2, 4, "5: the loop", false),
                 Row::File {
+                    list: 0,
                     path: PathBuf::from("/w/src/lib.rs"),
                     name: "lib.rs".into(),
                     dir: Some("src".into()),
                     count: 1,
                     folded: false,
+                    nested: false,
                 },
                 mark("/w/src/lib.rs", 4, 9, "10: ", false),
             ]
         );
         // A folded file shows its row alone.
-        let folded = HashSet::from([PathBuf::from("/w/main.rs")]);
-        let got = rows(&files, root, &folded, text);
+        let folded = HashSet::from([RowKey::file(0, Path::new("/w/main.rs"))]);
+        let got = rows(&files, root, &Groups::one(), &folded, text);
         assert_eq!(got.len(), 3);
         assert!(matches!(&got[0], Row::File { folded: true, .. }));
-        assert_eq!(got[1].key(), (PathBuf::from("/w/src/lib.rs"), None));
-        assert_eq!(got[2].key(), (PathBuf::from("/w/src/lib.rs"), Some(4)));
+        assert_eq!(got[1].key(), RowKey::file(0, Path::new("/w/src/lib.rs")));
+        assert_eq!(got[2].key().mark, Some(4));
+    }
+
+    /// What a row is, in short: its kind, name or text, count or mnemonic.
+    fn short(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| match r {
+                Row::List {
+                    name,
+                    count,
+                    folded,
+                    default,
+                    ..
+                } => format!(
+                    "L {name} {count}{}{}",
+                    if *default { " default" } else { "" },
+                    if *folded { " folded" } else { "" }
+                ),
+                Row::File {
+                    name,
+                    count,
+                    nested,
+                    ..
+                } => format!("{}F {name} {count}", if *nested { "  " } else { "" }),
+                Row::Mark {
+                    text,
+                    mnemonic,
+                    nested,
+                    ..
+                } => format!(
+                    "{}M {}{text}",
+                    if *nested { "    " } else { "  " },
+                    mnemonic.map(|c| format!("[{c}] ")).unwrap_or_default()
+                ),
+                Row::NewList => "new".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_mnemonic_is_on_its_row_and_no_list_shows_alone() {
+        let mut files = files();
+        files[0].valid[1].mnemonic = Some('3');
+        // A bookmark of a list that is gone lies in the first.
+        files[1].valid[0].lists = vec![77];
+        let got = rows(
+            &files,
+            Path::new("/w"),
+            &Groups::one(),
+            &HashSet::new(),
+            text,
+        );
+        assert_eq!(
+            short(&got),
+            [
+                "F main.rs 3",
+                "  M 1: fn main() {",
+                "  M 3: gone();",
+                "  M [3] 5: the loop",
+                "F lib.rs 1",
+                "  M 10: ",
+            ]
+        );
+    }
+
+    #[test]
+    fn lists_are_groups_with_counts_over_their_files() {
+        let mut files = files();
+        files[0].valid[1].mnemonic = Some('3');
+        // The loop and the invalid one in "Parser"; the rest in the first.
+        files[0].valid[1].lists = vec![8];
+        files[0].invalid[0].lists = vec![8];
+        let groups = Groups {
+            lists: vec![
+                BookmarkList {
+                    id: 5,
+                    name: "w".into(),
+                },
+                BookmarkList {
+                    id: 8,
+                    name: "Parser".into(),
+                },
+                BookmarkList {
+                    id: 9,
+                    name: "Later".into(),
+                },
+            ],
+            default: 8,
+            shown: true,
+        };
+        let root = Path::new("/w");
+        let got = rows(&files, root, &groups, &HashSet::new(), text);
+        assert_eq!(
+            short(&got),
+            [
+                "L w 2",
+                "  F main.rs 1",
+                "    M 1: fn main() {",
+                "  F lib.rs 1",
+                "    M 10: ",
+                "L Parser 2 default",
+                "  F main.rs 2",
+                "    M 3: gone();",
+                "    M [3] 5: the loop",
+                "L Later 0",
+            ]
+        );
+        // One file under two lists: two rows, each its own key.
+        assert_ne!(got[1].key(), got[6].key());
+        // A folded list shows its row alone; a file folded under one list
+        // stays open under the other.
+        let folded = HashSet::from([RowKey::list(5), RowKey::file(5, Path::new("/w/main.rs"))]);
+        let got = rows(&files, root, &groups, &folded, text);
+        assert_eq!(
+            short(&got),
+            [
+                "L w 2 folded",
+                "L Parser 2 default",
+                "  F main.rs 2",
+                "    M 3: gone();",
+                "    M [3] 5: the loop",
+                "L Later 0",
+            ]
+        );
     }
 }

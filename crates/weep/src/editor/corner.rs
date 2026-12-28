@@ -417,6 +417,19 @@ pub(crate) fn track_top(row_bottom: Option<f32>, height: f32) -> f32 {
 /// between them).
 const CLOSE_AFTER_MS: u64 = 300;
 
+/// The tui skin's button that dismisses Reload Projects.
+const TUI_DISMISS: &str = " × ";
+
+/// The tui skin's Reload Projects in an editor `cols` cells wide (an
+/// estimate: in a narrow one the tabs keep the room).
+fn tui_reload_words(cols: f32) -> &'static str {
+    if cols < 60. {
+        " Reload "
+    } else {
+        " Reload Projects "
+    }
+}
+
 impl EditorView {
     /// Reload Projects under the counters while the projects of this file's
     /// workspace are stale: a button that reads them again
@@ -493,6 +506,46 @@ impl EditorView {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The tui skin's Reload Projects, in the frame's top edge left of the
+    /// problems badge, and its width in cells: the words (the font has no
+    /// glyph for it), then a `×` that takes the change as seen.
+    pub(super) fn tui_reload_projects(
+        &self,
+        cell: crate::skin::Cell,
+        theme: &Theme,
+        cx: &App,
+    ) -> Option<(AnyElement, usize)> {
+        let root = stale_root(cx, &self.path(cx)?)?;
+        let words = tui_reload_words(f32::from(self.last_bounds.size.width) / cell.w);
+        let hover = theme.list_bg_hovered;
+        let part = |id: &'static str, text: &'static str, title: &'static str| {
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .h(px(cell.h))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .tooltip(Tooltip::text(title))
+                .child(text)
+        };
+        let run = part(
+            "tui-reload-projects",
+            words,
+            "Reload Projects: the manifests changed on disk",
+        )
+        .text_color(theme.icon_blue)
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::actions::CargoRefresh), cx)
+        });
+        let close = part("tui-reload-projects-close", TUI_DISMISS, "Dismiss")
+            .text_color(theme.text_tertiary)
+            .on_click(move |_, _, cx| set_stale(cx, &root, false));
+        let cols = crate::skin::Cell::text_cols(words) + crate::skin::Cell::text_cols(TUI_DISMISS);
+        let both = div().flex().flex_shrink_0().child(run).child(close);
+        Some((both.into_any_element(), cols))
     }
 
     /// Shuts the popup a moment after the pointer has left the counters and

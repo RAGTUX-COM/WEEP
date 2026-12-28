@@ -28,6 +28,7 @@ use crate::go_test::{self, Module};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use weep_cargo::build::{Coverage, Coverer, FileHits, LineHits};
+use weep_cargo::command::{CargoCommand, Processes, Show};
 
 /// One block of a profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,7 +197,12 @@ fn profile_path() -> PathBuf {
 
 /// Runs `go test` under coverage in `root` with `args` and reads its
 /// profile. Blocking. The tests failing still gives the lines that ran.
-pub fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Coverage, String> {
+pub fn cover(
+    root: &Path,
+    _output: Option<&Path>,
+    args: &[String],
+    processes: &dyn Processes,
+) -> Result<Coverage, String> {
     let modules = go_test::modules_of(root);
     if modules.is_empty() {
         return Err(format!("No go.mod at or above {}", root.display()));
@@ -205,23 +211,17 @@ pub fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Cov
     // The workspace's chosen Go SDK, through the toolchain's resolver as
     // every run's `go`.
     let args = in_workspace_root(root, &modules, cover_args(args, &profile));
-    let mut command = weep_toolchain::command(crate::go::PROGRAM, &args, root);
-    command.current_dir(root).stdin(std::process::Stdio::null());
-    for (key, value) in crate::go::environment() {
-        command.env(key, value);
-    }
-    // No console window on Windows, as every process WEEP starts.
-    weep_toolchain::no_window(&mut command);
-    let output = command
-        .output()
-        .map_err(|e| format!("{}: {e}", crate::go::PROGRAM))?;
+    let command = CargoCommand {
+        program: crate::go::PROGRAM.into(),
+        args,
+        cwd: root.to_path_buf(),
+        env: crate::go::environment(),
+    };
+    let output = processes.run(&command, Show::All);
     let text = std::fs::read_to_string(&profile);
     let _ = std::fs::remove_file(&profile);
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = output?;
+    let said = format!("{}{}", output.stdout, output.stderr);
     let Ok(text) = text else {
         return Err(format!(
             "go test wrote no coverage profile:\n{}",
@@ -232,13 +232,13 @@ pub fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Cov
     let files = file_hits(&blocks, &modules);
     // Nothing measured and the run failed (a package that did not build):
     // `go test`'s words, not an empty table.
-    if files.is_empty() && !output.status.success() {
+    if files.is_empty() && !output.success {
         return Err(format!("go test measured nothing:\n{}", last_words(&said)));
     }
     Ok(Coverage {
         files,
         through: "go test -coverprofile".into(),
-        tests_failed: (!output.status.success()).then(|| failed_words(&said)),
+        tests_failed: (!output.success).then(|| failed_words(&said)),
     })
 }
 

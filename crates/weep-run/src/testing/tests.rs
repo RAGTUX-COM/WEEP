@@ -737,9 +737,7 @@ fn a_listing_names_the_tests_and_a_refused_run_falls_back() {
         node.test.as_ref().unwrap().location,
         Some(Location {
             // As rustc names the file: `a\src\lib.rs` on Windows.
-            path: ["a", "src", "lib.rs"]
-                .join(std::path::MAIN_SEPARATOR_STR)
-                .into(),
+            path: ["a", "src", "lib.rs"].join(std::path::MAIN_SEPARATOR_STR),
             line,
             column: 12
         })
@@ -947,4 +945,105 @@ fn rerun_failed_keeps_the_passed_test_of_a_package_beside_it() {
     );
     let counts = tree.counts();
     assert_eq!((counts.passed, counts.failed, counts.total()), (1, 1, 2));
+}
+
+/// Whether the process `pid` still runs.
+fn alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    return weep_toolchain::job::alive(pid);
+    #[cfg(not(windows))]
+    return unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+}
+
+/// A package whose one test writes its process id into `pid` and sleeps.
+fn slow_package(root: &Path) -> PathBuf {
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let manifest = manifest("slow", "2021") + "\n[workspace]\n";
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "#[test]\nfn sleeps() {\n    println!(\"asleep\");\n    \
+         let pid = std::process::id().to_string();\n    \
+         std::fs::write(\"pid.part\", pid).unwrap();\n    \
+         std::fs::rename(\"pid.part\", \"pid\").unwrap();\n    \
+         std::thread::sleep(std::time::Duration::from_secs(300));\n}\n",
+    )
+    .unwrap();
+    root.join("pid")
+}
+
+/// Waits until `done`; `what` when it takes too long.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(300), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What Stop, closing the window and quitting do to a test run: cargo and
+/// the test binary under it are gone, not cargo alone.
+#[test]
+fn stopping_a_test_run_ends_the_test_binary_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = real(dir.path());
+    let file = slow_package(&root);
+    let plan = TestPlan::new(&cargo(&root, &["test"]), &Setup::default()).unwrap();
+    let mut process = Run::spawn(plan.command(), || {}).unwrap();
+    wait_for("the test starts", || file.is_file());
+    let test: u32 = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert!(alive(test) && alive(process.pid()));
+    process.kill();
+    wait_for("the run ends", || {
+        process.poll();
+        process.exited()
+    });
+    wait_for("the test binary ends", || !alive(test));
+}
+
+/// A coverage run watched and stopped, through cargo's own coverer: its
+/// command and its output are seen while the test runs, the stop ends the
+/// test binary, and no later step (the merge, the export) starts.
+#[test]
+fn a_coverage_run_shows_its_output_and_stops_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = real(dir.path());
+    let file = slow_package(&root);
+    let tools = weep_cargo::coverage::detect(&weep_cargo::coverage::Lookup::for_dir(&root));
+    if let Err(why) = tools.route() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let (watched, worker) = crate::watched(|| {});
+    let folder = root.clone();
+    let job = std::thread::spawn(move || {
+        let args = ["--", "--nocapture"].map(String::from);
+        (weep_cargo::project::COVERER.run)(&folder, None, &args, &worker)
+    });
+    let mut started = Vec::new();
+    let mut said = String::new();
+    wait_for("the test starts", || {
+        for event in watched.poll() {
+            match event {
+                crate::WatchedEvent::Started(command) => started.push(command.display),
+                crate::WatchedEvent::Line(l) | crate::WatchedEvent::Stderr(l) => {
+                    said.push_str(&l);
+                    said.push('\n');
+                }
+            }
+        }
+        assert!(!job.is_finished(), "ended early: {said}");
+        file.is_file() && said.contains("asleep")
+    });
+    assert!(said.contains("Compiling slow"), "{said}");
+    let test: u32 = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert!(alive(test));
+    watched.stop();
+    assert!(job.join().unwrap().is_err());
+    wait_for("the test binary ends", || !alive(test));
+    started.extend(watched.poll().into_iter().filter_map(|e| match e {
+        crate::WatchedEvent::Started(command) => Some(command.display),
+        _ => None,
+    }));
+    assert_eq!(started.len(), 1, "{started:?}");
 }

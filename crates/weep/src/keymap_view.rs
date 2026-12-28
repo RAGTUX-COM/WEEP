@@ -50,16 +50,23 @@
 //! mode, `weep.vim.ctrlKeys`, `weep.vim.lists`, `weep.vim.fields` and the
 //! vimrc live, rebuilt only when what they show changed ([`VimState`]).
 //!
+//! Helix mode's rows are the same with its own engine (`helix_rows.rs`):
+//! its keymaps' bindings (Source "Helix", or "Helix config" for the
+//! config's) with Helix's names as their ids, and the keymap's bindings it
+//! takes marked "Helix takes it".
+//!
 //! Either way the keymap is bound again at once after an edit
 //! (`keymap::reload`), and the tab follows what is bound. In the tui skin
 //! both are drawn on character cells (`docs/tui-skin.md`, "Keymap"). The
 //! rows and entries are `rows.rs`'s plain data.
 
+mod helix_rows;
 mod rows;
 mod vim_rows;
 
+use helix_rows::HelixState;
 pub use rows::{title, Entry, Origin, Row};
-use vim_rows::{VimHears, VimState};
+use vim_rows::VimState;
 
 use crate::actions::{PopupConfirm, PopupDown, PopupPageDown, PopupPageUp, PopupUp};
 use crate::assets::icon;
@@ -132,6 +139,8 @@ pub enum KeymapViewEvent {
     /// Enter or a double click on a vimrc mapping's row: the vimrc opened
     /// (`weep/vim/edit-rc`).
     EditVimRc,
+    /// The same on a row of Helix's config: `weep/helix/edit-config`.
+    EditHelixConfig,
 }
 
 /// The When cell being edited in place.
@@ -169,9 +178,11 @@ pub struct KeymapView {
     /// What of vim mode the entries show, to rebuild them only when it
     /// changed.
     vim: VimState,
+    helix: HelixState,
     _loaded: Subscription,
     _settings: Subscription,
     _vim: Subscription,
+    _helix: Subscription,
 }
 
 impl EventEmitter<KeymapViewEvent> for KeymapView {}
@@ -216,9 +227,26 @@ fn vim_state(cx: &App) -> VimState {
     }
 }
 
-/// The table's entries from the keymap bound now and `vim`: vim's rows
-/// first, the keymap's it hears first marked.
-fn entries_with(vim: &VimState, cx: &App) -> Vec<Entry> {
+/// What of Helix mode the table shows now: nothing while it is off.
+fn helix_state(cx: &App) -> HelixState {
+    if !crate::helix::enabled(cx) {
+        return HelixState::default();
+    }
+    HelixState {
+        on: true,
+        chords: crate::helix::ctrl_chords(cx),
+        lists: crate::vim::lists(cx),
+        bindings: match cx.try_global::<crate::helix::HelixGlobal>() {
+            Some(g) => g.helix.listed(),
+            None => weep_helix::Helix::new().listed(),
+        },
+    }
+}
+
+/// The table's entries from the keymap bound now and `vim` or `helix`
+/// (one modal mode at a time): the mode's rows first, the keymap's it
+/// hears first marked.
+fn entries_with(vim: &VimState, helix: &HelixState, cx: &App) -> Vec<Entry> {
     let platform = Platform::current();
     let mut keymap = rows::entries(
         crate::keymap::ACTION_IDS,
@@ -227,6 +255,12 @@ fn entries_with(vim: &VimState, cx: &App) -> Vec<Entry> {
         &current_keymap(cx),
         platform,
     );
+    if helix.on {
+        helix_rows::mark_overrides(&mut keymap, helix, platform);
+        let mut out = helix_rows::entries(helix, platform);
+        out.extend(keymap);
+        return out;
+    }
     if !vim.on {
         return keymap;
     }
@@ -293,11 +327,13 @@ impl KeymapView {
         // are built again only when the vimrc's mappings changed.
         let vim = cx.observe_global::<crate::vim::VimGlobal>(|this, cx| this.follow_vim(cx));
         let style = Style::current(cx);
+        let helix = cx.observe_global::<crate::helix::HelixGlobal>(|this, cx| this.follow_vim(cx));
         let vim_now = vim_state(cx);
+        let helix_now = helix_state(cx);
         let mut view = KeymapView {
             style,
             rows: current_rows(cx),
-            entries: entries_with(&vim_now, cx),
+            entries: entries_with(&vim_now, &helix_now, cx),
             shown: Vec::new(),
             selected: 0,
             hovered: None,
@@ -310,19 +346,23 @@ impl KeymapView {
             when_edit: None,
             scroll: UniformListScrollHandle::new(),
             vim: vim_now,
+            helix: helix_now,
             _loaded: loaded,
             _settings: settings,
             _vim: vim,
+            _helix: helix,
         };
         view.refilter(cx);
         view
     }
 
-    /// The entries built again when what they show of vim mode changed.
+    /// The entries built again when what they show of vim mode or Helix
+    /// mode changed.
     fn follow_vim(&mut self, cx: &mut Context<Self>) {
-        let now = vim_state(cx);
-        if now != self.vim {
+        let (now, helix) = (vim_state(cx), helix_state(cx));
+        if now != self.vim || helix != self.helix {
             self.vim = now;
+            self.helix = helix;
             self.reload(cx);
         }
     }
@@ -331,7 +371,7 @@ impl KeymapView {
         let id = self.selected_row().map(|r| r.id);
         let entry = self.selected_entry().cloned();
         self.rows = current_rows(cx);
-        self.entries = entries_with(&self.vim, cx);
+        self.entries = entries_with(&self.vim, &self.helix, cx);
         self.when_edit = None;
         self.refilter(cx);
         let ix = match self.style {
@@ -381,6 +421,9 @@ impl KeymapView {
     /// the shortcut dialog's conflicts ("Vim | Half Page Down (taken by
     /// vim in the editor)"); none while it is off.
     pub fn vim_conflict_rows(&self) -> Vec<Row> {
+        if self.helix.on {
+            return helix_rows::conflict_rows(&self.helix);
+        }
         if !self.vim.on {
             return Vec::new();
         }
@@ -671,7 +714,8 @@ impl KeymapView {
             // A vimrc mapping opens the vimrc; vim's other rows nothing.
             Style::Table => self.selected_entry().and_then(|e| match e.origin {
                 Some(Origin::VimRc) => Some(KeymapViewEvent::EditVimRc),
-                Some(Origin::Vim) => None,
+                Some(Origin::HelixConfig) => Some(KeymapViewEvent::EditHelixConfig),
+                Some(Origin::Vim | Origin::Helix) => None,
                 _ => Some(KeymapViewEvent::Edit {
                     id: e.id,
                     action: e.spelt.trim_start_matches('-').to_string(),
@@ -881,7 +925,7 @@ impl KeymapView {
                     let editing = this.when_edit.as_ref().filter(|w| same_entry(&w.entry, e));
                     // A binding vim takes in the editor is muted as a
                     // removal is.
-                    let taken = e.hears == Some(VimHears::Takes);
+                    let taken = e.hears.is_some_and(|h| h.always());
                     let vim_keys = e.vim.as_ref().map(|v| v.keys.as_slice()).unwrap_or(&[]);
                     let keys = match &e.chord {
                         // A vim row's own keys: Vim's notation, a box each

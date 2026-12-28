@@ -14,7 +14,9 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter 
 mod cc;
 mod cctests;
 pub mod complete;
+mod docker;
 mod dotnet;
+mod dotnetrelations;
 mod dotnettests;
 pub mod dotnettypes;
 mod entry;
@@ -22,6 +24,7 @@ mod go;
 mod gotests;
 pub mod grammars;
 mod highlight;
+mod http;
 pub mod indent;
 mod jvm;
 mod jvm_tests;
@@ -30,6 +33,7 @@ mod markdown;
 /// A Markdown code span's key (WEEP's own, `docs/weep-ids.md`).
 pub const MARKDOWN_CODE_SPAN: &str = markdown::CODE_SPAN;
 mod markup;
+pub mod nodes; // a tree's nodes kept without its parser (Helix mode's tree keys)
 pub mod obsolete;
 pub mod outline;
 mod python;
@@ -42,8 +46,10 @@ pub mod symbols;
 pub mod testcalls;
 // The web pack's step 7: the components' queries, each its framework lane's file.
 mod astro;
+mod shell;
 mod svelte;
 mod vue;
+pub mod yaml;
 pub use complete::{complete_statement, StatementEdit};
 pub use grammars::{GrammarError, PackGrammar};
 pub use layers::Layer;
@@ -108,6 +114,22 @@ pub enum Language {
     Kotlin,
     Groovy,
     Properties,
+    /// The HTTP client's request files (`.http`, `.rest`; `docs/http.md`), on
+    /// WEEP's own grammar: a host, its bodies and scripts layers ([`layers`]).
+    Http,
+    /// The YAML pack (`docs/yaml.md`). A row of another pack may name the
+    /// grammar too (`grammar = "yaml"`, the Compose files'): its files get
+    /// the same colours, symbols, folds and Enter.
+    Yaml,
+    /// Dockerfiles (the Docker pack, `docs/docker.md`).
+    Dockerfile,
+    /// The shell pack (`docs/shell.md`): Bash and the shells it reads as
+    /// itself (`sh`, `dash`, `ksh`).
+    Bash,
+    /// The shell pack's fish.
+    Fish,
+    /// The shell pack's PowerShell.
+    PowerShell,
     /// Markdown's inline grammar (tree-sitter-md's second): emphasis, links,
     /// code spans and inline HTML inside a paragraph or a heading. Never a
     /// file's own grammar: a layer of a Markdown file per `inline` node
@@ -120,7 +142,7 @@ pub enum Language {
 }
 
 /// How many grammars WEEP ships ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 32;
+pub(crate) const LANGUAGES: usize = 38;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -206,6 +228,12 @@ impl Language {
             Language::Kotlin => "kotlin",
             Language::Groovy => "groovy",
             Language::Properties => "properties",
+            Language::Http => "http",
+            Language::Yaml => "yaml",
+            Language::Dockerfile => "dockerfile",
+            Language::Bash => "bash",
+            Language::Fish => "fish",
+            Language::PowerShell => "powershell",
             Language::MarkdownInline => "markdown_inline",
             Language::Pack(grammar) => grammar.name(),
         }
@@ -232,6 +260,8 @@ impl Language {
             Language::GoWork => "go.work",
             // The Java and Kotlin pack: the id vscode-java gives the files.
             Language::Properties => "java-properties",
+            // The shell pack: VS Code's id for the scripts Bash's grammar reads.
+            Language::Bash => "shellscript",
             other => other.grammar(),
         }
     }
@@ -326,7 +356,33 @@ impl Language {
     /// language (Java 25's `import module java.base;` reads as an error),
     /// Kotlin's and Groovy's are younger still, and the servers say what
     /// is wrong (`docs/java.md`, "Rung 0: text").
+    ///
+    /// A request file's are not: its grammar is WEEP's own, for colours,
+    /// folds and the list of requests, and reads a request still being
+    /// typed; what is wrong with a request is said when it is sent. Its
+    /// bodies' layers say none either (`{{variables}}` in JSON), its
+    /// scripts' JavaScript does.
+    ///
+    /// YAML's are: of 2,567 files of other projects that are no Helm
+    /// template it has an error in four, all of them broken
+    /// (`docs/yaml.md`). A template's are left out (`yaml::is_template`).
+    ///
+    /// The shells' are not: Bash's grammar misreads valid lines (a second
+    /// `$x` before `=~` in `[[ ]]`), fish's some of its own, and
+    /// PowerShell's fails on 5.9 % of 3,066 files of other projects
+    /// (`docs/shell.md`, "The grammars"); ShellCheck says what is wrong
+    /// in a Bash script.
+    ///
+    /// A Dockerfile's are not: BuildKit's frontends add to the language
+    /// (`# syntax=`), and Docker says what is wrong when it builds.
+    ///
+    /// A pack's grammar says it in its row (`syntax_errors = false`).
     pub fn reports_syntax_errors(self) -> bool {
+        if let Language::Pack(grammar) = self {
+            let name = grammar.name();
+            return weep_lang::language_ever_by(|r| r.grammar == Some(name))
+                .is_none_or(|r| r.syntax_errors);
+        }
         !matches!(
             self,
             Language::Sql
@@ -350,7 +406,17 @@ impl Language {
                 | Language::Kotlin
                 | Language::Groovy
                 | Language::Properties
+                | Language::Http
+                | Language::Dockerfile
+                | Language::Bash
+                | Language::Fish
+                | Language::PowerShell
         )
+    }
+
+    /// The shell pack's three.
+    pub(crate) fn is_shell(self) -> bool {
+        matches!(self, Language::Bash | Language::Fish | Language::PowerShell)
     }
 
     pub fn all() -> [Language; LANGUAGES] {
@@ -386,6 +452,12 @@ impl Language {
             Language::Kotlin,
             Language::Groovy,
             Language::Properties,
+            Language::Http,
+            Language::Yaml,
+            Language::Dockerfile,
+            Language::Bash,
+            Language::Fish,
+            Language::PowerShell,
             Language::MarkdownInline,
         ]
     }
@@ -474,7 +546,7 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     ("function.static", "identifier.method.static"),
     // The Go pack (`docs/fleet-probe.md`, "Go: the colours of a file"): a
     // struct field's tag, Fleet's own Go key (the text's colour).
-    ("go.tag", "metadata.structTag.key.go"),
+    ("go.tag", go::TAG_KEY),
     // The Java and Kotlin pack (`docs/fleet-probe.md`, "Java and Kotlin:
     // the colours of a file"): an enum's constant where it is declared, in
     // the italics Fleet paints it (its theme's `identifier.field.static`).
@@ -495,6 +567,14 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     ("markdown.italic", "markup.italic"),
     ("markdown.bold", "markup.bold"),
     ("markdown.strike", markdown::STRIKE),
+    // The YAML pack: Fleet's own YAML keys (`docs/fleet-probe.md`, "YAML:
+    // the colours of a file").
+    ("yaml.key", "key.yaml"),
+    ("yaml.value", "value.yaml"),
+    ("yaml.anchor", "identifier.anchor.yaml"),
+    ("yaml.alias", "identifier.alias.yaml"),
+    ("yaml.merge", "punctuation.operator.merge.yaml"),
+    ("yaml.tag", "schema.yaml"),
 ];
 
 /// A highlighted byte range and the Fleet attribute key it paints as.
@@ -824,6 +904,48 @@ fn compile(language: Language) -> Option<Compiled> {
             "",
             "",
         ),
+        Language::Dockerfile => HighlightConfiguration::new(
+            tree_sitter_containerfile::LANGUAGE.into(),
+            "dockerfile",
+            crate::docker::HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::Http => HighlightConfiguration::new(
+            tree_sitter_http_request::LANGUAGE.into(),
+            "http",
+            tree_sitter_http_request::HIGHLIGHTS_QUERY,
+            injections(language),
+            "",
+        ),
+        Language::Bash => HighlightConfiguration::new(
+            tree_sitter_bash::LANGUAGE.into(),
+            "bash",
+            shell::BASH,
+            "",
+            "",
+        ),
+        Language::Fish => HighlightConfiguration::new(
+            tree_sitter_fish::LANGUAGE.into(),
+            "fish",
+            shell::FISH,
+            "",
+            "",
+        ),
+        Language::PowerShell => HighlightConfiguration::new(
+            tree_sitter_pwsh::LANGUAGE.into(),
+            "powershell",
+            shell::POWERSHELL,
+            "",
+            "",
+        ),
+        Language::Yaml => HighlightConfiguration::new(
+            tree_sitter_yaml::LANGUAGE.into(),
+            "yaml",
+            yaml::HIGHLIGHTS,
+            "",
+            "",
+        ),
         Language::Pack(_) => return None,
     };
     match config {
@@ -863,7 +985,9 @@ impl Highlighter {
     /// A grammar with embedded languages ([`layers`]) is parsed into its
     /// layers and painted from them, as an editor's document is.
     pub fn highlight(&mut self, language: Language, source: &[u8]) -> Vec<Span> {
-        if !layers::embeds(language).is_empty() {
+        // Go's too: its spans inside a node are laid from the tree.
+        // The shells' as well.
+        if !layers::embeds(language).is_empty() || language == Language::Go || language.is_shell() {
             let text = String::from_utf8_lossy(source);
             return match SyntaxTree::parse(language, &text) {
                 Some(tree) => self.highlight_tree(&tree, &*text, 0..text.len()),
@@ -924,6 +1048,31 @@ impl Highlighter {
         source: &S,
         range: Range<usize>,
     ) -> Vec<Span> {
+        let spans = self.highlight_tree_by_query(tree, source, range.clone());
+        // The Go pack: what Fleet paints inside one node of the grammar's
+        // (a build constraint's word, a struct tag's value), which no
+        // query can name.
+        if tree.language() == Language::Go {
+            return highlight::overlay(spans, go::marks(tree.tree(), source, range));
+        }
+        let language = tree.language();
+        if language.is_shell() {
+            return highlight::overlay(spans, shell::marks(language, tree.tree(), source, range));
+        }
+        spans
+    }
+
+    /// [`Highlighter::highlight_tree`] by the queries alone, without the
+    /// spans laid inside a node afterwards: what tree-sitter-highlight's
+    /// own walk gives ([`Highlighter::highlight_reference`]), for the tests
+    /// that hold the two alike.
+    #[doc(hidden)]
+    pub fn highlight_tree_by_query<S: Source + ?Sized>(
+        &self,
+        tree: &SyntaxTree,
+        source: &S,
+        range: Range<usize>,
+    ) -> Vec<Span> {
         let mut spans = match compiled(tree.language()) {
             Some((config, query)) => {
                 highlight::highlight_tree(config, query, tree.tree(), source, range.clone())
@@ -978,8 +1127,10 @@ fn injections(language: Language) -> &'static str {
         | Language::Astro
         | Language::Razor
         | Language::Markdown
-        | Language::MarkdownInline => layers::embeds(language),
+        | Language::MarkdownInline
+        | Language::Http => layers::embeds(language),
         Language::Json
+        | Language::Dockerfile
         | Language::C
         | Language::Cpp
         | Language::Toml
@@ -1000,6 +1151,10 @@ fn injections(language: Language) -> &'static str {
         | Language::Kotlin
         | Language::Groovy
         | Language::Properties
+        | Language::Yaml
+        | Language::Bash
+        | Language::Fish
+        | Language::PowerShell
         | Language::Pack(_) => "",
     }
 }

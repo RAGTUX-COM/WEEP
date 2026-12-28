@@ -72,7 +72,8 @@ impl Kept {
                 more: rows.more,
             },
             Ok(Outcome::Changed(count)) => Kept::Changed(*count),
-            Ok(Outcome::Done) => Kept::Done,
+            // A plan is not a run (the console records none).
+            Ok(Outcome::Done | Outcome::Plan(_)) => Kept::Done,
             Err(error) if error.kind == ErrorKind::Cancelled => Kept::Cancelled,
             Err(error) => Kept::Failed {
                 code: error.code.clone(),

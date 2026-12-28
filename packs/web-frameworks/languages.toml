@@ -69,6 +69,9 @@ install = { line = "npm install -g @vue/language-server typescript@6", into_fold
 ts_plugin = { name = "@vue/typescript-plugin", languages = ["vue"], config_namespace = "typescript" }
 type_server_relay = true
 tsdk = { arg = "--tsdk=" }
+# At a tag's name it offers every export the TypeScript server could import
+# (`watchEffect`, `vModelDynamic`), each marked here.
+tag_imports = "/data/original/data/__vue__autoImport"
 
 # Svelte's server (`svelte-language-server`), with a TypeScript of its own
 # inside, no relay. `typescript-svelte-plugin` in the TypeScript server

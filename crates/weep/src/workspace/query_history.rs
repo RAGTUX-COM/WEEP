@@ -195,7 +195,8 @@ impl Workspace {
             sql: sql.to_string(),
             range: 0..sql.chars().count(),
         };
-        self.start_batch(connection.clone(), None, vec![piece], None, cx);
+        // Its parameters are asked for again: the history has none.
+        self.ask_then_run(connection.clone(), None, vec![piece], None, cx);
     }
 }
 

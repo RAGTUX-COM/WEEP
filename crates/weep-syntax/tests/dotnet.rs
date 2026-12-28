@@ -1175,3 +1175,197 @@ fn enter_after_an_fsharp_head_goes_in() {
     );
     assert_eq!(after_line(Language::CSharp, "if (x)"), Step::Same);
 }
+
+/// The gutter's inheritance marks (`docs/csharp.md`, "The inheritance
+/// marks"): which of a C# file's declarations a server is asked about, and
+/// what each inheriting member reaches for.
+#[test]
+fn csharp_declarations_mark_their_relations() {
+    use weep_syntax::relations::{super_via, type_at, Holder, SuperVia};
+    const SHAPES: &str = r#"namespace Probe.Shapes;
+
+public interface IShape<T> : IThing
+{
+    double Area();
+    string Label { get; }
+    string Describe() => "shape";
+    int Sides { get => 4; }
+    event Action? Opened, Closed;
+    int this[int row, params int[] rest] { get; }
+    static abstract int Count();
+    static int Helper() => 0;
+    private void Own() { }
+    string IThing.Name => "x";
+}
+
+public abstract class Base : Probe.Shapes.IShape<int>, IDisposable
+{
+    public Base() { }
+    ~Base() { }
+    public abstract double Area();
+    public virtual string Label { get; set; } = "";
+    public virtual void Draw(int x, int y) { }
+    public void Plain() { }
+    void Internal() { }
+    private int field;
+    public sealed override string ToString() => "";
+    public new int GetHashCode() => 0;
+    int Probe.Shapes.IShape<int>.Sides => 1;
+    event Action? IShape<int>.Closed { add { } remove { } }
+    public static int Count() => 1;
+    public static Base operator +(Base a, Base b) => a;
+#if DEBUG
+    public virtual event EventHandler? Moved;
+#endif
+    public sealed class Leaf : Base { public override double Area() => 1; }
+}
+public class Alone { public virtual void Run() { } public override string ToString() => ""; }
+public partial class Part { public int Value => 1; }
+public static class Tools { public static void Go() { } public interface INested { } }
+public struct Dot : IShape<int> { double IShape<int>.Area() => 0; public string Label => ""; }
+public record Wide(double Width) : IWide { protected virtual void P() { } }
+public readonly record struct Thin(double Width) : IWide;
+public record Loose(int X);
+public enum Kind { One }
+public delegate void Done(int x);
+"#;
+    assert_eq!(super_via(Language::CSharp), Some(SuperVia::Supertypes));
+    assert_eq!(super_via(Language::FSharp), None);
+    assert_eq!(super_via(Language::Razor), None);
+    let tree = SyntaxTree::parse(Language::CSharp, SHAPES).unwrap();
+    let all = tree.declarations(SHAPES);
+    let seen: Vec<String> = all
+        .iter()
+        .map(|d| {
+            assert_eq!(&SHAPES[d.name_range.clone()], d.name);
+            let within = d.container.clone().map_or("-", |c| &SHAPES[c]);
+            let body = if d.concrete { "body" } else { "none" };
+            let mut told = format!("{:?} {within}.{} {body}", d.role, d.name);
+            match &d.reach.holder {
+                Holder::Any => {}
+                holder => told.push_str(&format!(" {holder:?}")),
+            }
+            if d.parts {
+                told.push_str(" parts");
+            }
+            if let Some(n) = d.reach.parameters {
+                told.push_str(&format!(" {n}"));
+            }
+            told
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "Type -.IShape none",
+            "Member IShape.Area none 0",
+            "Member IShape.Label none",
+            "Member IShape.Describe body 0",
+            "Member IShape.Sides body",
+            "Member IShape.Opened none",
+            "Member IShape.Closed none",
+            "Member IShape.this none 2",
+            "Member IShape.Count none 0",
+            // An interface's member written for the interface above it.
+            "Inheriting IShape.Name body Named(\"IThing\")",
+            "Type -.Base none",
+            "Member Base.Area none 0",
+            "Inheriting Base.Area none Interface 0",
+            "Member Base.Label body",
+            "Inheriting Base.Label body Interface",
+            "Member Base.Draw body 2",
+            "Inheriting Base.Draw body Interface 2",
+            // Not virtual: an interface's perhaps, overridden by nobody.
+            "Inheriting Base.Plain body Interface 0",
+            "Inheriting Base.ToString body Class 0",
+            "Inheriting Base.Sides body Named(\"IShape\")",
+            "Inheriting Base.Closed body Named(\"IShape\")",
+            "Inheriting Base.Count body Interface 0",
+            "Member Base.Moved body",
+            "Inheriting Base.Moved body Interface",
+            "Type -.Leaf body",
+            "Inheriting Leaf.Area body Class 0",
+            "Type -.Alone body",
+            "Member Alone.Run body 0",
+            "Member Alone.ToString body 0",
+            "Type -.Part body parts",
+            "Inheriting Part.Value body Interface",
+            "Type -.INested none",
+            "Type -.Dot body",
+            "Inheriting Dot.Area body Named(\"IShape\") 0",
+            "Inheriting Dot.Label body Interface",
+            "Type -.Wide body",
+            "Inheriting Wide.Width body Interface",
+            "Member Wide.P body 0",
+            "Type -.Thin body",
+            "Inheriting Thin.Width body Interface",
+            "Type -.Loose body",
+        ]
+    );
+    // The type around a place is the nested one, and a sealed one too.
+    let leaf = SHAPES.find("Leaf").unwrap();
+    assert_eq!(type_at(&all, leaf + 8).unwrap().name, "Leaf");
+}
+
+/// What a C# member implements or overrides, by its words.
+#[test]
+fn a_csharp_member_reaches_for_the_member_it_names() {
+    use weep_syntax::relations::{Above, Holder, Reach};
+    const TYPES: &str = "namespace N {
+interface IShape { double Area(); string Label { get; } void Put(int a); void Put(int a, int b); }
+interface IOther { double Area(); }
+class Base : IShape {
+    public virtual double Area() => 1;
+    public string Label => \"\";
+    public abstract void Put(int a, int b);
+    public sealed override string ToString() => \"\";
+}
+record Wide(double Width);
+}";
+    let tree = SyntaxTree::parse(Language::CSharp, TYPES).unwrap();
+    let ask = |ty: &str, name: &str, holder: Holder, parameters: Option<usize>| {
+        let at = TYPES.find(ty).unwrap();
+        let reach = Reach { holder, parameters };
+        match tree.member_above(TYPES, at, name, &reach) {
+            Above::Member(d) => {
+                let line = TYPES[..d.name_range.start].matches('\n').count();
+                format!("{line}:{} {}", &TYPES[d.name_range], d.concrete)
+            }
+            other => format!("{other:?}"),
+        }
+    };
+    let named = |n: &str| Holder::Named(n.into());
+    assert_eq!(
+        ask("IShape", "Area", Holder::Interface, Some(0)),
+        "1:Area false"
+    );
+    // `override` is never an interface's member.
+    assert_eq!(ask("IShape", "Area", Holder::Class, Some(0)), "Nothing");
+    assert_eq!(ask("Base", "Area", Holder::Class, Some(0)), "4:Area true");
+    // An explicit implementation is the named interface's alone.
+    assert_eq!(
+        ask("IShape", "Area", named("IShape"), Some(0)),
+        "1:Area false"
+    );
+    assert_eq!(ask("IOther", "Area", named("IShape"), Some(0)), "Nothing");
+    assert_eq!(ask("Base", "Area", named("IShape"), Some(0)), "Nothing");
+    // A base class that has the member ends the way to the interface above.
+    assert_eq!(ask("Base", "Label", Holder::Interface, None), "Hidden");
+    assert_eq!(ask("Wide", "Width", Holder::Interface, None), "Hidden");
+    assert_eq!(ask("Base", "Volume", Holder::Interface, None), "Nothing");
+    // Overloads by their count of parameters.
+    assert_eq!(ask("Base", "Put", Holder::Class, Some(2)), "6:Put false");
+    assert_eq!(ask("Base", "Put", Holder::Class, Some(1)), "Nothing");
+    assert_eq!(
+        ask("IShape", "Put", Holder::Interface, Some(1)),
+        "1:Put false"
+    );
+    assert_eq!(ask("IShape", "Put", Holder::Interface, Some(3)), "Nothing");
+    // A sealed member is overridden by nobody.
+    assert_eq!(ask("Base", "ToString", Holder::Class, Some(0)), "Nothing");
+    // Another language's member is found by its name alone.
+    let ts = "interface A { area(): number }";
+    let tree = SyntaxTree::parse(Language::TypeScript, ts).unwrap();
+    let above = tree.member_above(ts, 10, "area", &Reach::default());
+    assert!(matches!(above, Above::Member(_)));
+}

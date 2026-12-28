@@ -408,8 +408,8 @@ impl Store {
             return Ok(());
         };
         let mut moved: HashMap<String, String> = HashMap::new();
-        for later in at + 1..index.snapshots.len() {
-            let later_id = index.snapshots[later].id.clone();
+        for later in &index.snapshots[at + 1..] {
+            let later_id = later.id.clone();
             let Ok(mut tree) = self.tree(&later_id) else {
                 continue;
             };

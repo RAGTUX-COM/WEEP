@@ -13,11 +13,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::formatters::{Cli, Formatter, Mode, Runs, Source};
+use crate::formatters::{Cli, Formatter, Mode, Param, Runs, Source};
 use crate::{
     AtRule, Bundles, Documents, ImportPaths, Install, Language, Marker, OpenProjects, Package,
-    Program, Reworded, Roots, Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin,
-    Tsdk,
+    Program, ProjectSaid, Reworded, Roots, Rows, Section, SemanticKey, Server, Text, Then, ToldOf,
+    TsPlugin, Tsdk,
 };
 
 /// The rows of a `languages.toml`, or what is wrong with it (the TOML
@@ -63,6 +63,8 @@ struct LanguageDoc {
     extensions: Vec<String>,
     #[serde(default)]
     file_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    interpreters: Vec<String>,
     grammar: Option<String>,
     line_comment: Option<String>,
     block_comment: Option<[String; 2]>,
@@ -78,8 +80,12 @@ struct LanguageDoc {
     build_tool: Option<String>,
     #[serde(default)]
     manifests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    manifests_beside: Vec<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     manifest_alone: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    syntax_errors: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     more_build_tools: Vec<BuildToolDoc>,
     #[serde(default)]
@@ -124,6 +130,21 @@ struct OpenProjectsDoc {
     solution_method: String,
     projects: Vec<String>,
     projects_method: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectSaidDoc {
+    method: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    content: String,
+    kind_at: String,
+    kind: String,
+    path_at: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    empty_at: String,
+    lacks: String,
+    says: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -294,10 +315,13 @@ struct ServerDoc {
     network_key: Option<String>,
     #[serde(default)]
     colours_again: Vec<String>,
+    tag_imports: Option<String>,
     #[serde(default)]
     messages: Vec<RewordedDoc>,
     #[serde(default)]
     logged: Vec<RewordedDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_said: Option<ProjectSaidDoc>,
     #[serde(default)]
     documents: Vec<DocumentsDoc>,
     state_folder_arg: Option<String>,
@@ -309,6 +333,8 @@ struct ServerDoc {
     #[serde(default)]
     program_folders: Vec<String>,
     bundles: Option<BundlesDoc>,
+    #[serde(default)]
+    after_initialized: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -383,14 +409,26 @@ enum SourceDoc {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct ParamDoc {
+    flag: String,
+    setting: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct FormatterDoc {
     id: String,
     name: String,
     mode_key: String,
     mode_default: ModeDoc,
-    glob_key: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mode_switch: bool,
+    glob_key: Option<String>,
     glob_default: String,
     binary_key: Option<String>,
+    params_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    params: Vec<ParamDoc>,
     runs: RunsDoc,
     #[serde(default)]
     reformats: bool,
@@ -426,6 +464,7 @@ impl LanguageDoc {
             name: text(self.name),
             extensions: texts(self.extensions),
             file_names: texts(self.file_names),
+            interpreters: texts(self.interpreters),
             grammar: opt(self.grammar),
             line_comment: opt(self.line_comment),
             block_comment: self.block_comment.map(pair),
@@ -437,7 +476,9 @@ impl LanguageDoc {
             test_runners: all(self.test_runners, |t| (text(t.run_type), text(t.runner))),
             build_tool: opt(self.build_tool),
             manifests: texts(self.manifests),
+            manifests_beside: texts(self.manifests_beside),
             manifest_alone: self.manifest_alone,
+            syntax_errors: self.syntax_errors,
             more_build_tools: all(self.more_build_tools, |b| {
                 (text(b.name), texts(b.manifests))
             }),
@@ -550,8 +591,19 @@ impl ServerDoc {
             arguments_key: opt(self.arguments_key),
             network_key: opt(self.network_key),
             colours_again: texts(self.colours_again),
+            tag_imports: opt(self.tag_imports),
             messages: all(self.messages, RewordedDoc::leak),
             logged: all(self.logged, RewordedDoc::leak),
+            project_said: self.project_said.map(|p| ProjectSaid {
+                method: text(p.method),
+                content: text(p.content),
+                kind_at: text(p.kind_at),
+                kind: text(p.kind),
+                path_at: text(p.path_at),
+                empty_at: text(p.empty_at),
+                lacks: text(p.lacks),
+                says: text(p.says),
+            }),
             documents: all(self.documents, |d| Documents {
                 scheme: text(d.scheme),
                 request: text(d.request),
@@ -573,6 +625,7 @@ impl ServerDoc {
             }),
             restart_on_settings: self.restart_on_settings,
             program_folders: texts(self.program_folders),
+            after_initialized: texts(self.after_initialized),
             bundles: self.bundles.map(|b| Bundles {
                 at: text(b.at),
                 names: texts(b.names),
@@ -602,9 +655,20 @@ impl FormatterDoc {
                 ModeDoc::Disabled => Mode::Disabled,
                 ModeDoc::Enabled => Mode::Enabled,
             },
-            glob_key: text(self.glob_key),
+            mode_switch: self.mode_switch,
+            glob_key: opt(self.glob_key),
             glob_default: text(self.glob_default),
             binary_key: opt(self.binary_key),
+            params_key: opt(self.params_key),
+            params: Vec::leak(
+                self.params
+                    .into_iter()
+                    .map(|p| Param {
+                        flag: text(p.flag),
+                        setting: text(p.setting),
+                    })
+                    .collect(),
+            ),
             runs: match self.runs {
                 RunsDoc::Cli(c) => Runs::Cli(Cli {
                     package: text(c.package),
@@ -693,6 +757,7 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 name: s(l.name),
                 extensions: v(l.extensions),
                 file_names: v(l.file_names),
+                interpreters: v(l.interpreters),
                 grammar: o(l.grammar),
                 line_comment: o(l.line_comment),
                 block_comment: l.block_comment.map(|(a, b)| [s(a), s(b)]),
@@ -711,7 +776,9 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                     .collect(),
                 build_tool: o(l.build_tool),
                 manifests: v(l.manifests),
+                manifests_beside: v(l.manifests_beside),
                 manifest_alone: l.manifest_alone,
+                syntax_errors: l.syntax_errors,
                 more_build_tools: l
                     .more_build_tools
                     .iter()
@@ -794,8 +861,19 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 arguments_key: o(r.arguments_key),
                 network_key: o(r.network_key),
                 colours_again: v(r.colours_again),
+                tag_imports: o(r.tag_imports),
                 messages: r.messages.iter().map(reworded).collect(),
                 logged: r.logged.iter().map(reworded).collect(),
+                project_said: r.project_said.as_ref().map(|p| ProjectSaidDoc {
+                    method: s(p.method),
+                    content: s(p.content),
+                    kind_at: s(p.kind_at),
+                    kind: s(p.kind),
+                    path_at: s(p.path_at),
+                    empty_at: s(p.empty_at),
+                    lacks: s(p.lacks),
+                    says: s(p.says),
+                }),
                 documents: r
                     .documents
                     .iter()
@@ -825,6 +903,7 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 }),
                 restart_on_settings: r.restart_on_settings,
                 program_folders: v(r.program_folders),
+                after_initialized: v(r.after_initialized),
                 bundles: r.bundles.as_ref().map(|b| BundlesDoc {
                     at: s(b.at),
                     names: v(b.names),
@@ -843,9 +922,19 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                     Mode::Disabled => ModeDoc::Disabled,
                     Mode::Enabled => ModeDoc::Enabled,
                 },
-                glob_key: s(f.glob_key),
+                mode_switch: f.mode_switch,
+                glob_key: o(f.glob_key),
                 glob_default: s(f.glob_default),
                 binary_key: o(f.binary_key),
+                params_key: o(f.params_key),
+                params: f
+                    .params
+                    .iter()
+                    .map(|p| ParamDoc {
+                        flag: s(p.flag),
+                        setting: s(p.setting),
+                    })
+                    .collect(),
                 runs: match &f.runs {
                     Runs::Cli(c) => RunsDoc::Cli(CliDoc {
                         package: s(c.package),
@@ -901,7 +990,11 @@ mod tests {
                 "python",
                 "dotnet",
                 "go",
-                "jvm"
+                "jvm",
+                "http",
+                "yaml",
+                "docker",
+                "shell"
             ]
         );
         for pack in crate::bundled_packs() {
@@ -1044,7 +1137,7 @@ mod tests {
             (js.build_tool, js.manifests),
             (Some("npm"), &["package.json"][..])
         );
-        assert_eq!(js.run_types.len(), 7);
+        assert_eq!(js.run_types.len(), 8);
         assert_eq!(crate::language("jsonc").unwrap().file_names.len(), 8);
         let tailwind = crate::server("tailwind").unwrap();
         let Marker::Any(markers) = &tailwind.marker else {
@@ -1100,6 +1193,13 @@ mod tests {
                 "kotlinscript",
                 "groovy",
                 "java-properties",
+                "http",
+                "yaml",
+                "dockerfile",
+                "dockercompose",
+                "shellscript",
+                "fish",
+                "powershell",
             ]
         );
         let order: Vec<&str> = crate::SERVERS.iter().map(|s| s.id).collect();
@@ -1123,6 +1223,9 @@ mod tests {
                 "gopls",
                 "jdtls",
                 "kotlin-lsp",
+                "yaml",
+                "dockerfile-language-server",
+                "bash",
             ]
         );
     }
@@ -1171,10 +1274,11 @@ mod tests {
                 .collect();
             assert_eq!(without.formatters, formatters, "{}", pack.id);
             // What is left names only rows that are left; but for the
-            // frameworks' rows without the web pack's servers, which
-            // `weep_pack::load` refuses then (`docs/plugins.md`, "The web
-            // rows"): this crate only leaves the rows out.
-            if pack.id == "web" {
+            // frameworks' rows without the web pack's servers and Docker's
+            // without YAML's, which `weep_pack::load` refuses then
+            // (`docs/plugins.md`, "The web rows"): this crate only leaves
+            // the rows out.
+            if ["web", "yaml"].contains(&pack.id) {
                 continue;
             }
             for l in &without.languages {

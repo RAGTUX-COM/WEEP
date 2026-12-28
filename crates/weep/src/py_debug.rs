@@ -82,7 +82,7 @@ fn attach(config: &RunConfig, cx: &Context) -> Result<Start, String> {
         .into_iter()
         .flatten()
     {
-        let text = |key: &str| m.get(key).and_then(serde_json::Value::as_str).map(&x);
+        let text = |key: &str| m.get(key).and_then(serde_json::Value::as_str).map(x);
         let (Some(local), Some(remote)) = (text("localRoot"), text("remoteRoot")) else {
             return Err(format!(
                 "'{}': each of pathMappings needs localRoot and remoteRoot",

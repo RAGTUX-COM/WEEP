@@ -425,6 +425,84 @@ pub(crate) fn real_maven(scratch: &Path) -> Option<RealMaven> {
     ))
 }
 
+/// The debugger's side of a Maven test (`docs/java.md`, 2026-12-24): with
+/// `-Dmaven.surefire.debug=<options>` naming a port, the real Surefire's
+/// forked JVM waits there and not on its default 5005 (held here by this
+/// test, or by whoever has it: no dead end), says nothing of it on the
+/// console, and runs the test once a debugger has attached and let it go
+/// (JDWP's handshake and `Dispose`, no adapter). The options are
+/// `weep_dap::jvm::forked_debug_options`' words.
+#[test]
+fn the_real_surefire_waits_for_its_debugger_on_the_port_it_is_given() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+    let scratch = tempfile::tempdir().unwrap();
+    let Some((env, offline)) = real_maven(scratch.path()) else {
+        return;
+    };
+    let dir = scratch.path().join("m5");
+    project(&dir);
+    let _default_held = TcpListener::bind(("127.0.0.1", 5005));
+    let port = {
+        let free = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let switch = format!(
+        "-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:{port}"
+    );
+    let mut own = command(&["test", "-Dtest=demo.CalcTest#doubles", &switch], &dir);
+    own.args.extend(offline);
+    own.env = env;
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let mut run = crate::Run::spawn(&own, move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    let listens = || {
+        matches!(
+            TcpListener::bind(("127.0.0.1", port)),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse
+        )
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let (mut banner, mut attached, mut said_before, mut code) = (false, false, false, None);
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while code.is_none() && Instant::now() < deadline {
+        let _ = rx.recv_timeout(Duration::from_millis(100));
+        for event in run.poll() {
+            match event {
+                crate::Event::Line(line) | crate::Event::Stderr(line) => {
+                    banner |= line.contains("T E S T S");
+                    said_before |= !attached && line.contains("Listening for transport");
+                    lines.push(line);
+                }
+                crate::Event::Exited(c) => code = Some(c),
+            }
+        }
+        if banner && !attached && listens() {
+            let mut link = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            link.write_all(b"JDWP-Handshake").unwrap();
+            let mut answer = [0u8; 14];
+            link.read_exact(&mut answer).unwrap();
+            assert_eq!(&answer, b"JDWP-Handshake");
+            // VirtualMachine (1) Dispose (6): the threads resumed, the link let go.
+            link.write_all(&[0, 0, 0, 11, 0, 0, 0, 1, 0, 1, 6]).unwrap();
+            let mut reply = [0u8; 11];
+            let _ = link.read_exact(&mut reply);
+            attached = true;
+        }
+    }
+    if code.is_none() {
+        run.kill();
+    }
+    let text = lines.join("\n");
+    assert!(attached, "nothing listened on {port}:\n{text}");
+    assert!(!said_before, "Surefire passed the fork's line on:\n{text}");
+    assert_eq!(code, Some(Some(0)), "{text}");
+    assert!(text.contains("Tests run: 1, Failures: 0"), "{text}");
+}
+
 #[test]
 fn the_real_maven_runs_the_tests_and_the_failed_ones_again() {
     let scratch = tempfile::tempdir().unwrap();

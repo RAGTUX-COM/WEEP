@@ -609,7 +609,7 @@ fn value(text: Option<&str>, type_name: &str) -> Value {
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
     }
     (0..text.len())
@@ -1326,6 +1326,7 @@ impl Postgres {
     /// (the server then keeps the rest of the result itself). It needs a
     /// transaction to be declared in; the session sees to that. An error's
     /// place is in the statement, not in the `DECLARE` round it.
+    #[allow(clippy::type_complexity)] // the cursor, its columns, its first page: used once
     pub fn declare(
         &mut self,
         name: &str,

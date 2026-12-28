@@ -33,6 +33,7 @@
 //!   `:marks`) in a box over the bar until the next key.
 
 use super::*;
+use crate::tiling::Rect;
 use crate::vim::{self as app, effects, Route};
 use gpui::{AnyElement, FontWeight, Global, KeystrokeEvent};
 use weep_vim::{Effect, Focus};
@@ -74,7 +75,8 @@ impl Workspace {
         let weak = cx.weak_entity();
         let handle = self.window;
         cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle() != handle || !app::enabled(cx) {
+            if window.window_handle() != handle || !(app::enabled(cx) || crate::helix::enabled(cx))
+            {
                 return;
             }
             let taken = weak
@@ -109,6 +111,9 @@ impl Workspace {
         let Some(editor) = self.vim_focused_editor(window, cx) else {
             return self.vim_panel_key(event, window, cx);
         };
+        if crate::helix::enabled(cx) {
+            return self.helix_keystroke(&editor, keystroke, cx);
+        }
         let (active, mode, popup) = {
             let e = editor.read(cx);
             (e.vim_active(cx), e.vim_mode(), e.vim_popup_open())
@@ -193,6 +198,64 @@ impl Workspace {
         }
         cx.notify();
         true
+    }
+
+    /// One key with Helix mode on and an editor focused
+    /// (`crate::helix::route`): whether the engine took it.
+    fn helix_keystroke(
+        &mut self,
+        editor: &Entity<EditorView>,
+        keystroke: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = crate::helix::key_of(keystroke);
+        let (active, mode, popup, takes) = {
+            let e = editor.read(cx);
+            (
+                e.vim_active(cx),
+                e.vim_mode(),
+                e.vim_popup_open(),
+                key.is_some_and(|k| e.helix_takes(k, cx)),
+            )
+        };
+        if !active {
+            return false;
+        }
+        let mut chords = crate::helix::ctrl_chords(cx);
+        // A chord that goes on with the keys pending (Ctrl+W Ctrl+S) is the
+        // engine's, listed or not.
+        if let Some(weep_helix::KeyCode::Char(c)) = key
+            .filter(|k| editor.read(cx).helix_binds_pending(*k, cx))
+            .map(|k| k.code)
+        {
+            chords.push(c);
+        }
+        let route = crate::helix::route(key, mode, popup, takes, &chords);
+        if route == Route::Keymap {
+            // Round the engine: the keys it holds are typed first.
+            editor.update(cx, |e, cx| e.helix_flush(cx));
+        }
+        if route != Route::Engine {
+            return false;
+        }
+        let Some(key) = key else {
+            return false;
+        };
+        let clipboard = editor
+            .read(cx)
+            .helix_wants_clipboard(key, cx)
+            .then(|| cx.read_from_clipboard())
+            .flatten()
+            .and_then(|item| item.text());
+        let root = self.root.clone();
+        let outcome = editor.update(cx, |e, cx| {
+            e.vim_set_root(root);
+            e.vim_feed(key, clipboard, cx)
+        });
+        cx.notify();
+        // A plain key is the engine's whatever it made of it: it never
+        // types into the text.
+        outcome.consumed || (key.plain().is_some() && !key.alt)
     }
 
     /// What an editor's engine asked of the workspace, done once the event
@@ -297,7 +360,17 @@ impl Workspace {
                     self.focus_editor_now(window, cx);
                 }
             }
+            Effect::SplitAlone { vertical, open } => {
+                let edge = if vertical {
+                    crate::tiling::Edge::Right
+                } else {
+                    crate::tiling::Edge::Bottom
+                };
+                self.vim_split_alone(editor, edge, *open, window, cx);
+            }
+            Effect::FormatSelection => self.format_selection(editor, cx),
             Effect::Focus(focus) => self.vim_focus(focus, window, cx),
+            Effect::SwapSplit(focus) => self.vim_swap_split(focus, cx),
             Effect::CloseOthers => self.vim_only(window, cx),
             Effect::NextTab(by) => {
                 for _ in 0..by.unsigned_abs() {
@@ -309,11 +382,13 @@ impl Workspace {
                 }
             }
             Effect::OpenAt { path, offset } => {
-                self.open_path(PathBuf::from(path), false, cx);
-                if let Some(e) = self.active_editor().cloned() {
-                    e.update(cx, |e, cx| e.select_range(offset..offset, cx));
+                let place = |e: &mut EditorView, cx: &mut Context<EditorView>| {
+                    e.select_range(offset..offset, cx)
+                };
+                match self.open_at(Path::new(&path), false, cx, place) {
+                    Some(handle) => handle.focus(window, cx),
+                    None => self.focus_editor_now(window, cx),
                 }
-                self.focus_editor_now(window, cx);
             }
             Effect::GotoDeclaration => self.go_to_declaration(&GoToDeclaration, window, cx),
             Effect::Action(id) => self.vim_action(editor, &id, window, cx),
@@ -374,6 +449,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(path) = self.vim_find_file(editor, name, cx) else {
+            return;
+        };
+        self.open_path(path.clone(), false, cx);
+        self.vim_place(&path, line, column, cx);
+        self.focus_editor_now(window, cx);
+    }
+
+    /// The file `name` means in `editor`'s text (`gf`); none is said.
+    fn vim_find_file(
+        &mut self,
+        editor: &Entity<EditorView>,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
         let dir = editor
             .read(cx)
             .path(cx)
@@ -386,14 +476,24 @@ impl Workspace {
             home.as_deref(),
             |p| p.is_file(),
         );
-        let Some(path) = found else {
+        if found.is_none() {
             editor.update(cx, |e, cx| e.vim_say(effects::not_found(name), true, cx));
-            return;
-        };
-        self.open_path(path.clone(), false, cx);
+        }
+        found
+    }
+
+    /// The caret of `path`'s editor, just opened, put on the line and column
+    /// its name came with.
+    fn vim_place(
+        &mut self,
+        path: &Path,
+        line: Option<usize>,
+        column: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let opened = self
             .active_editor()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
+            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path))
             .cloned();
         if let (Some(line), Some(opened)) = (line, opened) {
             opened.update(cx, |e, cx| {
@@ -401,7 +501,6 @@ impl Workspace {
                 e.select_range(at..at, cx);
             });
         }
-        self.focus_editor_now(window, cx);
     }
 
     /// The editor tabs' documents as `:ls` and `:b` number them (each
@@ -563,6 +662,48 @@ impl Workspace {
         self.split_active(edge, window, cx);
     }
 
+    /// Helix mode's Ctrl+W `n` and `f`, `:vs {file}`: a new split at `edge`
+    /// that holds what `open` names alone, and takes the focus. A file open
+    /// in another split is a second view of it here. The new file is a
+    /// scratch file also where `new-file` asks for a name
+    /// (`createScratchOnNewFile` off): the split is of something.
+    fn vim_split_alone(
+        &mut self,
+        editor: &Entity<EditorView>,
+        edge: crate::tiling::Edge,
+        open: Effect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The file first: one not found leaves no split behind.
+        let (path, line, column) = match open {
+            Effect::OpenFile { path, line, column } => {
+                (self.vim_find_file(editor, &path, cx), line, column)
+            }
+            Effect::Edit {
+                path: Some(path), ..
+            } => (Some(self.vim_path(&path)), None, None),
+            _ => (self.new_scratch(cx), None, None),
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let from = self.panes[self.active_pane].id;
+        let new = self.insert_pane(self.active_pane, edge, cx);
+        self.active_pane = new;
+        self.open_path_unchecked(path.clone(), false, cx);
+        if self.panes[new].tabs.is_empty() {
+            // It cannot be shown (said by who tried).
+            let pane = self.panes.remove(new);
+            self.splits.remove(pane.id);
+            self.active_pane = self.pane_index(from).unwrap_or(0);
+        } else {
+            self.vim_place(&path, line, column, cx);
+        }
+        self.focus_editor_now(window, cx);
+        cx.notify();
+    }
+
     /// Ctrl+W h/j/k/l: the split beside, else the open panel on that side;
     /// Ctrl+W w/W: the next or previous split.
     fn vim_focus(&mut self, focus: Focus, window: &mut Window, cx: &mut Context<Self>) {
@@ -586,6 +727,25 @@ impl Workspace {
         }
         if let Some(side) = panel_beside(focus) {
             self.vim_focus_panel(side, window, cx);
+        }
+    }
+
+    /// Helix's Ctrl+W `H J K L`: this split and the one beside it that
+    /// way change places, the focus staying with this one.
+    fn vim_swap_split(&mut self, focus: Focus, cx: &mut Context<Self>) {
+        use crate::tiling::Edge;
+        let edge = match focus {
+            Focus::Left => Edge::Left,
+            Focus::Right => Edge::Right,
+            Focus::Up => Edge::Top,
+            Focus::Down => Edge::Bottom,
+            Focus::Next | Focus::Previous => return,
+        };
+        let id = self.panes[self.active_pane].id;
+        if let Some(other) = self.splits.neighbour(id, edge) {
+            self.splits.swap(id, other);
+            self.save_layout();
+            cx.notify();
         }
     }
 
@@ -631,6 +791,22 @@ impl Workspace {
 
     // ---- the status bar ---------------------------------------------------
 
+    /// Where the key hints' box and the toasts lie (`VimBar::hints`).
+    pub(super) fn hints_place(&self, cx: &App) -> HintsPlace {
+        let toasts = self.notifications.read(cx).toast_rect().map(|b| {
+            Rect::new(
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            )
+        });
+        HintsPlace {
+            home: self.hints_home.clone(),
+            toasts,
+        }
+    }
+
     /// The active editor's vim state for the status bar.
     pub(super) fn vim_bar(&self, cx: &App) -> Option<VimBar> {
         let editor = self.active_editor()?.read(cx);
@@ -640,6 +816,8 @@ impl Workspace {
             status,
             message,
             output,
+            hints: editor.vim_key_hints(cx),
+            completions: editor.helix_completions(cx),
         })
     }
 }
@@ -669,6 +847,20 @@ pub(super) struct VimBar {
     pub status: app::Status,
     pub message: Option<(String, bool)>,
     pub output: Option<Vec<String>>,
+    /// Helix mode's popup of the keys that may follow the pending ones.
+    pub hints: Option<weep_helix::Info>,
+    /// The completions of Helix mode's prompt, and the one Tab is on.
+    pub completions: Option<weep_helix::Listing>,
+}
+
+/// The rows the prompt's completions show at once (estimate).
+const COMPLETION_ROWS: usize = 12;
+
+/// Which `max` of `len` completions show with `picked` the one Tab is on:
+/// a page of them at a time.
+fn completion_page(len: usize, picked: Option<usize>, max: usize) -> std::ops::Range<usize> {
+    let first = picked.unwrap_or(0) / max * max;
+    first..(first + max).min(len)
 }
 
 impl VimBar {
@@ -682,6 +874,7 @@ impl VimBar {
         let after: String = text.chars().skip(caret).collect();
         Some(
             div()
+                .relative()
                 .h(px(m.status_bar_height))
                 .flex_shrink_0()
                 .flex()
@@ -691,7 +884,9 @@ impl VimBar {
                 .text_size(px(m.vim_pill_font))
                 .text_color(theme.text_primary)
                 .whitespace_nowrap()
-                .overflow_hidden()
+                // The completions stand over the bar: not clipped to it.
+                .when(self.completions.is_none(), |d| d.overflow_hidden())
+                .children(self.completion_list(theme, m, None))
                 .child(before)
                 .when(!prompt, |d| {
                     d.child(
@@ -712,6 +907,7 @@ impl VimBar {
         cell: crate::skin::Cell,
         cols: usize,
         theme: &Theme,
+        m: &Metrics,
     ) -> Option<AnyElement> {
         let (text, caret) = self.status.command_line.clone()?;
         let at = caret
@@ -731,6 +927,8 @@ impl VimBar {
         };
         Some(
             div()
+                .relative()
+                .children(self.completion_list(theme, m, Some(cell)))
                 .w(cells(cols))
                 .h(px(cell.h))
                 .flex()
@@ -848,6 +1046,144 @@ impl VimBar {
         out
     }
 
+    /// Helix mode's key hints over the status bar's right end while keys
+    /// are pending: the menu's title, then a row per key that may follow
+    /// with what it does, in the box a long message has.
+    /// The box keeps clear of the notification toasts (`place`,
+    /// [`hints_shift`]).
+    pub fn hints(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        tui: Option<crate::skin::Cell>,
+        place: &HintsPlace,
+    ) -> Option<AnyElement> {
+        let Some(info) = self.hints.clone() else {
+            place.home.set(None);
+            return None;
+        };
+        let (dx, dy) = place.shift(m, tui);
+        let measure = {
+            let home = place.home.clone();
+            gpui::canvas(
+                move |bounds, window, _| {
+                    // Where the box would lie unmoved.
+                    let at = Rect::new(
+                        f32::from(bounds.origin.x) + dx,
+                        f32::from(bounds.origin.y) + dy,
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    );
+                    if home.get() != Some(at) {
+                        home.set(Some(at));
+                        crate::skin::redraw(window);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        };
+        let (size, pad) = match tui {
+            Some(cell) => (cell.font_size, cell.w),
+            None => (m.vim_pill_font, m.popup_pad),
+        };
+        let lines = hint_lines(&info);
+        Some(
+            div()
+                .absolute()
+                .right(px(m.island_margin + dx))
+                .bottom(px(m.status_bar_height + dy))
+                .child(measure)
+                .max_h(px(size * 2. * 40.))
+                .overflow_hidden()
+                .p(px(pad))
+                .when(tui.is_none(), |d| d.rounded(px(m.popup_radius)))
+                .border_1()
+                .border_color(theme.popup_border)
+                .bg(theme.popup_bg)
+                .text_color(theme.popup_text)
+                .font_family(theme.mono_font.clone())
+                .text_size(px(size))
+                .when_some(tui, |d, cell| d.line_height(px(cell.h)))
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .font_weight(FontWeight::BOLD)
+                        .child(info.title),
+                )
+                .children(lines.into_iter().map(|(key, text)| {
+                    div()
+                        .flex()
+                        .whitespace_nowrap()
+                        .child(div().text_color(theme.link).child(key))
+                        .child(text)
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// The completions of Helix mode's prompt over the command line, in
+    /// the key hints' box at the left: a row each with what a command does,
+    /// the one Tab is on lit, how many there are once they do not all show.
+    fn completion_list(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        tui: Option<crate::skin::Cell>,
+    ) -> Option<AnyElement> {
+        let (items, picked) = self.completions.as_ref()?;
+        let (size, pad) = match tui {
+            Some(cell) => (cell.font_size, cell.w),
+            None => (m.vim_pill_font, m.popup_pad),
+        };
+        let page = completion_page(items.len(), *picked, COMPLETION_ROWS);
+        let width = items[page.clone()]
+            .iter()
+            .map(|(text, _)| text.chars().count())
+            .max()
+            .unwrap_or(0);
+        let more = (page.len() < items.len())
+            .then(|| format!("{}-{} of {}", page.start + 1, page.end, items.len()));
+        Some(
+            div()
+                .absolute()
+                .left(px(m.island_margin))
+                .bottom(px(tui.map_or(m.status_bar_height, |c| c.h)))
+                .overflow_hidden()
+                .p(px(pad))
+                .when(tui.is_none(), |d| d.rounded(px(m.popup_radius)))
+                .border_1()
+                .border_color(theme.popup_border)
+                .bg(theme.popup_bg)
+                .text_color(theme.popup_text)
+                .font_family(theme.mono_font.clone())
+                .text_size(px(size))
+                .when_some(tui, |d, cell| d.line_height(px(cell.h)))
+                .children(page.map(|ix| {
+                    let (text, doc) = &items[ix];
+                    let lit = *picked == Some(ix);
+                    div()
+                        .flex()
+                        .whitespace_nowrap()
+                        .when(lit, |d| {
+                            d.bg(theme.list_bg_focused)
+                                .text_color(theme.list_text_focused)
+                        })
+                        .child(
+                            div()
+                                .when(!lit, |d| d.text_color(theme.link))
+                                .child(format!("{text:<width$}  ")),
+                        )
+                        .child(doc.clone())
+                }))
+                .children(more.map(|t| div().text_color(theme.text_tertiary).child(t)))
+                .into_any_element(),
+        )
+    }
+
     /// A message of several lines over the status bar's left end, until
     /// the next key.
     pub fn output(
@@ -886,9 +1222,143 @@ impl VimBar {
     }
 }
 
+/// Where the key hints' box lies: its own place as last laid out (`home`,
+/// unmoved, in the window) and the toasts' (`toasts`), from which
+/// [`hints_shift`] says how far it moves this frame.
+#[derive(Clone, Default)]
+pub struct HintsPlace {
+    pub home: Rc<Cell<Option<Rect>>>,
+    pub toasts: Option<Rect>,
+}
+
+impl HintsPlace {
+    /// How far left and up of its home the box is drawn. The Fleet skin
+    /// keeps the toasts' own gap (`toast_gap`) and stays under the toolbar;
+    /// the tui skin moves by whole cells, a cell clear, under the top row.
+    fn shift(&self, m: &Metrics, tui: Option<crate::skin::Cell>) -> (f32, f32) {
+        let Some(home) = self.home.get() else {
+            return (0., 0.);
+        };
+        match tui {
+            Some(cell) => hints_shift(
+                home,
+                self.toasts,
+                (cell.w, cell.h),
+                (0., cell.h),
+                Some((cell.w, cell.h)),
+            ),
+            None => hints_shift(
+                home,
+                self.toasts,
+                (m.toast_gap, m.toast_gap),
+                (m.island_margin, m.toolbar_height),
+                None,
+            ),
+        }
+    }
+}
+
+/// How far the key hints' box moves left and up from `home` (where it lies
+/// by itself, over the status bar's right end) to be clear of the
+/// notification toasts at `toasts`: nothing while they do not meet; else to
+/// the toasts' left with `gap.0` between, when the box then still starts at
+/// or after `least.0`; else above them with `gap.1` between, when its top
+/// then stays at or under `least.1`; else nothing (the window is too small
+/// for both, and the toast, which leaves by itself, lies over the box as
+/// before). `step` rounds a move up to whole cells (the tui skin's grid).
+pub(super) fn hints_shift(
+    home: Rect,
+    toasts: Option<Rect>,
+    gap: (f32, f32),
+    least: (f32, f32),
+    step: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let Some(toasts) = toasts else {
+        return (0., 0.);
+    };
+    let meet = home.x < toasts.right()
+        && toasts.x < home.right()
+        && home.y < toasts.bottom()
+        && toasts.y < home.bottom();
+    if !meet {
+        return (0., 0.);
+    }
+    let whole = |v: f32, step: Option<f32>| match step {
+        Some(step) if step > 0. => (v / step - 0.01).ceil().max(0.) * step,
+        _ => v,
+    };
+    let dx = whole(home.right() - (toasts.x - gap.0), step.map(|s| s.0));
+    if home.x - dx >= least.0 {
+        return (dx, 0.);
+    }
+    let dy = whole(home.bottom() - (toasts.y - gap.1), step.map(|s| s.1));
+    if home.y - dy >= least.1 {
+        return (0., dy);
+    }
+    (0., 0.)
+}
+
+/// The key hints' rows as drawn: each key padded to the widest (the font
+/// is the editor's, of one width), two spaces, then what it does.
+fn hint_lines(info: &weep_helix::Info) -> Vec<(String, String)> {
+    let width = info
+        .rows
+        .iter()
+        .map(|(key, _)| key.chars().count())
+        .max()
+        .unwrap_or(0);
+    info.rows
+        .iter()
+        .map(|(key, text)| (format!("{key:<width$}  "), text.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_key_hints_keep_clear_of_the_toasts() {
+        let gap = (8., 8.);
+        let least = (6., 40.);
+        // The box over the status bar's right end, 300 by 400.
+        let home = Rect::new(974., 376., 300., 400.);
+        // No toast, or one that does not reach the box (the Fleet skin's,
+        // under the toolbar): the box stays.
+        assert_eq!(hints_shift(home, None, gap, least, None), (0., 0.));
+        let high = Rect::new(954., 44., 320., 120.);
+        assert_eq!(hints_shift(home, Some(high), gap, least, None), (0., 0.));
+        // A toast over the box's corner: the box ends a gap before the
+        // toast's left edge.
+        let corner = Rect::new(954., 600., 320., 176.);
+        assert_eq!(
+            hints_shift(home, Some(corner), gap, least, None),
+            (328., 0.)
+        );
+        // No room at the left (a narrow window): above the toast instead.
+        let narrow = Rect::new(100., 376., 300., 400.);
+        let toast = Rect::new(80., 600., 320., 176.);
+        assert_eq!(
+            hints_shift(narrow, Some(toast), gap, least, None),
+            (0., 184.)
+        );
+        // Room for neither: as it was.
+        let tall = Rect::new(100., 60., 300., 716.);
+        assert_eq!(hints_shift(tall, Some(toast), gap, least, None), (0., 0.));
+        // The tui skin: whole cells, a cell clear.
+        let cell = (10., 20.);
+        let home = Rect::new(690., 380., 300., 400.);
+        let toast = Rect::new(725., 600., 265., 180.);
+        assert_eq!(
+            hints_shift(home, Some(toast), cell, (0., 20.), Some(cell)),
+            (280., 0.)
+        );
+        let exact = Rect::new(720., 600., 270., 180.);
+        assert_eq!(
+            hints_shift(home, Some(exact), cell, (0., 20.), Some(cell)),
+            (280., 0.)
+        );
+    }
 
     #[test]
     fn ctrl_w_from_a_panel() {
@@ -906,6 +1376,15 @@ mod tests {
         );
         assert_eq!(panel_move(Side::Left, 'h'), None);
         assert_eq!(panel_move(Side::Bottom, 'j'), None);
+    }
+
+    #[test]
+    fn the_completions_show_a_page_at_a_time() {
+        assert_eq!(completion_page(5, None, 12), 0..5);
+        assert_eq!(completion_page(30, None, 12), 0..12);
+        assert_eq!(completion_page(30, Some(11), 12), 0..12);
+        assert_eq!(completion_page(30, Some(12), 12), 12..24);
+        assert_eq!(completion_page(30, Some(29), 12), 24..30);
     }
 
     #[test]

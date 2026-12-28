@@ -31,15 +31,35 @@ the workspace's `.weep/settings.json` (or Fleet's `.fleet/settings.json`).
 }
 ```
 
+`lsp.clangd.compilation.databases` is Fleet's key for the same: a list of
+`compile_commands.json` files, absolute or
+against the workspace folder. Of several, clangd is given one file joined from
+them, kept in WEEP's cache; where two name the same source file, the first
+one's flags are taken. The files are read when Smart Mode starts, so restart
+it after one changed. A workspace's settings may name only files inside the
+workspace; your own may name any.
+
+```json
+{
+  "lsp.clangd.compilation.databases": ["app/build/compile_commands.json", "lib/build/compile_commands.json"]
+}
+```
+
 WEEP tells clangd of a CMake project's build folder itself when clangd would
-not find it (a preset's folder such as `out/build/dev`) and your arguments
-name no folder.
+not find it (a preset's folder such as `out/build/dev`) and neither your
+arguments nor that key name one.
 
 **Switch Header/Source** (`weep/switch-source-header`, in Goto's Actions; no
 key is bound) opens the header of the source file in the editor, or the
 source of the header, as clangd finds it. Lines a preprocessor condition
 leaves out (`#if 0`, the branch of an `#ifdef` not taken) are drawn in the
 comment colour while Smart Mode is on.
+
+The gutter marks classes that others derive from, and virtual functions that
+are overridden or that override another's. A click on a mark goes to the other
+declaration, or lists them when there are several. **Type Hierarchy**
+(`weep/type-hierarchy`) shows the subtypes and supertypes of the class at the
+caret in the Hierarchy tool.
 
 ## CMake projects
 
@@ -158,9 +178,53 @@ assertion, its file and line. **Rerun Failed** runs the failed tests alone.
 A `weep.cmake` row whose target links GoogleTest or Catch2 runs in the Tests
 tool too, and so does a `weep.ctest` row (CTest's tests, by name).
 
+A Catch2 test case holds the sections it entered as rows of its own, with
+their own result, time and failure. A section's row goes to its line, and
+Debug runs its case down to it; **Rerun Failed** runs a failed section's case
+whole. Sections are known once the case has run: a listing has the cases
+alone.
+
+A test that `gtest_discover_tests` declared to CTest has a name CTest gave it
+(`unit.Some/Sides.NoneIsNegative/7`, by its value). Its row still goes to the
+`TEST` line in the source. Debug on a row of CTest's asks `ctest` for the
+test's command first, for at most 20 seconds, and says why where it gets none.
+
+## Coverage
+
+**Run with Coverage** (Alt+Enter in **Run & Debug**, a test's run icon, or the
+Coverage tool) measures the lines a test program or CTest's tests ran. It
+takes a `weep.cmake` row that runs a GoogleTest or Catch2 program, or a
+`weep.ctest` row; with neither, CTest runs all the project's tests.
+
+WEEP builds the tests a second time, instrumented, in a folder of its own
+beside the build folder: `out/dev-weep-coverage` for `out/dev`. The build
+folder itself is only read. The new folder keeps version control away with a
+`.gitignore` of its own and may be deleted at any time; the first run builds
+everything, later ones what changed.
+
+- With a preset, the folder is configured with that preset (its generator,
+  variables and toolchain), only elsewhere. A `CMakeLists.txt` or a preset
+  that names the build folder in full, not as `binaryDir` or
+  `CMAKE_BINARY_DIR`, still means the other one. Of a build preset only the
+  configuration is taken.
+- Without one, the options, package folders, compilers and flags of your build
+  folder's `CMakeCache.txt` are carried over, with the `Debug` build type.
+- **GCC** 9 or later: `--coverage`, read by `gcov`, which comes with GCC.
+- **Clang** (and Apple's): its source-based coverage, read by `llvm-profdata`
+  and `llvm-cov` of the compiler's version (Debian and Ubuntu: `llvm-<version>`;
+  Fedora: `llvm`; macOS: Xcode's tools). A tool that is missing or of another
+  version is said with what installs it.
+- **MSVC and clang-cl**: not measured, and said so.
+
+A row of one test program shows the sources of that target and of the
+project's libraries it links; CTest shows all. Sources outside the project
+folder and those `FetchContent` brought are left out. With Clang the `main` of
+a program that did not run is missing, not counted as unrun (`llvm-cov` looks
+it up by its name, and another program's `main` ran).
+
 ## Not there yet
 
-Coverage of C and C++ tests; a CMake grammar (`CMakeLists.txt` is plain text
-with `#` comments); clangd's AST view; Fleet's
-`lsp.clangd.compilation.databases`; an install of clangd. On macOS and Windows
+A CMake grammar (`CMakeLists.txt` is plain text
+with `#` comments); clangd's AST view; an install of clangd; coverage with MSVC; Catch2's tests by
+name in CTest (`catch_discover_tests`) going to their source line. On macOS and Windows
 none of this has been run yet (for Windows it compiles, and its unit tests pass under Wine).

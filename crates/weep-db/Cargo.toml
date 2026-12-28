@@ -30,10 +30,10 @@ tokio = { version = "1", features = ["rt", "net", "time"] }
 # zlib in Rust (`minimal-rust`), TLS through rustls on ring (`tls.rs`), so no C library comes
 # with it.
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
-# An encrypted connection (`tls.rs`): rustls (Apache-2.0, ISC or MIT) on ring, both in the tree
-# already through ureq, and the system's own roots where a connection names no CA
-# (`rustls-native-certs`: the certificate files on Linux, the Keychain on macOS, the system
-# store on Windows; no C library).
+# An encrypted connection (`tls.rs`): rustls (Apache-2.0, ISC or MIT), in the tree already
+# through ureq, on ring (ureq's own provider is aws-lc-rs since 3.6), and the system's own roots
+# where a connection names no CA (`rustls-native-certs`: the certificate files on Linux, the
+# Keychain on macOS, the system store on Windows; no C library).
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls-native-certs = "0.8"

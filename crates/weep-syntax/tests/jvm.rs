@@ -337,6 +337,29 @@ fn javas_types_and_methods_mark_their_relations() {
     let shape = JAVA.find("interface Shape").unwrap();
     let member = tree.member_named(JAVA, shape, "area").unwrap();
     assert_eq!(member.role, Role::Member);
+    // A class between two others: its method overrides and may be
+    // overridden, unless it or its class is final; a class that names no
+    // supertype has members alone.
+    let middle = "abstract class Base implements Shape {\n    public String describe() { return \"\"; }\n    public final int sides() { return 0; }\n    static int count() { return 0; }\n}\nfinal class Leaf extends Base {\n    public String describe() { return \"leaf\"; }\n}\nclass Alone {\n    void run() {}\n}\n";
+    let tree = SyntaxTree::parse(Language::Java, middle).unwrap();
+    let seen: Vec<String> = tree
+        .declarations(middle)
+        .into_iter()
+        .map(|d| format!("{:?} {}", d.role, d.name))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "Type Base",
+            "Member describe",
+            "Inheriting describe",
+            "Inheriting sides",
+            "Type Leaf",
+            "Inheriting describe",
+            "Type Alone",
+            "Member run",
+        ]
+    );
 }
 
 fn complete(language: Language, unit: &str, text: &str) -> String {

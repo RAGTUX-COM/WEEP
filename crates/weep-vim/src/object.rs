@@ -339,6 +339,73 @@ fn argument(b: &Buffer, at: usize, inner: bool, count: usize) -> Option<Span> {
     }
 }
 
+/// Every argument and parameter of the text, each with the comma after it
+/// and no blanks, in text order (Helix mode's `]a`): what lies between the
+/// commas of a call's or a definition's list, `(` or `<` right after a name
+/// or a bracket, or a parameter list with a blank before it (an anonymous
+/// function's, one an arrow follows). A `{}` body, an array, a tuple and a
+/// condition's parentheses are none, what lies inside them is looked at.
+/// One pass over the text and one over its brackets.
+pub fn all_arguments(text: &[char]) -> Vec<Range<usize>> {
+    let (pairs, commas) = brackets(text);
+    let mut lists: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+    for (at, owner) in commas {
+        lists.entry(owner).or_default().push(at);
+    }
+    let named = |open: usize| {
+        let Some(before) = open.checked_sub(1).map(|i| text[i]) else {
+            return false;
+        };
+        is_keyword(before) || matches!(before, ')' | ']' | '>' | ':')
+    };
+    let anonymous = |open: usize, close: usize| {
+        let mut end = open;
+        while end > 0 && text[end - 1].is_whitespace() {
+            end -= 1;
+        }
+        let mut start = end;
+        while start > 0 && end - start < 9 && is_keyword(text[start - 1]) {
+            start -= 1;
+        }
+        let word: String = text[start..end].iter().collect();
+        let mut after = text[close + 1..]
+            .iter()
+            .skip_while(|c| c.is_whitespace())
+            .take(2);
+        matches!(word.as_str(), "function" | "func" | "fun" | "fn")
+            || (after.next(), after.next()) == (Some(&'='), Some(&'>'))
+    };
+    let mut out = Vec::new();
+    for (open, close) in pairs {
+        let list = match text[open] {
+            '(' => named(open) || anonymous(open, close),
+            '<' => named(open),
+            _ => false,
+        };
+        if !list {
+            continue;
+        }
+        let mut from = open + 1;
+        let mut ends = lists.remove(&open).unwrap_or_default();
+        ends.push(close);
+        for end in ends {
+            let start = (from..end).find(|&i| !text[i].is_whitespace());
+            if let Some(start) = start {
+                let last = (start..end).rev().find(|&i| !text[i].is_whitespace());
+                let stop = if end < close {
+                    end + 1
+                } else {
+                    last.unwrap_or(start) + 1
+                };
+                out.push(start..stop);
+            }
+            from = end + 1;
+        }
+    }
+    out.sort_by_key(|r| (r.start, r.end));
+    out
+}
+
 /// A comma's offset and its opening bracket's.
 type Comma = (usize, usize);
 

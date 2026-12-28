@@ -430,19 +430,16 @@ pub fn tui_button(
     theme: &Theme,
     cell: crate::skin::Cell,
 ) -> gpui::Stateful<gpui::Div> {
-    if kind == ButtonKind::Dangerous {
-        return crate::skin::button_frame(id, label, cell)
+    use crate::skin::{button, button_hovered};
+    match kind {
+        ButtonKind::Dangerous => button_hovered(id, label, theme.button_dangerous_bg_hovered, cell)
             .bg(theme.button_dangerous_bg)
-            .text_color(theme.button_dangerous_text)
-            .hover(|style| style.bg(theme.button_dangerous_bg_hovered));
+            .text_color(theme.button_dangerous_text),
+        ButtonKind::Secondary if focused => button(id, label, false, theme, cell)
+            .bg(theme.list_bg_focused)
+            .text_color(theme.list_text_focused),
+        _ => button(id, label, kind == ButtonKind::Primary, theme, cell),
     }
-    crate::skin::button(id, label, kind == ButtonKind::Primary, theme, cell).when(
-        kind == ButtonKind::Secondary && focused,
-        |b| {
-            b.bg(theme.list_bg_focused)
-                .text_color(theme.list_text_focused)
-        },
-    )
 }
 
 impl ConfirmDialog {

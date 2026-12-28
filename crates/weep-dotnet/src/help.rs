@@ -489,6 +489,30 @@ mod tests {
         assert!(!seen.to_lowercase().contains("example.range"), "{seen}");
     }
 
+    /// Central package management: `Directory.Packages.props` holds the
+    /// versions, and is helped in as a project file is.
+    #[test]
+    fn central_package_versions_are_looked_up_too() {
+        let w = world();
+        let props = w.root.join("w/Directory.Packages.props");
+        let text = r#"<Project>
+  <PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup>
+  <ItemGroup><PackageVersion Include="Example.Pkg" Version="1.0.0" /></ItemGroup>
+</Project>
+"#;
+        let survey = w.help.survey_at(&props, &w.root, text, None, Network::On);
+        let messages: Vec<&str> = survey.findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["A newer version of `Example.Pkg` is available: 2.0.0"]
+        );
+        let caret = at(text, "1.0.0", 0);
+        let done = w
+            .help
+            .complete_at(&props, &w.root, text, caret, Network::On, true);
+        assert_eq!(done.items[0].label, "2.0.0");
+    }
+
     #[test]
     fn a_project_of_another_source_is_never_looked_up() {
         let w = world();

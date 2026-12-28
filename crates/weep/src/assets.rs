@@ -131,6 +131,9 @@ bundle!(
     "icons/weep/stacks.svg",
     // The databases pack: the Database tool's marks (`database_tool.rs`).
     "icons/weep/database.svg",
+    // The Docker tool's container and image (`docker_tool.rs`), WEEP's own.
+    "icons/weep/docker.svg",
+    "icons/weep/layers.svg",
     "icons/weep/table.svg",
     "icons/weep/column.svg",
     "icons/weep/key.svg",
@@ -171,6 +174,12 @@ bundle!(
     "icons/weep/file-java.svg",
     "icons/weep/file-kotlin.svg",
     "icons/weep/file-groovy.svg",
+    // The HTTP client: a request going out and its response coming back,
+    // two arrows, WEEP's own outline (no IDE's drawing; the expui set's
+    // own is not taken).
+    "icons/weep/file-http.svg",
+    // jig: a j whose tail holds a prompt's chevron, WEEP's own outline.
+    "icons/weep/file-jig.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -606,6 +615,16 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("kotlin" | "kotlinscript") => "weep/file-kotlin",
         Some("groovy") => "weep/file-groovy",
         Some("java-properties") => "expui/fileTypes/properties",
+        // The HTTP client's request files: WEEP's own outline.
+        Some("http") => "weep/file-http",
+        // YAML under every name its row claims (`.clang-format`).
+        Some("yaml") => "expui/fileTypes/yaml",
+        // jig's command files: WEEP's own outline.
+        Some("jig") => "weep/file-jig",
+        // Docker: the expui set's, a Compose file's too (`docs/docker.md`).
+        Some("dockerfile" | "dockercompose") => "expui/fileTypes/docker",
+        // The shells' scripts, their start files (`.bashrc`) too.
+        Some("shellscript" | "zsh" | "fish" | "powershell") => "expui/fileTypes/shell",
         Some("sql") => "expui/fileTypes/sql",
         Some("csv" | "tsv") => "expui/fileTypes/csv",
         _ => match ext.as_str() {
@@ -721,6 +740,10 @@ mod tests {
             ("font.ttf", "expui/fileTypes/font"),
             ("Dockerfile", "expui/fileTypes/docker"),
             ("app.dockerfile", "expui/fileTypes/docker"),
+            ("Dockerfile.dev", "expui/fileTypes/docker"),
+            ("compose.yaml", "expui/fileTypes/docker"),
+            ("docker-compose.test.yml", "expui/fileTypes/docker"),
+            ("other.yaml", "expui/fileTypes/yaml"),
             (".gitignore", "expui/fileTypes/gitignore"),
             (".editorconfig", "expui/fileTypes/editorConfig"),
             ("Program.cs", "weep/file-csharp"),
@@ -732,6 +755,12 @@ mod tests {
             ("Index.razor", "weep/file-razor"),
             ("Home.cshtml", "weep/file-razor"),
             ("main.go", "weep/file-go"),
+            ("users.http", "weep/file-http"),
+            ("api.REST", "weep/file-http"),
+            ("jigfile", "weep/file-jig"),
+            (".jigfile", "weep/file-jig"),
+            ("db.jig", "weep/file-jig"),
+            ("http-client.env.json", "expui/fileTypes/json"),
             ("go.mod", "expui/fileTypes/text"),
             ("go.work", "expui/fileTypes/text"),
             ("go.sum", "expui/fileTypes/text"),

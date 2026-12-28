@@ -2,14 +2,17 @@
 //!
 //! **To the driver** (its standard input): a frame is `<kind> <length>\n`
 //! then that many bytes of UTF-8. `x` runs the text, `l` answers an
-//! `input()` with a line (without its newline).
+//! `input()` with a line (without its newline), `t` asks what completes
+//! the text (the field's, up to the caret; 2026-12-24).
 //!
 //! **From the driver** (its standard output): a frame is the mark
 //! [`MARK`], then `<kind>:<length>\n`, then that many bytes. `r` says the
 //! interpreter is ready (the text: its version line), `o` and `e` are what
 //! the code wrote to `sys.stdout` and `sys.stderr`, `i` asks for a line
 //! (the text: the prompt), `d` ends a run (`ok`, `error` or
-//! `interrupted`). Anything between frames is the process's own bytes
+//! `interrupted`), `c` answers a `t` (the text: the word that is
+//! completed, then a line per name that completes it; the word alone when
+//! nothing does). Anything between frames is the process's own bytes
 //! (a C extension or a child process writing to the descriptor itself),
 //! shown as output. The process's standard error is shown as error output
 //! as it comes.
@@ -51,6 +54,10 @@ pub enum Event {
     Done(Status),
     /// The process ended, with its exit code (none when a signal ended it).
     Exited(Option<i32>),
+    /// What completes the text asked about ([`crate::complete`]): the
+    /// `word` at its end and the names it may become, each whole (the
+    /// word's own start included).
+    Completions { word: String, items: Vec<String> },
 }
 
 /// A frame to the driver.
@@ -139,6 +146,14 @@ impl Reader {
             "e" => Some(Event::Output { text, error: true }),
             "i" => Some(Event::Input(text)),
             "d" => Some(Event::Done(Status::parse(&text))),
+            "c" => {
+                let mut lines = text.split('\n').map(str::to_string);
+                let word = lines.next().unwrap_or_default();
+                Some(Event::Completions {
+                    word,
+                    items: lines.filter(|l| !l.is_empty()).collect(),
+                })
+            }
             _ => None,
         })
     }
@@ -217,6 +232,8 @@ mod tests {
         bytes.extend(framed("e", "Traceback\n"));
         bytes.extend(framed("i", "name? "));
         bytes.extend(framed("d", "error"));
+        bytes.extend(framed("c", "os.pa\nos.pardir\nos.path"));
+        bytes.extend(framed("c", "zz"));
         let events = Reader::default().feed(&bytes);
         assert_eq!(
             events,
@@ -230,6 +247,14 @@ mod tests {
                 },
                 Event::Input("name? ".into()),
                 Event::Done(Status::Error),
+                Event::Completions {
+                    word: "os.pa".into(),
+                    items: vec!["os.pardir".into(), "os.path".into()],
+                },
+                Event::Completions {
+                    word: "zz".into(),
+                    items: Vec::new(),
+                },
             ]
         );
     }

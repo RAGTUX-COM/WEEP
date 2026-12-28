@@ -732,9 +732,11 @@ fn squeeze(text: &str) -> String {
 /// interface, enum and record is a type others may extend or implement; an
 /// interface's methods are its members (one with a `default` body
 /// concrete); a method of a type that names a superclass or interfaces is
-/// inheriting, and of one that names none a member a subclass may
-/// override. Where the supertypes are asked: the Java server's type
-/// hierarchy.
+/// inheriting, and a class's method that is not `final`, in a class that
+/// is not, a member a subclass may override (both, in a class that itself
+/// inherits: 2026-12-24, when a real server showed the overridden mark
+/// missing on such a one). Where the supertypes are asked: the Java
+/// server's type hierarchy.
 pub(crate) fn java_declarations(root: Node<'_>, text: &str, out: &mut Vec<Declaration>) {
     java_declared(root, text, out, DEEPEST);
 }
@@ -772,8 +774,12 @@ fn java_declared(body: Node<'_>, text: &str, out: &mut Vec<Declaration>, limit: 
             range: child.byte_range(),
             container: None,
             concrete: false,
+            reach: Default::default(),
+            parts: false,
         });
         let interface = kind == "interface_declaration";
+        let sealed =
+            modifiers_of(child, text).is_some_and(|m| m.split_whitespace().any(|w| w == "final"));
         let inherits = child.child_by_field_name("superclass").is_some()
             || child.child_by_field_name("interfaces").is_some()
             || first_named(child, "extends_interfaces").is_some()
@@ -798,21 +804,32 @@ fn java_declared(body: Node<'_>, text: &str, out: &mut Vec<Declaration>, limit: 
                 if statics {
                     continue;
                 }
-                out.push(Declaration {
-                    role: if inherits && !interface {
-                        Role::Inheriting
-                    } else {
-                        Role::Member
-                    },
-                    name: text
-                        .get(method.byte_range())
-                        .unwrap_or_default()
-                        .to_string(),
-                    name_range: method.byte_range(),
-                    range: member.byte_range(),
-                    container: Some(name.byte_range()),
-                    concrete: member.child_by_field_name("body").is_some(),
-                });
+                // A class's method may be overridden below it unless it
+                // or the class is `final` (an enum's and a record's never).
+                let overridable = interface
+                    || (kind == "class_declaration"
+                        && !sealed
+                        && !modifiers_of(member, text)
+                            .is_some_and(|m| m.split_whitespace().any(|w| w == "final")));
+                let roles = [
+                    overridable.then_some(Role::Member),
+                    (inherits && !interface).then_some(Role::Inheriting),
+                ];
+                for role in roles.into_iter().flatten() {
+                    out.push(Declaration {
+                        role,
+                        name: text
+                            .get(method.byte_range())
+                            .unwrap_or_default()
+                            .to_string(),
+                        name_range: method.byte_range(),
+                        range: member.byte_range(),
+                        container: Some(name.byte_range()),
+                        concrete: member.child_by_field_name("body").is_some(),
+                        reach: Default::default(),
+                        parts: false,
+                    });
+                }
             }
         }
         java_declared(inner, text, out, limit - 1);

@@ -1036,7 +1036,8 @@ impl FileTree {
         if self.query.is_empty() && !self.vim_slash && crate::vim::lists(cx) {
             let g = std::mem::take(&mut self.vim_g);
             let page = self.visible_rows(window, cx);
-            if let Some(key) = crate::list::vim_list_key(ks, g, page) {
+            let helix = crate::helix::enabled(cx);
+            if let Some(key) = crate::list::modal_list_key(ks, g, page, helix) {
                 use crate::list::{Move, VimListKey};
                 cx.stop_propagation();
                 let row = self.cursor_row();

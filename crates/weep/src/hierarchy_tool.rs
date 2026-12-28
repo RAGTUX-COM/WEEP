@@ -8,13 +8,22 @@
 //! - The header names the function and the direction; its button switches
 //!   between callers and callees (the tree starts over from the function),
 //!   or for a type between its supertypes and its subtypes.
-//! - A row: the chevron, the function's name, its file and line in the
+//! - A row: the chevron, the badge of the item's kind as the Symbols tool
+//!   draws it ([`badge_kind`]; none for a kind with no badge), the
+//!   function's name, its file and line in the
 //!   secondary colour, and its signature as the tooltip. A function that
 //!   is its own ancestor in the tree (recursion) gets no chevron, so the
 //!   tree ends there.
 //! - A click selects a row and opens its call site ([`HierarchyTree::jump`]);
 //!   a double click or the chevron opens or closes it. Up and Down move,
 //!   Right opens, Left closes or goes to the parent, Enter opens the site.
+//!
+//! - A root with nothing under it says so in a line below it
+//!   ([`HierarchyTree::note`]: "No subtypes of Square"), and so does one
+//!   whose asking failed. A type hierarchy opens on the subtypes, and on
+//!   the supertypes when the type has no subtype
+//!   ([`HierarchyTool::show_types`]; 2026-12-24, seen with real servers: a
+//!   leaf class opened on an empty tree).
 //!
 //! The tree is [`HierarchyTree`], plain data with tests. Sizes are the
 //! Breakpoints and Debug tools' tree rows (`tree_row_*`, `debug_*`); the
@@ -34,7 +43,7 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 use weep_lsp::hierarchy::{Call, Item};
-use weep_lsp::lsp_types::Range as LspRange;
+use weep_lsp::lsp_types::{Range as LspRange, Uri};
 
 /// Which calls, or which types, the tree lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +110,10 @@ pub struct Row {
 pub struct HierarchyTree {
     pub direction: Direction,
     pub nodes: Vec<Node>,
+    /// The root's level could not be asked for or was refused.
+    pub unanswered: bool,
+    /// The other direction was asked first and held nothing.
+    pub other_empty: bool,
 }
 
 impl HierarchyTree {
@@ -117,7 +130,29 @@ impl HierarchyTree {
                 loading: true,
                 repeat: false,
             }],
+            unanswered: false,
+            other_empty: false,
         }
+    }
+
+    /// The line under a root that has nothing below it, once that is
+    /// known: which of the two it has none of, or that nothing answered.
+    pub fn note(&self) -> Option<String> {
+        let root = &self.nodes[0];
+        if root.loading || !root.children.as_ref().is_some_and(|c| c.is_empty()) {
+            return None;
+        }
+        if self.unanswered {
+            return Some("The language server did not answer".to_string());
+        }
+        let name = &root.item.name;
+        let noun = self.direction.noun().to_lowercase();
+        Some(if self.other_empty {
+            let other = self.direction.other().noun().to_lowercase();
+            format!("No {other} or {noun} of {name}")
+        } else {
+            format!("No {noun} of {name}")
+        })
     }
 
     pub fn root(&self) -> &Item {
@@ -209,6 +244,7 @@ impl HierarchyTree {
     /// The asking failed: `ix` is shown with no children.
     pub fn failed(&mut self, ix: usize) {
         self.loaded(ix, Vec::new());
+        self.unanswered |= ix == 0;
     }
 
     fn is_ancestor_or_self(&self, mut ix: usize, item: &Item) -> bool {
@@ -225,19 +261,19 @@ impl HierarchyTree {
 
     /// Where a row's click goes: the first call site (a caller's in its own
     /// file, a callee's in its parent's), else the function's name.
-    pub fn jump(&self, ix: usize) -> Option<(PathBuf, LspRange)> {
+    pub fn jump(&self, ix: usize) -> Option<(Uri, LspRange)> {
         let node = self.nodes.get(ix)?;
-        let own = || Some((node.item.path.clone()?, node.item.selection));
+        let own = || Some((node.item.uri.clone(), node.item.selection));
         let Some(site) = node.sites.first() else {
             return own();
         };
         match self.direction {
             Direction::Callees => {
                 let parent = &self.nodes[node.parent?];
-                Some((parent.item.path.clone()?, *site))
+                Some((parent.item.uri.clone(), *site))
             }
             // A type has no sites.
-            _ => Some((node.item.path.clone()?, *site)),
+            _ => Some((node.item.uri.clone(), *site)),
         }
     }
 
@@ -254,8 +290,38 @@ pub fn place(item: &Item) -> String {
         .as_deref()
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+        // A place that is no file (a class inside a jar, as a server
+        // names a library's type): the last name of its URI.
+        .unwrap_or_else(|| {
+            let uri = item.uri.as_str();
+            let tail = uri.rsplit(['/', '!']).next().unwrap_or(uri);
+            tail.to_string()
+        });
     format!("{file}:{}", item.selection.start.line + 1)
+}
+
+/// The Symbols tool's badge for a server's symbol kind, `None` for a kind
+/// that has none there (a file, a string; `Null`, which one server gives a
+/// type that does not declare the method a hierarchy is about): the row
+/// then keeps the icon's room empty.
+pub fn badge_kind(kind: weep_lsp::lsp_types::SymbolKind) -> Option<weep_syntax::SymbolKind> {
+    use weep_lsp::lsp_types::SymbolKind as K;
+    use weep_syntax::SymbolKind as B;
+    Some(match kind {
+        K::CLASS => B::Class,
+        K::INTERFACE => B::Trait,
+        K::STRUCT => B::Struct,
+        K::ENUM => B::Enum,
+        K::ENUM_MEMBER => B::Variant,
+        K::FUNCTION => B::Function,
+        K::METHOD | K::CONSTRUCTOR | K::OPERATOR => B::Method,
+        K::FIELD | K::PROPERTY => B::Field,
+        K::CONSTANT => B::Constant,
+        K::VARIABLE => B::Variable,
+        K::MODULE | K::NAMESPACE | K::PACKAGE => B::Module,
+        K::TYPE_PARAMETER | K::OBJECT => B::Type,
+        _ => return None,
+    })
 }
 
 /// What the tool asks of the workspace.
@@ -268,8 +334,9 @@ pub enum HierarchyEvent {
         item: Box<Item>,
         direction: Direction,
     },
-    /// Open `path` at the server's `range`.
-    Open(PathBuf, LspRange),
+    /// Open the server's document at its `range`: a file, or a document
+    /// of the server's own scheme (a library's type).
+    Open(Uri, LspRange),
 }
 
 /// The tree's indent per level in the tui skin, in cells (the Debug tool's).
@@ -286,6 +353,9 @@ pub struct HierarchyTool {
     scroll: ScrollHandle,
     tui_scroll: RowScroll,
     reveal: bool,
+    /// The tree is a type's subtypes as first shown: with none, its
+    /// supertypes are shown instead.
+    fallback: bool,
 }
 
 impl EventEmitter<ToolEvent> for HierarchyTool {}
@@ -320,6 +390,7 @@ impl HierarchyTool {
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
             reveal: false,
+            fallback: false,
         }
     }
 
@@ -330,6 +401,7 @@ impl HierarchyTool {
 
     /// Shows the tree of `item`'s calls and asks for its first level.
     pub fn show(&mut self, item: Item, direction: Direction, cx: &mut Context<Self>) {
+        self.fallback = false;
         self.generation += 1;
         self.tree = Some(HierarchyTree::new(item.clone(), direction));
         self.selected = 0;
@@ -342,6 +414,13 @@ impl HierarchyTool {
         cx.notify();
     }
 
+    /// Shows a type's hierarchy: its subtypes, and when it has none its
+    /// supertypes.
+    pub fn show_types(&mut self, item: Item, cx: &mut Context<Self>) {
+        self.show(item, Direction::Subtypes, cx);
+        self.fallback = true;
+    }
+
     /// The answer for `node`'s children, `None` when the asking failed.
     pub fn loaded(
         &mut self,
@@ -352,6 +431,15 @@ impl HierarchyTool {
     ) {
         if generation != self.generation {
             return;
+        }
+        if std::mem::take(&mut self.fallback) && calls.as_ref().is_some_and(|c| c.is_empty()) {
+            if let Some(item) = self.tree.as_ref().map(|t| t.root().clone()) {
+                self.show(item, Direction::Supertypes, cx);
+                if let Some(tree) = &mut self.tree {
+                    tree.other_empty = true;
+                }
+                return;
+            }
         }
         if let Some(tree) = &mut self.tree {
             match calls {
@@ -384,8 +472,8 @@ impl HierarchyTool {
     }
 
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some((path, range)) = self.tree.as_ref().and_then(|t| t.jump(ix)) {
-            cx.emit(HierarchyEvent::Open(path, range));
+        if let Some((uri, range)) = self.tree.as_ref().and_then(|t| t.jump(ix)) {
+            cx.emit(HierarchyEvent::Open(uri, range));
         }
     }
 
@@ -490,19 +578,19 @@ impl Render for HierarchyTool {
 impl HierarchyTool {
     /// A row's tooltip: the signature, then the file under the root.
     fn tooltip(&self, item: &Item) -> String {
-        let file = item
-            .path
-            .as_deref()
-            .map(|p| {
-                p.strip_prefix(&self.root)
-                    .unwrap_or(p)
-                    .display()
-                    .to_string()
-            })
-            .unwrap_or_default();
-        match &item.detail {
-            Some(d) => format!("{d}\n{file}:{}", item.selection.start.line + 1),
-            None => format!("{file}:{}", item.selection.start.line + 1),
+        let line = item.selection.start.line + 1;
+        let place = match item.path.as_deref() {
+            Some(p) => format!(
+                "{}:{line}",
+                p.strip_prefix(&self.root).unwrap_or(p).display()
+            ),
+            // A server's own document: its address says nothing more.
+            None => place(item),
+        };
+        // A server may send an empty detail.
+        match item.detail.as_deref().filter(|d| !d.trim().is_empty()) {
+            Some(d) => format!("{d}\n{place}"),
+            None => place,
         }
     }
 
@@ -621,6 +709,10 @@ impl HierarchyTool {
                             .when(is_selected && !focused, |d| d.bg(theme.list_bg_selected))
                             .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                             .child(chevron)
+                            .child(match badge_kind(node.item.kind) {
+                                Some(kind) => crate::structure_tool::badge(kind, &m, &theme),
+                                None => div().size(px(m.icon_size)).flex_shrink_0(),
+                            })
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -655,6 +747,16 @@ impl HierarchyTool {
                     .flex()
                     .flex_col()
                     .children(children)
+                    .children(tree.note().map(|note| {
+                        div()
+                            .h(px(m.tree_row_height))
+                            .flex_shrink_0()
+                            .pl(px(m.debug_row_pad + m.debug_indent))
+                            .flex()
+                            .items_center()
+                            .text_color(theme.list_text_secondary)
+                            .child(SharedString::from(note))
+                    }))
                     .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m)),
             )
             .into_any_element()
@@ -733,7 +835,9 @@ impl HierarchyTool {
                     Some(false) => "▸ ",
                     None => "  ",
                 };
-                let room = cols.saturating_sub(indent + 2 + 1);
+                let badge = badge_kind(node.item.kind)
+                    .map(|kind| crate::structure_tool::badge_cell(kind, &theme));
+                let room = cols.saturating_sub(indent + 2 + 2 + 1);
                 let name = skin::fit_text(&node.item.name, room);
                 let mut secondary = place(&node.item);
                 if node.loading {
@@ -770,6 +874,14 @@ impl HierarchyTool {
                     )
                     .child(
                         div()
+                            .w(cell.cols(2))
+                            .flex_shrink_0()
+                            .when_some(badge, |d, (letter, colour)| {
+                                d.text_color(colour).child(letter)
+                            }),
+                    )
+                    .child(
+                        div()
                             .text_color(theme.list_text)
                             .child(SharedString::from(name)),
                     )
@@ -783,6 +895,29 @@ impl HierarchyTool {
                     .into_any_element()
             })
             .collect();
+        let mut children = children;
+        // The note takes the row under the root where there is one.
+        if let Some(note) = tree.note().filter(|_| total < visible) {
+            children.push(
+                div()
+                    .h(px(cell.h))
+                    .w(cell.cols(cols))
+                    .flex_shrink_0()
+                    .flex()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(div().w(cell.cols(1 + TUI_INDENT + 2)).flex_shrink_0())
+                    .child(
+                        div()
+                            .text_color(theme.list_text_secondary)
+                            .child(SharedString::from(skin::fit_text(
+                                &note,
+                                cols.saturating_sub(TUI_INDENT + 4),
+                            ))),
+                    )
+                    .into_any_element(),
+            );
+        }
         div()
             .flex()
             .flex_col()
@@ -812,6 +947,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn uri(file: &str) -> Uri {
+        address(file).parse().unwrap()
+    }
+
+    /// A file's address as a server may spell it: a drive's letter is a
+    /// capital here, and `weep_lsp::uri` writes a small one.
+    fn address(file: &str) -> String {
+        format!("file:///{}/{file}", SRC.trim_start_matches('/'))
+    }
+
     /// The fixtures' folder as this platform spells an absolute path: a
     /// file URI has no path on Windows without a drive.
     const SRC: &str = if cfg!(windows) { "C:/w/src" } else { "/w/src" };
@@ -821,7 +966,7 @@ mod tests {
     }
 
     fn item(name: &str, file: &str, line: u32) -> Item {
-        let uri = format!("file:///{}/{file}", SRC.trim_start_matches('/'));
+        let uri = address(file);
         let r =
             json!({"start": {"line": line, "character": 3}, "end": {"line": line, "character": 7}});
         weep_lsp::hierarchy::items(&json!([{"name": name, "kind": 12,
@@ -882,7 +1027,7 @@ mod tests {
         assert!(!tree.toggle(helper));
         assert_eq!(tree.rows().len(), 4);
         // A caller's site is in its own file.
-        assert_eq!(tree.jump(helper), Some((src("lib.rs"), site(23))));
+        assert_eq!(tree.jump(helper), Some((uri("lib.rs"), site(23))));
         // The root jumps to its name.
         assert_eq!(tree.jump(0).unwrap().1.start.line, 15);
     }
@@ -898,7 +1043,7 @@ mod tests {
                 sites: vec![site(31)],
             }],
         );
-        assert_eq!(tree.jump(1), Some((src("main.rs"), site(31))));
+        assert_eq!(tree.jump(1), Some((uri("main.rs"), site(31))));
         // A failed level shows as empty, without a chevron.
         tree.expand(1);
         tree.failed(1);
@@ -937,12 +1082,69 @@ mod tests {
         assert_eq!(rows[2].depth, 2);
         assert_eq!(rows[3].chevron, None);
         // A type's row opens the type's name, in its own file.
-        let (path, range) = tree.jump(2).unwrap();
-        assert_eq!(path, src("shapes.ts"));
+        let (uri, range) = tree.jump(2).unwrap();
+        assert_eq!(weep_lsp::path(&uri).unwrap(), src("shapes.ts"));
         assert_eq!(range.start.line, 0);
         // An interface with nothing above: no chevron once asked.
         tree.expand(2);
         tree.loaded(2, Vec::new());
         assert_eq!(tree.rows()[2].chevron, None);
+    }
+
+    /// 2026-12-24, from what the real servers answer (JDT LS, clangd,
+    /// gopls, the Kotlin server).
+    #[test]
+    fn a_root_with_nothing_below_says_so_and_a_kind_has_its_badge() {
+        let leaf = item("Square", "Square.java", 2);
+        let mut tree = HierarchyTree::new(leaf.clone(), Direction::Subtypes);
+        // Not before the answer.
+        assert_eq!(tree.note(), None);
+        tree.loaded(0, Vec::new());
+        assert_eq!(tree.note().as_deref(), Some("No subtypes of Square"));
+        let mut tree = HierarchyTree::new(leaf.clone(), Direction::Supertypes);
+        tree.other_empty = true;
+        tree.loaded(0, Vec::new());
+        assert_eq!(
+            tree.note().as_deref(),
+            Some("No subtypes or supertypes of Square")
+        );
+        let mut tree = HierarchyTree::new(leaf.clone(), Direction::Callers);
+        tree.failed(0);
+        assert_eq!(
+            tree.note().as_deref(),
+            Some("The language server did not answer")
+        );
+        // A root with rows has no note, nor a deeper node's failure.
+        let mut tree = HierarchyTree::new(leaf.clone(), Direction::Supertypes);
+        tree.loaded(
+            0,
+            vec![Call {
+                item: item("Base", "Base.java", 2),
+                sites: Vec::new(),
+            }],
+        );
+        tree.expand(1);
+        tree.failed(1);
+        assert_eq!(tree.note(), None);
+
+        use weep_lsp::lsp_types::SymbolKind as K;
+        use weep_syntax::SymbolKind as B;
+        assert_eq!(badge_kind(K::CLASS), Some(B::Class));
+        assert_eq!(badge_kind(K::INTERFACE), Some(B::Trait));
+        // clangd's kind for a `struct`, gopls' for a named type.
+        assert_eq!(badge_kind(K::STRUCT), Some(B::Struct));
+        assert_eq!(badge_kind(K::FUNCTION), Some(B::Function));
+        assert_eq!(badge_kind(K::METHOD), Some(B::Method));
+        // JDT LS' kind for a type that does not declare the method.
+        assert_eq!(badge_kind(K::NULL), None);
+        assert_eq!(badge_kind(K::FILE), None);
+
+        // A library's type inside a jar has no path: the URI's last name.
+        let mut any = leaf;
+        any.path = None;
+        any.uri = "jar:///opt/k/lib/util-8.jar!/kotlin/kotlin.kotlin_builtins"
+            .parse()
+            .unwrap();
+        assert_eq!(place(&any), "kotlin.kotlin_builtins:3");
     }
 }

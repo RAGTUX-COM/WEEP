@@ -1,6 +1,6 @@
 //! Fleet's floating debug toolbar (M8, `editor.showFloatingDebugPanel`,
 //! "Show floating debug toolbar", off by default): while the active debug
-//! session is not over, a strip at the top right of the active editor with
+//! session runs (`DebugSession::running`), a strip at the top right of the active editor with
 //! Fleet's eight buttons, the Debug tool's Processes row: Resume, Pause,
 //! Restart, Stop, Step Over, Step Into, Step Out and a last one, each
 //! dispatching its `debug/*` action (the workspace routes them to the
@@ -157,11 +157,11 @@ enum Look {
 }
 
 /// The eight buttons and how each shows: Resume and the steps while
-/// stopped, Pause while running, Restart and Stop until the session is
-/// over (batch 13, stopped: Pause alone greyed).
+/// stopped, Pause while running, Restart and Stop as long as the panel
+/// shows (batch 13, stopped: Pause alone greyed): until the session is over
+/// and the process it started has ended too.
 fn buttons(state: &SessionState) -> Vec<(Button, Look)> {
     let stopped = state.is_stopped();
-    let live = !state.is_over();
     let on = |b: bool| if b { Look::Enabled } else { Look::Disabled };
     Button::ALL
         .into_iter()
@@ -171,7 +171,7 @@ fn buttons(state: &SessionState) -> Vec<(Button, Look)> {
                     on(stopped)
                 }
                 Button::Pause => on(matches!(state, SessionState::Running)),
-                Button::Restart | Button::Stop => on(live),
+                Button::Restart | Button::Stop => Look::Enabled,
                 Button::Output => Look::Inert,
             };
             (button, look)
@@ -528,8 +528,8 @@ impl DebugPanel {
             return None;
         }
         let session = self.session()?;
-        let state = session.read(cx).state.clone();
-        (!state.is_over()).then_some(state)
+        let session = session.read(cx);
+        session.running().then(|| session.state.clone())
     }
 
     /// The pointer's tooltip: the action's title and its chord on one line
@@ -759,6 +759,11 @@ mod tests {
         );
         assert_eq!(looks(&SessionState::Starting)[1], Disabled);
         assert_eq!(looks(&SessionState::Starting)[3], Enabled);
+        // The debuggee ended, the process the session started runs on.
+        assert_eq!(
+            looks(&SessionState::Exited(Some(0))),
+            [Disabled, Disabled, Enabled, Enabled, Disabled, Disabled, Disabled, Inert]
+        );
     }
 
     #[test]

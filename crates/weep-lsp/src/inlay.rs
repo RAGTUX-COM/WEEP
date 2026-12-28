@@ -4,6 +4,8 @@
 
 use crate::edits::LineIndex;
 use crate::position::Encoding;
+use std::collections::HashSet;
+
 use lsp_types::{
     InlayHint, InlayHintKind, InlayHintLabel, OneOf, Position, Range, ServerCapabilities,
 };
@@ -20,7 +22,7 @@ pub enum Side {
 
 /// One hint: a char offset, its label on one line, and whether the server
 /// wants space around it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Hint {
     pub offset: usize,
     pub label: String,
@@ -98,10 +100,69 @@ pub fn hints(answer: Vec<InlayHint>, index: &LineIndex, encoding: Encoding) -> V
     out
 }
 
+/// Several servers' hints as one list, in the servers' order: a hint a
+/// server before gave too (the same place, label, side and spaces) is left
+/// out, and the rest are in the order they are drawn, the earlier server's
+/// first where two stand at one place. One server's list stays as it is.
+pub fn together<'a>(lists: impl IntoIterator<Item = &'a [Hint]>) -> Vec<Hint> {
+    let mut out: Vec<Hint> = Vec::new();
+    let mut seen: HashSet<Hint> = HashSet::new();
+    let mut lists = lists.into_iter().peekable();
+    while let Some(list) = lists.next() {
+        out.extend(list.iter().filter(|h| !seen.contains(h)).cloned());
+        if lists.peek().is_some() {
+            seen.extend(list.iter().cloned());
+        }
+    }
+    out.sort_by_key(|h| (h.offset, h.side));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn several_servers_hints_are_laid_together_without_doubles() {
+        let hint = |offset, label: &str, side| Hint {
+            offset,
+            label: label.into(),
+            side,
+            padding_left: false,
+            padding_right: false,
+        };
+        let types = [
+            hint(3, ": number", Side::Previous),
+            hint(9, "n:", Side::Next),
+        ];
+        let markup = [
+            hint(1, "label", Side::Next),
+            hint(9, "n:", Side::Next),
+            hint(9, "$event =>", Side::Next),
+            hint(9, ": x", Side::Previous),
+        ];
+        let labels = |lists: [&[Hint]; 2]| -> Vec<String> {
+            together(lists).into_iter().map(|h| h.label).collect()
+        };
+        assert_eq!(
+            labels([&types, &markup]),
+            ["label", ": number", ": x", "n:", "$event =>"]
+        );
+        // The servers' order decides at one place, not who answered first.
+        assert_eq!(
+            labels([&markup, &types]),
+            ["label", ": number", ": x", "n:", "$event =>"]
+        );
+        let (a, b) = ([hint(2, "a", Side::Next)], [hint(2, "b", Side::Next)]);
+        assert_eq!(labels([&a, &b]), ["a", "b"]);
+        assert_eq!(labels([&b, &a]), ["b", "a"]);
+        // One server's own list is not touched, its doubles neither.
+        let twice = [hint(2, "a", Side::Next), hint(2, "a", Side::Next)];
+        assert_eq!(together([&twice[..]]), twice);
+        assert_eq!(together([&twice[..], &[]]), twice);
+        assert!(together([]).is_empty());
+    }
 
     fn found(answer: Value, text: &str, encoding: Encoding) -> Vec<Hint> {
         let answer = serde_json::from_value(answer).unwrap();

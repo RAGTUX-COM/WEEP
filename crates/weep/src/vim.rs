@@ -26,16 +26,18 @@ pub struct VimGlobal {
 
 impl Global for VimGlobal {}
 
-/// Whether vim mode is on (`vimEmulationEnabled`), read live.
+/// Whether vim mode is the modal mode in use (`vimEmulationEnabled`, and
+/// WEEP's Helix mode off: `weep_settings::helix::modal`), read live.
 pub fn enabled(cx: &App) -> bool {
     cx.try_global::<AppSettings>()
-        .is_some_and(|s| s.settings.vim_emulation_enabled())
+        .is_some_and(|s| s.settings.vim_acts())
 }
 
-/// `weep.vim.lists`: vim's moves in every list (only while vim mode is on).
+/// `weep.vim.lists`: vim's moves in every list (only while vim mode is on);
+/// Helix mode's are the same keys, on by its own `weep.helix.lists`.
 pub fn lists(cx: &App) -> bool {
     cx.try_global::<AppSettings>()
-        .is_some_and(|s| s.settings.weep_vim_lists())
+        .is_some_and(|s| s.settings.weep_vim_lists() || s.settings.weep_helix_lists())
 }
 
 /// `weep.vim.fields`: normal mode in single-line fields (only while vim
@@ -524,7 +526,8 @@ mod tests {
                 Route::Engine
             );
         }
-        for ch in ['v', 's', 'p', 'n', 'l', 'k', 't'] {
+        // Ctrl+digit too: the bookmarks' jumps, in every mode.
+        for ch in ['v', 's', 'p', 'n', 'l', 'k', 't', '2', '6'] {
             assert_eq!(
                 route(&ks(&format!("ctrl-{ch}")), n, false, c),
                 Route::Keymap

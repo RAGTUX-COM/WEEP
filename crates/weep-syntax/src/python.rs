@@ -467,6 +467,8 @@ fn class_declarations(class: Node<'_>, text: &str, out: &mut Vec<Declaration>) {
         range,
         container: None,
         concrete: true,
+        reach: Default::default(),
+        parts: false,
     });
     let inherits = class
         .child_by_field_name("superclasses")
@@ -524,6 +526,8 @@ fn class_declarations(class: Node<'_>, text: &str, out: &mut Vec<Declaration>) {
                     range: item.byte_range(),
                     container: container.clone(),
                     concrete: true,
+                    reach: Default::default(),
+                    parts: false,
                 });
             }
         }

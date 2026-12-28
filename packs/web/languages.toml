@@ -69,7 +69,7 @@ test_runners = [
 ]
 build_tool = "npm"
 manifests = ["package.json"]
-run_types = ["npm", "node", "nodeAttach", "browser", "vitest", "jest", "mocha"]
+run_types = ["npm", "node", "nodeAttach", "browser", "vitest", "jest", "mocha", "weep.web-check"]
 
 [[language]]
 id = "javascriptreact"

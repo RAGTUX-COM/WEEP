@@ -139,12 +139,12 @@ fn candidates(completion: complete::Completion) -> Vec<Candidate> {
             item: CompletionItem {
                 label: it.label,
                 kind: Some(kind(it.kind)),
-                label_details: (it.label_detail.is_some() || it.detail.is_some()).then(|| {
+                label_details: (it.label_detail.is_some() || it.detail.is_some()).then_some(
                     CompletionItemLabelDetails {
                         detail: it.label_detail,
                         description: it.detail,
-                    }
-                }),
+                    },
+                ),
                 sort_text: Some(format!("{i:05}")),
                 filter_text: Some(it.filter),
                 insert_text: Some(it.insert),

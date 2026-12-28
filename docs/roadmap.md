@@ -103,6 +103,9 @@ Kept short on purpose; everything not listed here follows Fleet.
   its own axis, as tiling window managers do; Fleet takes one gap at a time.
   No setting or action (`tiling::junctions`, `workspace/junctions.rs`;
   `docs/fleet-probe.md`, "Junctions").
+- **Program status and safe closing** (M13). A terminal's tab says
+  what its program reports about itself, and closing a busy terminal asks
+  first and can be undone; Fleet does neither. The behaviour is Rex's.
 
 ## Built so far: the Fleet base (M0 to M8) and M9
 
@@ -994,19 +997,19 @@ means built; "Rust" means built for Rust alone and to be made common.
 | Coverage | The Coverage tool, gutter stripes | Have, common (M12); cargo's, and the web test runners' own as lcov through npm's build tool (the web pack); since then pytest-cov and `coverage`, Go's `-coverprofile`, coverlet, and JaCoCo through Gradle and Maven (the Java and Kotlin pack) |
 | The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo and npm's kind of project (the web pack), then CMake, `pyproject.toml`, Go's modules, .NET's solutions and projects (the C# and F# pack's rung 5) and Gradle and Maven (the Java and Kotlin pack's rung 5, two build tools on one language's row), the tab named by the build tools present ("Cargo", "npm", "Cargo and npm"); the ids still name cargo |
 | Help in the dependency manifest | `Cargo.toml` and `package.json` help | Have, common (M12); crates.io and, since the web pack, npm's public registry, then PyPI, Go's proxy, nuget.org (`weep.nuget.registryLookups`) and Maven Central for `pom.xml`, Gradle's scripts and version catalogs (`weep.maven.registryLookups`), each behind its own `weep.` key |
-| Hierarchy | The Hierarchy tool: calls and types | Have (M12); no server in the table answers a type hierarchy yet |
+| Hierarchy | The Hierarchy tool: calls and types | Have (M12); the type half answered by JDT LS, clangd, gopls, roslyn-ls and csharp-ls, its upper half alone by the Kotlin server on a folder with no build file (2026-12-24, M12's section); none from rust-analyzer, vtsls or basedpyright |
 | SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector), Node.js (the web pack, with `nodejs.interpreters`) Python (the Python pack, with `python.interpreters`), the .NET SDK (the C# and F# pack), the Go SDK (the Go pack, with `go.roots`) and the JDK (the Java and Kotlin pack, with `java.runtimes` and Fleet's `choose-jdk`) |
 | Problems for the whole project | A Problems tool beside the per-file widget | Have (M12) |
 | Structure | Fleet's Symbols tool (`show-file-symbols` is the popup) | Have (M12) |
-| Bookmarks | A Bookmarks tool, gutter marks | Have (M12); mnemonics and lists left |
+| Bookmarks | A Bookmarks tool, gutter marks | Have (M12; mnemonics and lists 2026-12-24) |
 | TODO | A TODO tool on Text Search's engine | Have (M12) |
 | Recent locations | Beside `goto/recent-file` | Have (M12) |
 | Local history | The Snapshots tool (WEEP's own design: Fleet's is unreachable) | Have |
 | Live and postfix templates | Fleet's `insert-snippet`, snippets in completion, `weep/insert-live-template` | Have; postfix templates as far as the server sends them |
 | Refactor This | The editor menu's Refactor rows, from the server's code actions | Have, as far as each server goes |
 | Database tools and the data grid | None | Missing (its own milestone) |
-| Services (running things, Docker, databases, servers in one tree) | Fleet's `docker/*` ids; nothing built | Missing |
-| The HTTP client | None | Missing |
+| Services (running things, Docker, databases, servers in one tree) | Fleet's `docker/*` ids: the Docker tool, its three run types, Dockerfiles and Compose files (`docs/docker.md`); the Database tool; runs in run tabs | Docker: have (2026-12-27); one tree over them all: missing |
+| The HTTP client | None; WEEP's own `weep.http` run type, a request file's run icons, the run tool's tab (`docs/http.md`) | Have (2026-12-24): requests, environments, the response as text and as a coloured document, editing help; no scripts, cookies or history |
 | The IntelliJ keymap | Fleet's `intellij` preset | Have; WEEP's own actions take IntelliJ's default chords in that preset |
 
 Left out of the common layer for good: Settings Sync, remote development,
@@ -1082,8 +1085,77 @@ Kotlin pack probed, planned and built to rung 5 ("The packs", below). The
 order's seven packs are so each built to rung 5 or beyond on Linux. Next:
 the owner's open choices of the day's packs (`docs/java.md`,
 `docs/csharp.md` and `docs/go.md`, each "For the owner"), their checks on
-macOS and Windows (`docs/platform-checks.md`), then Services and the
-packs' rung 6 items.
+macOS and Windows (`docs/platform-checks.md`), then what is left of
+Services (one tree over them) and the packs' rung 6 items. M13, the terminal's program status and safe
+closing, was built outside that order (2026-12-23).
+
+On 2026-12-24 seven lanes were built and joined (`int/2026-12-24`): M13
+looked at on Linux (its section), the HTTP client (`docs/http.md`), Helix
+mode (`docs/helix.md`, at the owner's ask), Bookmarks' mnemonics and lists
+(M12's section), and the leftovers of the Python, Go and Java and Kotlin
+packs (each pack's document, its dated section). The joined tree: every
+test of the workspace passes on Linux, it type-checks for Windows
+(`tools/windows/cross.sh check`, which finds MinGW's pthreads include
+for `aws-lc-sys` itself since), and its quiet test against the base
+(61 scenes, both builds under `strace`) starts no program the base does
+not; of 458 shots 383 are equal, the others the new Settings rows, the
+Plugins tab's count, the bookmarks scene itself, fixture names, carets and
+timing. That run also showed, on both builds, a dropped tool tab's fill
+painted late (focused or plain from run to run; `tab-drag`): settled the
+same day, next paragraph. Nothing of the day has run on macOS or Windows.
+
+The lane `tab-fill` (2026-12-24): a tab row reads its focus from the last
+drawn frame, and nothing drew another when the focus moved with the layout.
+The row whose active tab holds the focus is now asked directly
+(`tiling::row_holds_focus`), and a frame follows a moved focus and the first
+motion after a drag (the `+` left hovered). A changed text size also draws
+once more: the corner's badge and the scroll bar's top kept the old line
+height after a zoom step until something else repainted. Helix mode's
+key hints keep clear of a toast, and a run tab's cut command line has its
+whole in a tooltip (`docs/fleet-probe.md`, "Late frames").
+
+A second round of six lanes was joined the same day: `clippy-wine` (no
+compiler warning on Linux or in the Windows cross check, the libraries'
+tests under Wine), `tab-fill` (above), `hierarchy` (M12's section), `http-2`
+(`docs/http.md`), `helix-2` (`docs/helix.md`) and `dotnet-left`
+(`docs/csharp.md`). The joined tree: every test of the workspace passes on
+Linux, clippy has no warning there, it type-checks for Windows. Its quiet test
+against the first join (61 scenes, both builds under `strace`): both start the
+same programs; of 469 shots 403 are equal. The others, of which one of each
+kind was opened but for the `helix` scene's: tab fills and the badge now
+right, Helix mode's new Settings rows, the `helix` scene itself, fixture
+names, carets, the language server's timing.
+Seen there, in both builds: a tab row that gets narrower (a panel opened by a
+drag) did not bring its selected tab back into view. Fleet's does, at once and
+with any change of the width; every row does since the lane `tab-reveal`
+(2026-12-25; `docs/fleet-probe.md`, "A tab row that changes its width").
+Nothing of it has run on macOS or Windows.
+
+Both rounds were then read by four reviewers (the HTTP client, the common app
+code, the language packs, Helix mode): 40 findings, fixed by the lanes
+`bookmark-fixes`, `pack-fixes`, `helix-fixes` (`docs/helix.md`) and
+`http-fixes` (`docs/http.md`), joined the same day with `csharp-marks`
+(`docs/csharp.md`, "The inheritance marks"). Found while joining: a jump that
+opened a file and then moved the caret of whichever editor was active, another
+file's when this one could not be read; they go through one helper now
+(`Workspace::open_at`). The joined tree: 3876 tests pass on Linux, clippy has
+no warning, it type-checks for Windows. Its quiet test against the second join:
+the same programs started, 438 of 469 shots equal. The seven largest
+differences were opened: the language server's and the shell's timing, a
+`Cargo.lock` made sooner or later, fixture names. One, a terminal's typed line
+seen half done, did not come back in four more runs. The other 24 were judged
+by their size and place alone.
+
+Then `csharp-watch` (`docs/csharp.md`, "The files roslyn-ls watches"): the
+files a server watches, told by WEEP. The joined tree again: 3883 tests pass,
+it type-checks for Windows, the same programs started, 427 of 469 shots equal;
+the three largest differences were opened. One led to an old flaw, mended and
+seen in both builds with a server that answers late: a completion list opened
+in a split the caret had left, since losing the focus closed an open list but
+not one still on its way (`SmartState::away`; parameter info too).
+`jdt-go-watch` after it: JDT LS and gopls told of files the same way
+(`docs/java.md`, "The files JDT LS is told of"; `docs/go.md`, "The files
+gopls is told of").
 
 #### M10 Close the Fleet base (M; built and measured 2026-12-02 on Linux, macOS and Windows unseen)
 
@@ -1569,6 +1641,33 @@ each lane took what both do and looked at Fleet first for a form. Ids are in
   implementation), so the one to watch is the TypeScript 7 server
   (microsoft/TypeScript#45877): a TypeScript server's `initialize` saying
   `typeHierarchyProvider` is the sign, and WEEP asks by that alone.
+  **Since 2026-12-24 seen with servers that answer** (the packs brought
+  them; each a live test in `weep-lsp`, prepare, one level up, one level
+  down, and `textDocument/implementation` where the marks ask it):
+
+  | Server | Says it | Prepare, supertypes, subtypes | Marks |
+  |---|---|---|---|
+  | Eclipse JDT LS 1.58.0 | yes | all three | below and above |
+  | clangd 21.1.8 | yes | all three | below and above |
+  | gopls 0.22.0 | yes | all three (`null` for none; an error off a type's name) | below and above |
+  | roslyn-ls 5.7.0 | yes | all three | below and above |
+  | csharp-ls 0.24.0 | yes | all three | below for interfaces and their members alone, above |
+  | kotlin-lsp 271.4960.0, no build file | yes | prepare and supertypes; subtypes `[]` | implementation `null`; none |
+  | basedpyright 1.39.3 | no, refuses | none | below only |
+  | vtsls 0.3.0 | no, refuses | none | below only |
+  | rust-analyzer | no | none | by its own declaration request |
+
+  Changed for them: C++'s classes and virtual functions are candidates
+  (`weep_syntax::cc`), a Java method of a class that itself inherits may
+  be overridden too, the tool opens on the supertypes when a type has no
+  subtype, a root with nothing below it says so ("No supertypes of
+  Shape"), and a row shows its kind's badge. Nothing of the wire code
+  needed mending. Seen in the app in both skins with JDT LS, clangd and
+  gopls: the marks and their tooltips, a mark opening its one target or
+  listing its several, the tree opened, switched and left empty; an
+  upward mark and a tree row clicked with JDT LS alone. C#'s came the
+  same day (`docs/csharp.md`, "The inheritance marks"), seen with both
+  its servers; Kotlin's was not looked at in the app.
 - **The author as code vision** (`weep_git::blame::code_author`,
   `code_author.rs`, `workspace/authors.rs`). An entry in the code vision
   row over a declaration the outline knows: the owner of most lines, `+N`,
@@ -1658,16 +1757,15 @@ typed (the same program, a new subcommand; not narrowed to its call).
   with the editor's badge counting 2 (two true reports the pull's answer
   used to wipe one of; whether to fold them is not settled, and Fleet was
   not seen on it); once, not again, a closed file's check warning was
-  missing from the Problems tool for some seconds; in a narrow panel the
-  tui headers of the TODO, Search and Problems tools and the Snapshots
-  row run their button into the words, the fleet skin's Tests header
-  shows a bare `…` for each count and at the narrowest lets the buttons
-  past the edge, and the fleet skin's Problems row drops its message and
-  cuts its place; the Settings search field's tui prompt has no blank
-  cell. Older than M12: in the tui skin an island's frame line runs
-  through the active tab's text; a keymap preset is applied at startup
-  only; the recent files list keeps a renamed file's old name; which
-  tools a panel held is not kept across a restart. Still different from
+  missing from the Problems tool for some seconds. The rest of that list
+  is settled (`docs/fleet-probe.md`, "Narrow panels, and the panels'
+  tools over a restart"): a keymap preset has been applied while WEEP
+  runs since 2026-12-14, and on 2026-12-25 the narrow headers and rows of
+  the TODO, Search, Problems, Snapshots and Tests tools, the badge over
+  an editor row's last tab, the frame line through the active tab's text,
+  the Settings search field's prompt, a renamed file in the recent files,
+  also when another program renamed it, and the panels' tools, which come
+  back after a restart as Fleet's do. Still different from
   Fleet in the Symbols tool: a TypeScript type alias keeps its name
   (Fleet's row reads `interface`), the popup keeps Goto's indent, a JSX
   badge's `<>` is the font's ligature.
@@ -1692,7 +1790,8 @@ typed (the same program, a new subcommand; not narrowed to its call).
   several projects of one build tool only the first keeps its choices.
   Coverage runs one project. Problems: quick fixes on a row, a count on
   the tab. Symbols: no button for the two switches, which last a session.
-  Bookmarks: mnemonics (both IDEs' grid popup has no Fleet form), lists.
+  Bookmarks: mnemonics and lists were left here and built 2026-12-24
+  (below, "Bookmarks: mnemonics and lists").
   TODO: the IDEs' other tabs and filters. Goto: no "more" row past five.
   Recent locations: a deleted row stays in back and forward. A member
   that both implements and is overridden shows one mark.
@@ -1762,6 +1861,331 @@ typed (the same program, a new subcommand; not narrowed to its call).
   restart (`layout.json` has no field for them); in a narrow editor
   region the empty pane's tiles and recent files are cut at the left edge
   (not looked into; thought older than M12).
+- **Bookmarks: mnemonics and lists** (2026-12-24, Linux; `bookmarks.rs`,
+  `bookmarks_tool.rs`, `editor/bookmarks.rs`, `workspace/bookmarks.rs`,
+  `list_popup.rs`' chooser form). Fleet's inventory was read again and has
+  neither, so the ids are WEEP's (`docs/weep-ids.md`); the behaviour is
+  the same live pass's.
+  - **Mnemonics.** A bookmark may carry a digit or a letter. It is unique
+    in its workspace: given to another line it moves there and the
+    bookmark it was on goes; given again on its own line the bookmark
+    goes. The IDEs ask before a taken one moves ("Ask Before Rewriting
+    Mnemonic", on by default); WEEP moves it without asking, the chooser
+    saying where each taken one is. `weep/bookmarks/toggle-<digit>` and
+    `weep/bookmarks/goto-<digit>`, twenty actions so the keymap can bind
+    each: the IDEs' Ctrl+Shift+digit and Ctrl+digit by default where
+    Fleet's keymap has nothing on the chord (not Ctrl+Shift+7 and 0, not
+    Ctrl+0 and 9; on macOS not Ctrl+Shift+1 and 2), the rest unbound in
+    the Keymap tab. `weep/bookmarks/toggle-with-mnemonic` (Ctrl+F11 in the
+    `intellij` preset, and the gutter's menu) opens a chooser in the Goto
+    frame, a row per mnemonic with where it is taken; a typed character
+    gives it at once. The letters are reached through the chooser alone.
+    The mark in the gutter and on the tool's row is WEEP's chip, the
+    character on the bookmark's yellow.
+  - **Lists.** A workspace starts with one list named after its folder,
+    and nothing of lists shows until a second is made
+    (`weep/bookmarks/new-list`, or New List in the tool's menus: a field
+    in a row of its own). Then each list is a foldable row with its count
+    over its files, "default" after the one new bookmarks go to; a list is
+    renamed in place (F2), made the default, deleted (Delete; Fleet's
+    confirm dialog when it holds bookmarks, which go with it; the only
+    list stays), a bookmark moved through its menu's Move to List. A
+    description was already edited in place.
+  - **Kept** in `layout.json`'s `bookmarks`: the M12 array with a row's
+    `mnemonic`, and only with a second list (or the first renamed) an
+    object of `lists` and `marks`. The array is still read (a test holds
+    an old file's text) and still written while there is one list.
+  - **Tested** as plain functions: a mnemonic's uniqueness, move and
+    toggle, one that undo brings back while another took it, the scope of
+    a workspace, the lists' rules, both file forms, the chooser's rows,
+    the tool's rows with and without lists; the bundled keymap's new
+    chords per platform under the `intellij` preset.
+  - **Seen** through `xprobe.py` on the Rust fixture in both skins
+    (`scenes/bookmarks.json`, displays 360 and 361, 17 shots each): no
+    bookmark and nothing new; Ctrl+Shift+1 opening the tool with the chip
+    in the gutter and on the row; the chooser with 1 and 3 taken and B
+    typed; 1 moved to another line by its chord; Ctrl+3; the new list's
+    field, the lists as groups, a bookmark moved to the second list, that
+    list made the default, renamed in place, and deleted after the
+    dialog, the tool then as with one list and `layout.json` an array
+    again. The quiet test's sense: five scenes (`editor`, `gutter`,
+    `panels`, `fold`, `tabs`) played by `quiet.py` on this build and on
+    the main checkout's started the same programs, and 18 of 24 shots are
+    equal to the pixel; the six others differ by a caret's blink, the
+    check's status text and code vision arriving, none by a bookmark.
+  - **After a review** (2026-12-24). A focused terminal's program gets
+    Ctrl+2 to Ctrl+8 again, which the bundled keymap's jumps had taken; a
+    user's own binding of one still runs there (`terminal::bind_keys`).
+    Undo gives a deleted line's bookmark back as its invalid one was left:
+    in the list it was moved to, under its new description, without a
+    mnemonic another line took meanwhile in whichever file, and not at all
+    when it was deleted in the tool. A jump to a bookmark whose file does
+    not open moves nothing, and one whose tab is docked in a panel moves
+    that tab's editor. A workspace is forgotten with its last window: its
+    bookmarks and lists leave the store, being in `layout.json`.
+    One open workspace inside another: a bookmark under both lies in a
+    list of each, so each one's save keeps its own; and **a mnemonic
+    belongs to the innermost open workspace over its file**. Both may have
+    a 1; a window goes to its own first, else to the nested one's, and an
+    entry says a mnemonic once, its own before a nested one's, which is in
+    that one's own entry. Closing the inner one leaves its 1 to the outer
+    if that has one, and opening it again gives it back. What two entries
+    written at different times say of one file is matched mark by mark
+    (line, mnemonic, description, then order), a guess where lines without
+    either moved while only one was open.
+    Tested as plain functions of the store and with gpui's own keymap;
+    seen through `xprobe.py` (display 840, the fleet skin): a program in
+    the terminal printing 00, 1b, 1c, 1d, 1e, 1f and 7f for Ctrl+2 to 8,
+    the undo, the docked tab, the missing file, and two nested windows
+    with a 2 each, the inner one closed and opened again.
+  - **Left.** Goto has no bookmarks group (M12 built none, so none was
+    added). No overview mark on the scroll bar (the IDEs have one). Lists
+    cannot be reordered, and a bookmark is moved by its menu, not dragged.
+    The chooser takes no description as the IDEs' popup does (F2 in the
+    tool gives one). A file outside every workspace has its own scope for
+    mnemonics and no lists. macOS and Windows unseen; the macOS chords
+    Ctrl+digit meet Mission Control's where the user has those on.
+
+#### M13 The terminal knows what runs in it (M; built 2026-12-23 on macOS, seen and measured on Linux 2026-12-24, Windows unseen)
+
+Not from Fleet and not from an IDE: the behaviour is Rex's (Superlogical's
+terminal multiplexer, 1.0.1; its public documentation read and its server
+probed on macOS, 2026-12-23). A deliberate departure at the owner's ask.
+Two parts: a terminal's tab says what its program is doing, and closing a
+terminal does not lose that program by accident. The second uses what the
+first knows, so they are built in this order.
+
+**Where WEEP stood** (read in the source 2026-12-23). `vte` drops every
+OSC this needs (9, 9;4, 133, 777, 7501) as unhandled. A terminal's tab
+always says "Terminal", with no state; a run tab has its green dot and
+failed badge. Closing a terminal ends its shell without a word, quitting
+asks about unsaved work but not about running programs, and
+`tabs/reopen-closed-tab` opens files only.
+
+**Part 1: program status (S to M)**
+
+- **The protocol** is OSC 7501, the Program Status Protocol, an open draft
+  (revision 0.4, 2026-10-10,
+  `https://www.superlogical.com/rex/docs/build/program-status.md`). A
+  program reports `idle`, `working`, `blocked`, `done` or `error`, with an
+  optional `kind` (`permission`, `question`, `auth`), `progress`, `app`,
+  `title` and `msg`; records are kept by `id`, `a/b` under `a`. Claude Code
+  2.1.357 speaks it: asked in a bare PTY, it queried `7501;?` and then sent
+  `state=blocked:app=claude-code:kind=permission`. OSC 9;4 (progress) sets
+  the root record until a 7501 report comes, then is ignored until a full
+  reset. OSC 9 and 777 are notifications, not state: out of this milestone.
+- **The library** is a gpui-free `status` module in `weep-terminal`: the
+  parser with the draft's hard limits (4096 bytes a sequence, 256 records,
+  the base64 and control character rules, a bad report dropped whole) and
+  the store of records, tested with tables of bytes and results.
+- **The seam.** `alacritty_terminal`'s `EventLoop` takes any `EventedPty`,
+  so a wrapper whose reader copies the bytes to a scanner sees them before
+  `vte` does; it must keep its state across reads, a sequence being cut
+  anywhere. What it finds goes into the same event channel as Alacritty's
+  own events: the answer to `7501;?` must be written before the answer to a
+  `CSI c` sent after it, or the program takes the protocol as unsupported.
+- **How long a record lives.** `working` and `blocked` go when the program
+  that reported them ends; `done` and `error` stay until the user has come
+  back to the terminal and pressed a key; a full reset clears all. Seen in
+  Rex's server: `working` and `blocked` were gone once the script had ended,
+  `done` stayed after its command. The draft ends them at the shell's prompt
+  (OSC 133), which WEEP does not hear, so WEEP remembers the PTY's
+  foreground process group at the report and drops them when it is gone
+  (Linux and macOS). A report of the shell's own (a script's `printf` at the
+  prompt) goes after two seconds back at the prompt, or at once at an
+  OSC 133 `A` from a shell that marks its prompt. Windows has no foreground
+  group: a record there stays until the program changes it (to be tried).
+- **On the tab.** Working: the run tab's still dot, not a spinner, which
+  would draw frames all the time; a bar when there is a progress.
+  Blocked: a dot that asks for attention. Error and done: the run tab's
+  badge and a blue dot, until seen. Of several records the most pressing shows: blocked,
+  error, working, done, idle. The message is in the tooltip, as plain text
+  with invisible and direction characters taken out, never as markup. Both
+  skins; the pieces are the run tab's, and each new constant is an estimate
+  in `docs/fleet-probe.md`.
+- **A system notification** for blocked, error and done, only while no WEEP
+  window is active, rate-limited (five seconds between two of a terminal,
+  unless the later presses more), naming the workspace and terminal it came
+  from. On Windows and macOS a terminal's newer one takes the place of its
+  older; on Linux they stack until dismissed, since gpui 0.3 hands the tag to
+  no XDG server (each with a waiting thread of gpui's until it is closed). A
+  program's words are escaped for an XDG server, which may read markup. gpui 0.3 has
+  `App::show_system_notification`; macOS delivers it only from an app
+  bundle. A click brings the terminal forward.
+
+**Part 2: closing without loss (S to M)**
+
+- **What counts as busy**, one tested plain function used by every way of
+  closing: the program's own record when it has one (working, blocked, or a
+  done or error not yet seen: busy; idle: not, while the program that said
+  so is the one in the foreground), else whether anything but the shell is
+  in the foreground. A program that reports nothing
+  (`npm run dev`) is so still asked about, which Rex's rule, by status
+  alone, does not say it does. On Windows a shell is busy while it has a
+  child process, whatever `idle` was said: nothing there tells whose word
+  it is, so an agent waiting at its prompt is asked about too.
+- **The question** is Fleet's confirm dialog, naming the program, when a
+  busy terminal is closed. Closing a window and quitting ask once for all
+  their terminals, in the unsaved changes dialog when both are due, never
+  two dialogs in a row. macOS' Dock Quit still cannot be refused
+  (`workspace/closing.rs`).
+- **Undo.** `tabs/reopen-closed-tab`, Fleet's id, gets a closed terminal
+  back too, in the order things were closed. For a while after the close the
+  shell is only hidden and its program runs on, so it comes back as it was,
+  in its old place; after that it is ended, and reopening gives a new shell
+  in the same folder. A hidden terminal still counts as busy when its window
+  closes or WEEP quits, and is ended with it.
+
+**Ids** (proposed; Fleet's inventory has none for these, and
+`docs/weep-ids.md` gets the rows when they are built):
+
+| Key | Values | Default |
+|---|---|---|
+| `weep.terminal.programStatus` | bool | `true` |
+| `weep.terminal.statusNotifications` | bool | `false` |
+| `weep.terminal.confirmClose` | `never`, `automatic`, `always` | `automatic` |
+| `weep.terminal.undoCloseSeconds` | 0 (off) to 600 | 60 |
+
+**Steps.** (1) The parser and the store. (2) The wrapped PTY, the answer to
+the query, records' ends. (3) The tab's marks and tooltip in both skins.
+(4) System notifications. (5) Busy, the question, closing a window and
+quitting. (6) Undo.
+
+**Done when**
+
+- a sequence cut at every byte gives the same records, and random bytes
+  through the scanner change nothing in the grid;
+- the real Claude Code shows blocked at a permission question and done
+  after a turn, its mark gone once seen;
+- a busy terminal cannot be lost by one click, and an undo within the time
+  finds the same process id;
+- the quiet test: with no program reporting, every Fleet scene is as it
+  was, no process more is started, and heavy output is measured with and
+  without the scanner;
+- Linux, macOS and Windows have been looked at. ConPTY may swallow an OSC it
+  does not know: to be seen first, since on Windows part 1 hangs on it.
+
+**Seen on macOS (2026-12-23)**: every mark in the Fleet skin, waiting and
+failed in the tui skin; Claude Code 2.1.357 at its trust question; the
+question for a program that reports nothing; one question for unsaved files
+and programs together; a closed terminal back with the same process id, and
+after the wait a new shell in the same folder. The scanner alone reads 1.2 to
+4.3 GB/s, two to three times what `vte`'s parser does. **Not seen yet** on
+macOS: a system notification (it needs the app bundle), a terminal among
+the editor's tabs.
+
+**Seen on Linux (2026-12-24)**, lane `m13-linux`, the release build
+headless through `xprobe.py` (displays 200 to 202, scale 2, bash 5.3 as the
+terminal's shell), the reports sent by three small scripts (`printf` of an
+OSC 7501 or 9;4, then `sleep`), in both skins:
+
+- **The marks**, in the Terminal tool's tab and, the tab dragged there,
+  among the editor's tabs: working (the green dot; `▶`), working with a
+  progress (the bar; the tui skin `▶`, the percent in its tooltip), blocked
+  (the yellow dot; `?`), error (the red badge; `!`), done (the blue dot;
+  `✓`). The tooltip reads "build: working (compiling crate 3 of 7)",
+  "build: waiting for your permission (may I…", "build: stopped by an
+  error (it broke)"; in the Fleet skin a long message is cut by the
+  tooltip's own width, the folder after it first.
+- **A record's end.** The foreground group rule holds on Linux
+  (`/proc/<pid>/stat`'s `tpgid`, tested on a made-up line too): `working`
+  and `blocked` went within a second of the script's end, by Ctrl+C and by
+  itself with no key typed; `done` and `error` stayed past their script's
+  end and went at the first key. A `printf` typed at the prompt showed its
+  dot and lost it between one and four seconds later. `7501;?` followed by
+  `CSI c` was answered in that order (`]7501;?:states=…` before `[?6c`).
+- **OSC 9;4**: the bar for `1;65`, the dot for `3`, the badge for `2`,
+  nothing after `0`, each gone with its script. In a terminal that has
+  heard a 7501 report it shows nothing until `reset`, as the draft has it.
+- **Closing.** A reporting program: "Close the terminal?", "build is
+  running in it. Reopen Closed Tab gets it back within 60 seconds."; Cancel
+  left the keyboard in the terminal. `sleep 300`, which reports nothing:
+  the same question naming `sleep`. With something unsaved (`autoSave`
+  off), Alt+F4 and Ctrl+Q each asked once: "Save changes before closing?
+  Some files have unsaved changes. sleep is running in a terminal and will
+  be ended."; with nothing unsaved "Close the window?" and "Quit WEEP?".
+- **Undo.** Closed with `sleep 300` running, the shell and its `sleep` ran
+  on unseen (`ps`); Ctrl+Shift+T brought the tab back in its place, among
+  the editor's tabs too, and `echo $$` gave the same process id. With
+  `weep.terminal.undoCloseSeconds` 5, the shell was gone seven seconds
+  after the close, and reopening gave a new shell (another id) in `src`,
+  the folder the old one had been in.
+- **A system notification**, with `weep.terminal.statusNotifications` on:
+  gpui sends it over D-Bus (`org.freedesktop.Notifications`), so it was
+  seen without the desktop, on a session bus made for the run
+  (`XPROBE_BUS`) with dunst 1.13.2 on the run's own display and another
+  program's window active: "ws: Terminal", "build: waiting for your
+  permission (may I write to Cargo.toml)". A click on it brought WEEP's
+  window forward with that terminal focused. With WEEP's window active a
+  `done` sent none. Not tried: a desktop's own notification service, the
+  five seconds between two.
+- **The quiet test** (`tools/fleet-probe/quiet.py`, this tree's release
+  build against `main`'s, `46af4e4`, built from `git archive`; all 59
+  scenes with WEEP steps, 8 at once, every WEEP under `strace -f -e
+  trace=execve`): every play ended well, and both builds started the same
+  programs (`.cargo-wrapped`, `bash`, `cargo`, `clear`, `dircolors`, `git`,
+  `harper-ls`, `less`, `ps`, `rust-analyzer` and its proc-macro server,
+  `rustc`, `seq`, `sh`); only one build: none. Of 425 shots a build 376 are
+  equal to the pixel. The 49 others: 22 the fixture's own folder in a
+  terminal's prompt or a tooltip (the harness gives each build its
+  folder); 8 the Settings list's scroll bar, the list longer by this
+  milestone's four rows; 5 the caret's blink; 1 the process ids in the
+  attach list; 13 (`popups`, `splits`, `goto`, `leftovers`,
+  `settings-live`, `debug`) by what had arrived when the shot was taken (a
+  completion list, rust-analyzer's hints, a key hint fading), each equal
+  when those six scenes were played again, where 3 of 51 differed: the
+  process ids, a caret, the Settings scroll bar. No Fleet shots were
+  compared. The build with the scanner's fix below, on the four terminal
+  scenes, `tabs` and `run`: the same programs again, and of 60 shots the
+  22 with the fixture's folder differ.
+- **Heavy output** (`cargo run --release -p weep-terminal --example
+  heavy_output`, 200 MB each of plain lines, coloured words, and OSC 8
+  links with titles; the best of three, three rounds, on a machine other
+  builds kept busy). The scanner alone: 1.7 to 2.4, 1.4 to 1.6 and 0.83 to
+  0.87 GB/s; Alacritty's parser alone, into a grid: 69 to 90 MB/s. `cat` of
+  the file in a terminal until its shell had ended, with the scanner 3.50,
+  3.86 and 4.42 s at best, without it (`46af4e4`) 3.43, 3.60 and 4.13 s:
+  2 to 7 % more, less than the same build differs from one round to the
+  next (3.5 to 4.0 s). The links' figure was 0.34 to 0.47 GB/s before the
+  scanner passed over a string it does not read to that string's end
+  (`status.rs`, fixed here).
+
+Found on Linux and left as it is, for the owner: a shell started inside
+the terminal's shell (`bash`, and so `nix-shell`) is a program in the
+foreground like any other. Closing asks ("bash is running in it"), and a
+report that shell itself sends (a `printf` at its prompt) stays until the
+shell ends, another report takes it back or the terminal is reset: the two
+seconds' rule knows only the terminal's own shell, and a shell's name does
+not tell a prompt from a script that waits for an answer.
+
+**Fixed 2026-12-27** (a review's): an `idle` stayed after its program had
+ended without taking it back, and the next program in that terminal was
+then closed without a question. It goes with its program as `working` does,
+and counts only for the process group that said it, as long as that is in
+the foreground. Seen in the build before and after: `idle`, then `sleep`,
+closed without a word before and asks "sleep is running in it" after; a
+program that said `idle` and still runs closes without a question. On a
+session bus made for the run, a message with `<b>` and `<a href>` came raw
+before and escaped after, and two notifications of one terminal both came
+as new ones. Not tried: Windows, where an agent at its prompt is now asked
+about.
+
+**Not seen yet**: Claude Code's `done` after a turn (the real program was
+not run on Linux, so `blocked` at its question is macOS' sighting alone),
+Windows (`docs/platform-checks.md`, "M13"), and on macOS the two things
+above.
+
+**For the owner**
+
+- Decided 2026-12-23: system notifications start off, and a closed terminal
+  is kept for 60 seconds.
+
+**Out**, and not promised for later: a server that keeps shells alive past
+WEEP, remote hosts, OSC 7577 (a program saying how to start it again),
+shell integration (`terminal.shellIntegration`, Fleet's key, still without
+an effect), terminals restored at the next start, status on the build and
+test tabs. This is no exception to "never: AI": the protocol names no
+agent, and any build tool or script can send it.
 
 #### The packs (each M to XL)
 
@@ -1804,8 +2228,8 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      root, the status item for a `.sql` file from outside, the two-second
      look for the connection files, actions answering from a keymap), and,
      from the probe's tiers, what was not taken yet: native export and
-     restore, joins across connections through DuckDB, parameters,
-     the query plan, schema compare, diagrams.
+     restore, joins across connections through DuckDB, schema compare,
+     diagrams. (Parameters and the query plan: step 18, 2026-12-27.)
    - Revisited 2026-12-20 with JetBrains' DataGrip extension for VS Code
      as the reference (the owner's): steps 9 to 15 in `docs/databases.md`,
      "The revisit": Open DDL and Reveal, the run outside a statement and
@@ -2002,6 +2426,7 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      and the IL view's not-restored words. Windows type-checked from Linux; the quiet test,
      what was seen in both skins, what is left and the choices for the owner are in "The
      join". macOS and Windows: `docs/platform-checks.md`.
+   - **What was left, taken up** 2026-12-24 on `lane/dotnet-left` (that section).
 5. **Python** (PyCharm; L). The first pack where the interpreter is a choice
    per workspace. The servers and the adapter are ones PyCharm runs too.
    - **Built to rung 4** on 2026-12-13 on `lane/python` (`docs/python.md`),
@@ -2143,7 +2568,19 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      candidates only; macOS and Windows not run.
 
 **Services** (L: Docker under Fleet's `docker/*` ids, an HTTP client) goes
-beside the web pack, where it is used most. C and C++ (CLion), PHP and Ruby
+beside the web pack, where it is used most. The HTTP client is built
+(`lane/http-client`, 2026-12-24, `docs/http.md`: the crate `weep-http`, the
+pack `http`, a `weep.http` row per request run by WEEP as its own launcher
+into a run tab; response handler scripts, cookies and history are out);
+Docker is built too (`lane/docker`, 2026-12-27, `docs/docker.md`: the crate
+`weep-docker` over the `docker` program, the Docker tool, Fleet's
+`docker-build`, `docker-run` and `docker-compose-up` rows, the pack
+`docker`; macOS and Windows not run). **YAML** is a pack beside them (`lane yaml`, 2026-12-27,
+`docs/yaml.md`: the grammar, Fleet's colours, yaml-language-server kept from
+the network and from files outside the workspace; rungs 0 and 1). **Shell**
+is another (`lane/shell`, 2026-12-27, `docs/shell.md`: Bash, fish and
+PowerShell with Fleet's colours, bash-language-server on Bash; no server for
+the other two; Zsh a pack of its own, hosted by weep.cc and not bundled). C and C++ (CLion), PHP and Ruby
 are not in the order; PHP and Ruby wait for an install to probe.
 
 **C and C++, rungs 0 to 5** (rungs 0, 1 and 4 a contribution, pull
@@ -2264,9 +2701,8 @@ only where a seam had no place for it.
   `TYPED_TEST`, `TYPED_TEST_P`, Catch2's `TEST_CASE`, `SCENARIO`, the
   template cases, `SECTION` and `GIVEN`/`WHEN`/`THEN`, and the file's
   includes; the C++ row's runner on `weep.cmake` makes each a row of the
-  file's project, narrowed by the framework's own filter. Coverage: not
-  taken (the seam's `Coverer` would take it; gcov's or llvm-cov's lcov
-  through a build folder of its own was more than cheap).
+  file's project, narrowed by the framework's own filter. Coverage: below
+  ("What was left").
 - The cheap items of the "Not there" list. clangd's
   `textDocument/switchSourceHeader` as `weep/switch-source-header` (Fleet
   has no id; in Goto's Actions only where a language present has clangd,
@@ -2294,9 +2730,7 @@ only where a seam had no place for it.
   place and values, a target debugged from `main`'s icon (built, lldb-dap
   launched, stopped at a breakpoint in `main` with its frames),
   Switch Header/Source from `geometry.c` to `geometry.h`, the `#if 0`
-  lines in the comment's colour. Not seen: the tui skin, presets in the
-  app, Catch2 and CTest in the app (tested against the real tools only),
-  macOS and Windows (nothing of this ran there; MSVC's lines and `.exe`
+  lines in the comment's colour. Not seen: macOS and Windows (nothing of this ran there; MSVC's lines and `.exe`
   artifacts are unit tests; for Windows it compiles and its unit tests
   pass under Wine, 2026-12-20, `docs/platform-checks.md`).
 - **The quiet test** (2026-12-14, `tools/fleet-probe/quiet.py`, the
@@ -2318,12 +2752,12 @@ only where a seam had no place for it.
   leaves it plain); in the symbols a qualified function whose class or
   namespace the file does not declare is told as a method, and overloads
   declared without parameter names pair with their definitions by count;
-  coverage of C and C++ tests; a CMake grammar (CMake's files are plain
-  text with `#` comments); Fleet's `lsp.clangd.compilation.databases`;
-  clangd's AST view; Catch2's sections as rows of the Tests tool;
-  CTest's names of `gtest_discover_tests` (by value) matching the
-  binary's; a CTest test's debug row asks `ctest --show-only` on the
-  main thread; an install of clangd. On macOS CI's tests ran for rungs 0,
+  a CMake grammar (CMake's files are plain text with `#` comments);
+  clangd's AST view; an install of clangd; coverage with MSVC and
+  clang-cl; `catch_discover_tests`' names matched to their source lines
+  (a Catch2 listing would give them, as GoogleTest's does); clangd is told
+  of a preset's folder when it starts, so after the first configure Smart
+  Mode has to be restarted for its flags. On macOS CI's tests ran for rungs 0,
   1 and 4 (the clangd test failed there and was mended, not run again);
   on Windows every rung compiles (from Linux, `tools/windows/cross.sh`) and
   the gpui-free crates' tests pass under Wine (2026-12-20; the real tools'
@@ -2331,10 +2765,57 @@ only where a seam had no place for it.
   CMake writes no `compile_commands.json`, so clangd likely has no flags
   there (to be seen); `docs/platform-checks.md` lists what to look at.
 
-**jig, rungs 0 and 1** (2026-12-13). jig is a command runner of the
+**C and C++: what was left** (2026-12-27). Four items of the "Not there"
+list above.
+
+- A CTest test's debug row no longer asks `ctest --show-only` on the main
+  thread. The tool asked it at every frame while such a test was selected
+  (to know whether Debug is enabled), not on the click alone. A runner now
+  says so in its own field (`Runner::debug_ask`, beside `debug_one`, which
+  starts nothing): the click asks on a worker thread for at most 20 s
+  (`weep_run::ask`), the tool says that it asks, a failure is a
+  notification, and another row, run or debug session gives the question up
+  and stops `ctest`.
+- Fleet's `lsp.clangd.compilation.databases` (`weep_cmake::databases`,
+  `workspace/smart/databases.rs`). Its form is from Fleet's own
+  documentation in the inventory; what a relative path is against is not
+  said there (the workspace folder, WEEP's choice). One file is given to
+  clangd as its folder, several are joined in WEEP's cache on a worker
+  thread before clangd starts. A workspace's list reaches only files inside
+  the workspace; it adds no argument but the folder.
+- Coverage (`weep_cmake::cover`, `weep_run::testing::cc::cover`): the
+  common `Coverer` for `weep.cmake` test programs and `weep.ctest`. An
+  instrumented build in `<build folder>-weep-coverage`, the user's folder
+  only read; the flags come in through `CMAKE_PROJECT_INCLUDE`, so presets
+  and every generator work; GCC's result through `gcov`'s JSON, Clang's
+  through `llvm-profdata` and `llvm-cov`'s lcov. A tool that is missing or
+  of another version than the compiler is said with what installs it, MSVC
+  and clang-cl are refused by name.
+- Catch2's sections are rows inside their case (`TestPath::within`), with
+  their own result, failure, place and debug row. CTest's names of
+  `gtest_discover_tests` are matched to the program's own by the test's
+  command, and go to the `TEST` line (`weep_cmake::discovered`).
+- Found on the way: a test run that configured the project did not have the
+  CMake tool read its targets, as a run tab's end does. It does now.
+- Tested against the real tools on Linux: CMake 4.1.6, GCC 15.3 with gcov,
+  Clang 21.1.8 with LLVM's tools, GoogleTest 1.17.0, Catch2 3.14.0. Seen in
+  the app (`xprobe.py`, release build, a project with presets, GoogleTest,
+  Catch2 and CTest): coverage of all tests through the first preset with
+  GCC, its marks in the editor and the failed test's name in the tool; the
+  CTest row in the Tests tool, a discovered test's row going to its `TEST`
+  line, the same test debugged to a breakpoint in its body, the
+  notification where `ctest` no longer lists it; Catch2's sections nested;
+  two databases joined for clangd from a workspace's settings; in the tui
+  skin the CTest and Catch2 runs, coverage, and the CMake tool's targets
+  and presets, the other preset chosen. Unit-tested or tested against the
+  tools only: Clang's coverage, the question's time limit and "Asking for
+  the test's command..." (CTest answers too fast to see it), a section
+  debugged. Nothing of it ran on macOS or Windows.
+
+**jig, rungs 0 to 2** (2026-12-13; rung 2 on 2026-12-27). jig is a command runner of the
 owner's (its own repository, beside this one); its files are `jigfile`,
-`Jigfile`, `.jigfile` and `*.jig`. Rows in the table and no app code, as
-for C and C++; no IDE has jig, so nothing was probed.
+`Jigfile`, `.jigfile` and `*.jig`. Rungs 0 and 1 are rows in the table and
+no app code; no IDE has jig, so nothing was probed.
 
 - Rung 0: tree-sitter-jig (MIT), the grammar kept in jig's repository
   (`editors/tree-sitter-jig`, with an external scanner for the two places
@@ -2357,9 +2838,45 @@ for C and C++; no IDE has jig, so nothing was probed.
   once on a machine as information, with no install line. Loading
   evaluates only constants: no recipe and no backtick runs while a file
   is checked. Tested in jig's repository against the real binary.
-- Not there: a file icon of its own; the body's shell highlighted (it
-  would need a shell grammar, and a body may be any interpreter's);
-  `jig` run types and run icons (rung 2). Not yet looked at on a screen.
+- Rung 2, running (`crates/weep-jig`, no gpui). jig is a `BuildTool`: a
+  tree of each jigfile's groups, modules and recipes, in the order and with
+  the summaries of `jig --list`, private recipes left out; run icons on the
+  recipes of a jigfile (`places`) and of its modules and imports
+  (`pack::file_places`), private ones too; the listed recipes in the Run &
+  Debug popup (`offered_runs`), of the first 8 jigfiles. All start WEEP's
+  own `weep.jig` row (`docs/weep-ids.md`), written into run.json on Edit.
+  - Reading runs nothing: WEEP reads jigfiles with its own tree-sitter
+    grammar and starts no `jig`, so the tree and icons show without jig
+    too. (jig's own `--list`, `--dump` and `--lsp` evaluate constants
+    alone, by its source and by a jigfile whose every backtick and recipe
+    would leave a file; `--dry-run`, completion and a `choices(…)` check
+    can run commands, and WEEP calls none of them.) The live tests hold
+    the reading against `jig --dump`.
+  - A recipe runs from its root jigfile's folder, `--file` said only where
+    jig would find another; a module's recipe is `db::migrate` of the root
+    that reaches it, and jig itself runs it in the module's folder. A
+    `*.jig` file no jigfile above it reaches is its own root.
+  - A recipe with a parameter that has no default asks for its arguments
+    in WEEP's prompt, the usage line under the field (`pack::run_asks`);
+    they go to that run and its Rerun. A `[confirm]` recipe, or one that
+    depends on one, asks in Fleet's confirm dialog with the recipe's own
+    question, Cancel focused, at each start and each Rerun, since jig
+    refuses to ask where there is no terminal; `yes` in the row answers.
+  - The icon `weep/file-jig`, `j` in the tui skin.
+  - Tested: plain tests, live ones against the real `jig` (skipped without
+    it), `pack.rs`' that nothing comes without a jigfile. Seen on Linux in
+    both skins (`xprobe.py`): icons, tree, popup, prompt, confirm. In the
+    fleet skin alone: an empty answer refused, Edit, Rerun asking again,
+    a module's run in its folder, and a folder without a jigfile showing
+    nothing of jig. In the tui skin alone: a start from the tree, and a
+    saved module read again.
+- Not there: the body's shell highlighted (it would need a shell grammar,
+  and a body may be any interpreter's); a terminal for `[interactive]`
+  recipes (a run tab is none); completion of arguments (jig's own may run
+  commands). A run reads the file on disk, as jig does, not unsaved text.
+  A module changed by another program is read again at Refresh. A row
+  started by another's `dependsOn` is asked nothing: jig says what it
+  lacks. Arguments show in the run tab's command line, a secret too.
 
 ### When a phase 2 milestone ends
 
@@ -2376,7 +2893,7 @@ for C and C++; no IDE has jig, so nothing was probed.
 
 ### Later or never
 
-~~Vim mode~~ (built as `weep-vim`, beyond Fleet's plugin: mappings, a vimrc, IdeaVim's emulated plugins; `CLAUDE.md`'s layout), ~~Markdown preview and the
+~~Vim mode~~ (built as `weep-vim`, beyond Fleet's plugin: mappings, a vimrc, IdeaVim's emulated plugins; `CLAUDE.md`'s layout), ~~Helix mode~~ (built as `weep-helix` at the owner's ask, a deliberate departure: Fleet has none; `docs/helix.md`), ~~Markdown preview and the
 `markdown/*` actions~~ (ported after M10, `docs/fleet-probe.md`, "Ported
 leftovers: markdown-port"), ~~spellchecker~~ (ported with WEEP's own autocorrect at the owner's
 ask, `docs/fleet-probe.md`, "The spellchecker"), SSH and WSL

@@ -89,7 +89,7 @@ pub fn start(config: &RunConfig, cx: &Context) -> Result<Start, String> {
         .rest
         .get("goExecPath")
         .and_then(|v| v.as_str())
-        .map(&x)
+        .map(x)
         .filter(|p| !p.is_empty())
     {
         put_first_on_path(&mut env, Path::new(&go), &cwd);
@@ -379,6 +379,15 @@ mod tests {
             (a["mode"].as_str(), a["processId"].as_u64()),
             (Some("local"), Some(4242))
         );
+        // A headless Delve is spoken to over its own link: no `dlv` is
+        // looked for here (`pack::link_only_adapter`, which the debug
+        // start, its refusal and the install offer all ask first); an
+        // attach to a process starts WEEP's own Delve.
+        let link = |config: &RunConfig| {
+            crate::pack::link_only_adapter(&config.kind, &start(config, &cx).unwrap())
+        };
+        assert!(link(&remote).is_some_and(|a| a.program.as_os_str().is_empty()));
+        assert!(link(&local).is_none());
         let none = row(r#"{"type": "weep.go-attach", "name": "n"}"#);
         assert!(start(&none, &cx).unwrap_err().contains("no port"));
         let bad = row(r#"{"type": "weep.go-attach", "name": "b", "port": 99999}"#);

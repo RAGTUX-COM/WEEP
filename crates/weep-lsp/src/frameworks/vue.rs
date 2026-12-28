@@ -581,6 +581,220 @@ fn references_and_rename_cross_vue_and_ts_files() {
     assert_eq!(files(&edit), ["App.vue", "main.ts", "store.ts"]);
 }
 
+/// A component both servers have something for: a tag pair and a custom
+/// property (the Vue server's), a component's tag and a name (vtsls'),
+/// hints, links and an open tag.
+const BOTH: &str = "<script setup lang=\"ts\">
+import { ref } from 'vue'
+import MyButton from './MyButton.vue'
+import { useCount } from './store'
+const count = useCount()
+</script>
+<template>
+  <div class=\"card\">
+    <MyButton />
+    <button @click=\"count.toFixed(2)\">b</button>
+    <a href=\"./store.ts\">x</a>
+    
+  </div>
+</template>
+<style scoped>
+@import './a.css';
+.card { --acc: red; color: var(--acc) }
+</style>
+";
+
+impl Pair {
+    /// Settings of the user's, vtsls' for both of its languages: it reads a
+    /// component's from `javascript` (a `.vue` file is no TypeScript
+    /// document to it), and with hints on there alone answers `null`.
+    fn give_settings(&mut self, script: Value, vue: Value) {
+        let sections = ["typescript", "javascript"].map(|s| (s.to_string(), script.clone()));
+        self.types.client.set_sections(sections.into());
+        let vtsls = self.types.client.config().clone();
+        self.types.client.notify_raw(
+            "workspace/didChangeConfiguration",
+            json!({"settings": {"vtsls": vtsls, "typescript": script, "javascript": script}}),
+        );
+        self.vue.client.set_config(vue);
+    }
+
+    /// `method` asked of both as the app asks, vtsls' place first: what is
+    /// taken with the Vue server's answer in before vtsls'.
+    fn turn(&mut self, method: &str, params: &Value) -> crate::several::Turn<Value> {
+        use crate::several::{Turn, Turns};
+        let mut turns = Turns::new(2);
+        let vue = self.ask(To::Vue, method, params.clone(), 1, |_| true);
+        let early = turns.answer(1, (!vue.is_null()).then_some(vue));
+        assert_eq!(early, Turn::Wait, "not before vtsls has refused");
+        let types = self.ask(To::Types, method, params.clone(), 1, |_| true);
+        turns.answer(0, (!types.is_null()).then_some(types))
+    }
+}
+
+/// Exactly one server renames: vtsls where it can (a component's tag with
+/// its import, of which the Vue server would rename the tag alone), the
+/// Vue server what vtsls refuses.
+#[test]
+fn a_rename_is_the_first_servers_that_takes_it() {
+    use crate::several::Turn;
+    let mut project = the_project();
+    project[0] = ("App.vue", BOTH);
+    project.push(("a.css", ".x { color: red }\n"));
+    let Some(mut pair) = Pair::start(&project, true) else {
+        return;
+    };
+    let aliases = json!({"preferences": {"useAliasesForRenames": false}});
+    pair.give_settings(aliases, json!({}));
+    let app = pair.open("App.vue");
+    // While vtsls loads its project it is silent, it does not refuse.
+    let prepare = "textDocument/prepareRename";
+    let tag = at(&app, BOTH, "<MyBu");
+    let Turn::Taken(0, _) = pair.turn(prepare, &tag) else {
+        panic!("vtsls refused a component's tag");
+    };
+    let edits = |pair: &mut Pair, to: To, mut params: Value| {
+        params["newName"] = json!("other");
+        let edit = pair.ask(to, "textDocument/rename", params, 30, |v| !v.is_null());
+        let count = |v: &Value| {
+            let changes = v["changes"].as_object().into_iter().flatten();
+            changes
+                .map(|(_, e)| e.as_array().map_or(0, Vec::len))
+                .sum::<usize>()
+        };
+        (files(&edit), count(&edit))
+    };
+    assert_eq!(edits(&mut pair, To::Types, tag.clone()).1, 2);
+    assert_eq!(edits(&mut pair, To::Vue, tag).1, 1, "a part of vtsls'");
+    // An element's two tags, a custom property and its use: vtsls errs.
+    for (marker, what) in [("<di", 2), (" --ac", 2)] {
+        let place = at(&app, BOTH, marker);
+        let turn = pair.turn(prepare, &place);
+        assert!(matches!(turn, Turn::Taken(1, _)), "{marker}: {turn:?}");
+        let (files, count) = edits(&mut pair, To::Vue, place);
+        assert_eq!((files, count), (vec!["App.vue".into()], what), "{marker}");
+    }
+    // Nothing to rename for either.
+    let turn = pair.turn(prepare, &at(&app, BOTH, "\">b"));
+    assert_eq!(turn, Turn::Refused);
+    // From the component to its script users, with the user's setting that
+    // turns aliases off: the declaration and the other file too.
+    let name = at(&app, BOTH, "= useC");
+    assert!(matches!(pair.turn(prepare, &name), Turn::Taken(0, _)));
+    let (files, _) = edits(&mut pair, To::Types, name);
+    assert_eq!(files, ["App.vue", "main.ts", "store.ts"]);
+}
+
+/// Both servers have hints in a component, and only the Vue server links,
+/// one of them to a place in the component itself.
+#[test]
+fn hints_are_both_servers_and_links_the_vue_servers() {
+    use crate::inlay;
+    let mut project = the_project();
+    project[0] = ("App.vue", BOTH);
+    project.push(("a.css", ".x { color: red }\n"));
+    let Some(mut pair) = Pair::start(&project, true) else {
+        return;
+    };
+    pair.give_settings(
+        json!({"inlayHints": {"variableTypes": {"enabled": true},
+                              "parameterNames": {"enabled": "all"}}}),
+        json!({"inlayHints": {"missingProps": true, "inlineHandlerLeading": true}}),
+    );
+    let app = pair.open("App.vue");
+    let index = crate::edits::LineIndex::new(BOTH);
+    let mut lists = Vec::new();
+    for to in [To::Types, To::Vue] {
+        let encoding = match to {
+            To::Types => pair.types.client.encoding(),
+            To::Vue => pair.vue.client.encoding(),
+        };
+        let params = json!({"textDocument": {"uri": app}, "range": inlay::whole(&index, encoding)});
+        let some = |v: &Value| v.as_array().is_some_and(|a| !a.is_empty());
+        let answer = pair.ask(to, "textDocument/inlayHint", params, 60, some);
+        let answer = serde_json::from_value(answer).unwrap();
+        lists.push(inlay::hints(answer, &index, encoding));
+    }
+    let shown =
+        |hints: &[inlay::Hint]| -> Vec<String> { hints.iter().map(|h| h.label.clone()).collect() };
+    assert_eq!(shown(&lists[0]), [": number", "fractionDigits:"]);
+    assert_eq!(shown(&lists[1]), ["label", "$event =>"]);
+    assert_eq!(
+        shown(&inlay::together(lists.iter().map(Vec::as_slice))),
+        [": number", "label", "$event =>", "fractionDigits:"]
+    );
+    // vtsls has no links; the Vue server's are the style's import, the
+    // template's `href` and a class to its rule in the component.
+    assert!(!pair.types.client.provides("textDocument/documentLink"));
+    let of = json!({"textDocument": {"uri": app}});
+    let answer = pair.ask(To::Vue, "textDocument/documentLink", of, 30, |v| {
+        !v.is_null()
+    });
+    let mut found: Vec<(String, Option<(u32, u32)>)> = crate::links::links(&answer)
+        .into_iter()
+        .filter_map(|l| match l.target {
+            crate::links::Target::File(path, place) => {
+                Some((path.file_name()?.to_str()?.to_string(), place))
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort();
+    let (line, character) = after(BOTH, "@import './a.css';\n");
+    let expected = [
+        ("App.vue".to_string(), Some((line, character))),
+        ("a.css".to_string(), None),
+        ("store.ts".to_string(), None),
+    ];
+    assert_eq!(found, expected);
+}
+
+/// At a tag's name vtsls has nothing; the Vue server offers its imports
+/// beside the components, which the row's `tag_imports` tells apart.
+#[test]
+fn a_tags_name_is_completed_with_what_can_name_one() {
+    let text = BOTH.replacen("\n    \n", "\n    <My\n", 1);
+    let mut project = the_project();
+    project[0] = ("App.vue", &text);
+    project[5] = (
+        "package.json",
+        "{\"name\": \"p\", \"private\": true, \"dependencies\": {\"vue\": \"^3.5\"}}",
+    );
+    project.push(("MyOther.vue", BUTTON));
+    let Some(mut pair) = Pair::start(&project, true) else {
+        return;
+    };
+    let app = pair.open("App.vue");
+    let place = at(&app, &text, "</a>\n    <My");
+    let method = "textDocument/completion";
+    // Both are asked, as the app asks them. vtsls gives its TypeScript the
+    // user's preferences only with a request of its own: before one, the
+    // Vue server is told of no imports.
+    let types = pair.ask(To::Types, method, place.clone(), 5, |v| {
+        !labels(v).is_empty()
+    });
+    assert_eq!(labels(&types), Vec::<String>::new());
+    let answer = pair.ask(To::Vue, method, place, 60, |v| {
+        labels(v).iter().any(|l| l == "vModelDynamic")
+    });
+    let count = |of: &[String], name: &str| of.iter().filter(|l| *l == name).count();
+    let all = labels(&answer);
+    assert_eq!(count(&all, "vModelDynamic"), 1);
+    assert_eq!(count(&all, "MyButton"), 2, "there, and to import again");
+    let mark = weep_lang::server("vue").unwrap().tag_imports.unwrap();
+    assert!(crate::tags::names_tag("    <My"));
+    let items = serde_json::from_value(answer["items"].clone()).unwrap();
+    let kept: Vec<String> = crate::tags::fitting(items, mark)
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert_eq!(count(&kept, "vModelDynamic"), 0, "{kept:?}");
+    // The elements, the components, and one not imported yet.
+    for there in ["summary", "MyButton", "Transition", "MyOther"] {
+        assert_eq!(count(&kept, there), 1, "{there}: {kept:?}");
+    }
+}
+
 #[test]
 fn the_plugin_is_loaded_by_vtsls_started_again() {
     let Some(mut pair) = Pair::start(&the_project(), false) else {

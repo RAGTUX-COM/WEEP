@@ -117,6 +117,12 @@ pub fn problems(
                 r.languages.iter().any(|x| x.file_names.contains(n))
             }));
         }
+        for i in l.interpreters {
+            once("the interpreter", i, &mut out);
+            out.extend(taken("the interpreter", i, &|r| {
+                r.languages.iter().any(|x| x.interpreters.contains(i))
+            }));
+        }
         for t in l.run_types {
             once("the run.json type", t, &mut out);
             out.extend(taken("the run.json type", t, &|r| {
@@ -231,7 +237,8 @@ fn keys_outside(id: &str, rows: &Rows) -> Vec<String> {
     }
     for f in &rows.formatters {
         keys.push((f.id, f.mode_key));
-        keys.push((f.id, f.glob_key));
+        keys.extend(f.glob_key.map(|k| (f.id, k)));
+        keys.extend(f.params_key.map(|k| (f.id, k)));
         keys.extend(f.binary_key.map(|k| (f.id, k)));
     }
     keys.into_iter()
@@ -272,7 +279,9 @@ pub fn reserved_ids() -> Vec<String> {
         keys.extend(s.network_key);
     }
     for f in &rows.formatters {
-        keys.extend([f.mode_key, f.glob_key]);
+        keys.push(f.mode_key);
+        keys.extend(f.glob_key);
+        keys.extend(f.params_key);
         keys.extend(f.binary_key);
     }
     for key in keys {

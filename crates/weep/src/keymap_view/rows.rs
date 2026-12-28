@@ -20,7 +20,8 @@
 //! While vim mode is on the table also has rows of vim's own
 //! (`vim_rows.rs`): each [`Entry`] has an [`Origin`], the keymap's
 //! [`Source`] or vim ("Vim", "Vim RC"), and a keymap binding vim hears
-//! first in the editor its [`VimHears`] note.
+//! first in the editor its [`VimHears`] note. Helix mode's rows
+//! (`helix_rows.rs`: "Helix", "Helix config") are of the same kind.
 
 pub use super::vim_rows::VimHears;
 use weep_keymap::{Keymap, Platform, Source};
@@ -137,12 +138,15 @@ pub fn bound_to<'a>(rows: &'a [Row], keystroke: &str, platform: Platform) -> Vec
 
 /// Where a row of the table comes from: the keymap (by its [`Source`]),
 /// or vim mode, which hears keys before the keymap: its own keys and Ctrl
-/// chords ("Vim") and the vimrc's mappings ("Vim RC").
+/// chords ("Vim") and the vimrc's mappings ("Vim RC"); or Helix mode, its
+/// default keymap ("Helix") and its config's keys ("Helix config").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Keymap(Source),
     Vim,
     VimRc,
+    Helix,
+    HelixConfig,
 }
 
 /// What a vim row has beyond a keymap entry.
@@ -202,7 +206,11 @@ impl Entry {
     /// "Editor, vim normal, visual").
     pub fn when_text(&self) -> String {
         if let Some(v) = self.vim.as_ref().filter(|v| !v.modes.is_empty()) {
-            let modes = format!("vim {}", v.modes.join(", "));
+            let engine = match self.origin {
+                Some(Origin::Helix | Origin::HelixConfig) => "helix",
+                _ => "vim",
+            };
+            let modes = format!("{engine} {}", v.modes.join(", "));
             return match self.contexts.as_slice() {
                 [] => modes,
                 c => format!("{}, {modes}", crate::keymap::contexts_text(c)),
@@ -214,9 +222,15 @@ impl Entry {
         }
     }
 
-    /// A row of vim's, which the keymap's edits never take.
+    /// A row of a modal mode's, vim's or Helix's, which the keymap's edits
+    /// never take.
     pub fn is_vim(&self) -> bool {
-        matches!(self.origin, Some(Origin::Vim | Origin::VimRc))
+        matches!(self.origin, Some(Origin::Vim | Origin::VimRc)) || self.is_helix()
+    }
+
+    /// A row of Helix mode's.
+    pub fn is_helix(&self) -> bool {
+        matches!(self.origin, Some(Origin::Helix | Origin::HelixConfig))
     }
 
     /// The note in front of the When cell: what vim does with the binding
@@ -229,7 +243,7 @@ impl Entry {
     /// mapping's action; none for vim's other rows.
     pub fn action_id(&self) -> Option<String> {
         match self.origin {
-            Some(Origin::Vim) => None,
+            Some(Origin::Vim | Origin::Helix | Origin::HelixConfig) => None,
             Some(Origin::VimRc) => self.vim.as_ref().and_then(|v| v.action.clone()),
             _ => Some(self.spelt.trim_start_matches('-').to_string()),
         }
@@ -373,6 +387,8 @@ impl Query {
                     "user" => self.sources.push(Origin::Keymap(Source::User)),
                     "vim" => self.sources.extend([Origin::Vim, Origin::VimRc]),
                     "vimrc" => self.sources.push(Origin::VimRc),
+                    "helix" => self.sources.extend([Origin::Helix, Origin::HelixConfig]),
+                    "helixconfig" => self.sources.push(Origin::HelixConfig),
                     // An unknown or half-typed source keeps nothing out.
                     _ => {}
                 }
@@ -478,7 +494,7 @@ pub fn by_precedence(entries: &[Entry], shown: &mut [usize]) {
 }
 
 /// What the Source cell says: "Default", the preset's title, "WEEP",
-/// "User", "Vim", "Vim RC"; nothing for an unbound action.
+/// "User", "Vim", "Vim RC", "Helix", "Helix config"; nothing for an unbound action.
 pub fn source_text(origin: Option<Origin>, preset_title: &str) -> String {
     match origin {
         None => String::new(),
@@ -488,6 +504,8 @@ pub fn source_text(origin: Option<Origin>, preset_title: &str) -> String {
         Some(Origin::Keymap(Source::User)) => "User".into(),
         Some(Origin::Vim) => "Vim".into(),
         Some(Origin::VimRc) => "Vim RC".into(),
+        Some(Origin::Helix) => "Helix".into(),
+        Some(Origin::HelixConfig) => "Helix config".into(),
     }
 }
 

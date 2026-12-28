@@ -1,0 +1,25 @@
+# ram02z/tree-sitter-fish at b7f1d68 (3.7.0 and three commits; the Unlicense, its LICENSE beside
+# this file; ABI 14). The crate published as tree-sitter-fish 3.6.0 is older: it reads `{ a; b }`
+# as a command named by a brace expansion and fails on `"$(x)"`, `X=1 cmd` and any word that
+# starts with `^`. Only what WEEP uses is kept: the generated parser and its scanner (no
+# grammar.js, node-types.json or queries: WEEP writes its own). Outside the workspace, as the
+# other vendored grammars.
+[package]
+edition = "2021"
+name = "tree-sitter-fish"
+version = "3.7.0"
+build = "bindings/rust/build.rs"
+description = "Fish grammar for tree-sitter (ram02z/tree-sitter-fish)"
+license = "Unlicense"
+repository = "https://github.com/ram02z/tree-sitter-fish"
+publish = false
+
+[lib]
+name = "tree_sitter_fish"
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2.1"

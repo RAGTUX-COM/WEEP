@@ -1,0 +1,8 @@
+-> Sort: `count(*)` DESC  (actual time=0.176..0.176 rows=3 loops=1)
+    -> Table scan on <temporary>  (actual time=0.148..0.149 rows=3 loops=1)
+        -> Aggregate using temporary table  (actual time=0.147..0.147 rows=3 loops=1)
+            -> Nested loop inner join  (cost=1 rows=1) (actual time=0.057..0.069 rows=3 loops=1)
+                -> Filter: (o.`status` = 'paid')  (cost=0.65 rows=1) (actual time=0.0389..0.0444 rows=3 loops=1)
+                    -> Table scan on o  (cost=0.65 rows=4) (actual time=0.036..0.04 rows=4 loops=1)
+                -> Single-row index lookup on c using PRIMARY (id=o.customer)  (cost=0.35 rows=1) (actual time=0.00723..0.00728 rows=1 loops=3)
+

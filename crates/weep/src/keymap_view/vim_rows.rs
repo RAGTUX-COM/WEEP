@@ -93,15 +93,32 @@ pub enum VimHears {
     /// A key vim's normal mode uses: the binding gets it only when vim
     /// leaves it (insert mode's typing aside).
     First,
+    /// Helix mode's engine takes it in these modes (`visual` its select
+    /// mode; `helix_rows.rs`).
+    Helix(ChordModes),
 }
 
 impl VimHears {
+    /// The binding is never heard in the editor.
+    pub fn always(self) -> bool {
+        match self {
+            VimHears::Takes => true,
+            VimHears::Helix(modes) => modes.all(),
+            _ => false,
+        }
+    }
+
     /// The note in front of the When cell.
     pub fn note(self) -> String {
         match self {
             VimHears::Takes => "Vim takes it".into(),
             VimHears::In(modes) => format!("Vim in {} mode", modes.names().join(", ")),
             VimHears::First => "Vim first".into(),
+            VimHears::Helix(modes) if modes.all() => "Helix takes it".into(),
+            VimHears::Helix(modes) => format!(
+                "Helix in {} mode",
+                super::helix_rows::mode_names(modes).join(", ")
+            ),
         }
     }
 
@@ -412,7 +429,7 @@ pub fn heard_in_editor(when: Option<&str>, contexts: &[&str], stack: &[KeyContex
 }
 
 /// gpui's name for `platform`, for a chord's parse.
-fn os_of(platform: Platform) -> gpui::OperatingSystem {
+pub(super) fn os_of(platform: Platform) -> gpui::OperatingSystem {
     match platform {
         Platform::Mac => gpui::OperatingSystem::Mac,
         Platform::Windows => gpui::OperatingSystem::Windows,

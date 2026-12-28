@@ -859,6 +859,7 @@ pub const LIBTEST: Runner = Runner {
         Some(Box::new(plan) as Box<dyn Plan>)
     }),
     debug_one: |origin, test| debug_one(origin, &FailedTest::of(test)),
+    debug_ask: None,
     // rust-analyzer names a file's tests (its runnables).
     claims_source: |_| None,
     from_source: |_, _, _| Vec::new(),

@@ -296,6 +296,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)] // one selection, as a slice of ranges
     fn whitespace_shows_everywhere_or_in_the_selection() {
         let selected = [4..9];
         assert!(whitespace_shown(true, false, &[], 0), "renderWhitespace on");

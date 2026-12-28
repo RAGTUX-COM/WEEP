@@ -208,25 +208,6 @@ fn by_words(words: &[String], text: &str) -> Category {
         }
         // PostgreSQL's `SELECT ... INTO t` makes a table.
         "SELECT" if has("INTO") => Category::WriteSchema,
-        "EXPLAIN" if has("ANALYZE") || has("ANALYSE") => {
-            // It runs the statement: the statement's own kind, from its
-            // first word past `EXPLAIN` and its options.
-            let inner = words
-                .iter()
-                .skip(1)
-                .position(|w| {
-                    let w = w.as_str();
-                    w == "WITH"
-                        || READS.contains(&w)
-                        || WRITES_DATA.contains(&w)
-                        || WRITES_SCHEMA.contains(&w)
-                })
-                .map(|at| by_words(&words[at + 1..], ""));
-            inner
-                .unwrap_or(Category::WriteSchema)
-                .max(Category::ReadData)
-        }
-        "EXPLAIN" => Category::ReadData,
         // MySQL's `HANDLER t OPEN | READ | CLOSE` reads a table's rows.
         "HANDLER" => Category::ReadData,
         // MySQL's `LOAD DATA` and `LOAD XML` add rows; DuckDB's `LOAD` an
@@ -268,15 +249,31 @@ fn user_variables(text: &str, words: &[String]) -> bool {
         })
 }
 
-/// What one statement's text is, its words read by every dialect's lexer
-/// at once.
-pub fn classify(statement: &str) -> Category {
-    classify_words(statement, script::keywords(statement))
-}
-
 /// What one statement's text is, read by `driver`'s lexer.
 pub fn classify_in(statement: &str, driver: &Driver) -> Category {
-    classify_words(statement, script::keywords_in(statement, driver))
+    // MySQL runs what a versioned comment holds; its words are not among
+    // the statement's, so it is not known.
+    if script::hides_code(statement, driver) {
+        return Category::WriteSchema;
+    }
+    let Some(explained) = script::explained(statement, driver) else {
+        return classify_words(statement, script::keywords_in(statement, driver));
+    };
+    let inner: String = match explained.inner {
+        Some(at) => statement.chars().skip(at).collect(),
+        None => return Category::ReadData,
+    };
+    // SQLite runs some pragmas as it compiles them, `EXPLAIN` or not.
+    let pragma = script::keywords_in(&inner, driver)
+        .first()
+        .is_some_and(|word| word == "PRAGMA");
+    if explained.runs || pragma {
+        // The statement's own kind, by its own first word; what is not
+        // known (`EXECUTE`) is a change of the schema.
+        classify_in(&inner, driver).max(Category::ReadData)
+    } else {
+        Category::ReadData
+    }
 }
 
 fn classify_words(statement: &str, words: Vec<String>) -> Category {
@@ -308,6 +305,11 @@ pub fn classify_text(text: &str, driver: &Driver) -> Vec<(String, Category)> {
 mod tests {
     use super::*;
     use Category::*;
+
+    /// By PostgreSQL's lexer, where the dialect does not matter.
+    fn classify(statement: &str) -> Category {
+        classify_in(statement, &Driver::Postgresql)
+    }
 
     #[test]
     fn statements_are_their_first_words_kind() {
@@ -393,6 +395,38 @@ mod tests {
             classify("EXPLAIN ANALYZE CREATE TABLE x AS SELECT 1"),
             WriteSchema
         );
+    }
+
+    /// Each was run against the real engine, where it changed the rows.
+    #[test]
+    fn an_explain_that_runs_a_write_cannot_pass_for_a_read() {
+        let (pg, duck) = (&Driver::Postgresql, &Driver::Duckdb);
+        let (lite, my) = (&Driver::Sqlite, &Driver::Mysql);
+        for (sql, driver, expected) in [
+            ("EXPLAIN (\"analyze\") DELETE FROM t", pg, WriteData),
+            ("EXPLAIN (\"analyze\") DELETE FROM t", duck, WriteData),
+            ("EXPLAIN (U&\"\\0061nalyze\") DELETE FROM t", pg, WriteData),
+            ("EXPLAIN /*!80000 ANALYZE */ DELETE FROM t", my, WriteSchema),
+            ("DESC ANALYZE DELETE t FROM t JOIN u", my, WriteData),
+            ("/*!50000 DELETE FROM t */", my, WriteSchema),
+            ("/*M! DELETE FROM t */", &Driver::Mariadb, WriteSchema),
+            (
+                "ANALYZE FORMAT=JSON DELETE FROM t",
+                &Driver::Mariadb,
+                WriteSchema,
+            ),
+            // What it runs is a prepared statement: not known.
+            ("EXPLAIN ANALYZE EXECUTE p((SELECT 1))", pg, WriteSchema),
+            ("EXPLAIN ANALYZE COPY t TO 'x.csv'", duck, WriteData),
+            ("EXPLAIN ANALYZE ATTACH 'x' AS x", duck, WriteSchema),
+            // SQLite sets some pragmas while it compiles them.
+            ("EXPLAIN PRAGMA foreign_keys = OFF", lite, WriteSchema),
+            ("EXPLAIN QUERY PLAN DELETE FROM t", lite, ReadData),
+            ("EXPLAIN DELETE FROM t", pg, ReadData),
+            ("EXPLAIN (ANALYZE) SELECT 1", pg, ReadData),
+        ] {
+            assert_eq!(classify_in(sql, driver), expected, "{driver:?} {sql}");
+        }
     }
 
     #[test]

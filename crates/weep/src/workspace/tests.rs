@@ -120,7 +120,7 @@ pub(super) fn actions(d: Div, offered: bool, cx: &Context<Workspace>) -> Div {
 
 impl Workspace {
     /// The Tests tool's view.
-    fn tests_tool(&self) -> &Entity<TestTool> {
+    pub(super) fn tests_tool(&self) -> &Entity<TestTool> {
         &self.rust_tools.tests
     }
 
@@ -163,16 +163,14 @@ impl Workspace {
     ) {
         match event {
             TestToolEvent::Jump { path, line, column } => {
-                self.open_path(path.clone(), false, cx);
                 // The tool's places count from 1, the editor's from 0.
                 let (row, col) = (
                     line.saturating_sub(1) as usize,
                     column.saturating_sub(1) as usize,
                 );
-                if let Some(editor) = self.active_editor().cloned() {
-                    editor.update(cx, |e, cx| e.goto(row, col, cx));
+                if let Some(handle) = self.open_at(path, false, cx, |e, cx| e.goto(row, col, cx)) {
+                    self.focus_later(handle, cx);
                 }
-                self.focus_active_editor(cx);
             }
             TestToolEvent::Compare => self.show_test_comparison(cx),
             // The join of the C# and F# pack's rungs 3 and 5: a test run
@@ -185,6 +183,15 @@ impl Workspace {
                 }
             }
             TestToolEvent::Debug(config) => self.debug_config(config, cx),
+            TestToolEvent::DebugRefused(why) => {
+                self.notify_error("Cannot debug the test", why.clone(), cx)
+            }
+            // A first run configures the project, as a run tab's does.
+            TestToolEvent::Ended(command) => {
+                if crate::pack::reads_projects_after_command(command) {
+                    self.build_projects_read_again(cx);
+                }
+            }
             TestToolEvent::RerunChain(config) => {
                 // The row as run.json has it now, as a run tab's Rerun.
                 let configs = self.run_configurations_or_notify(cx);
@@ -247,7 +254,7 @@ impl Workspace {
 
     /// Shows the Tests tool without taking the focus: in the panel holding
     /// it, else in its own (`workbench::tool_side`).
-    fn reveal_tests_tool(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reveal_tests_tool(&mut self, cx: &mut Context<Self>) {
         // Dragged among the editor's tabs: shown there.
         if let Some((p, ix)) = self.hosted_tool(|t| t.tool == Tool::Tests) {
             self.panes[p].active = Some(ix);

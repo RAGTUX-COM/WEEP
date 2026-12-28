@@ -33,7 +33,8 @@ base lane's seams). Built 2026-12-09 on the base lane's merge (bb8bb8b), against
   registration for a row with `watched_files` only (`client::watches_files`;
   `ServerCommand::watched_files`): the server registers its globs (configuration files, lock
   files, style sheets, `tsconfig`/`package.json`, then each project's own files) and rebuilds
-  its project on WEEP's notifications. rust-analyzer and the other servers are told nothing
+  its project on WEEP's notifications (since `lane/csharp-watch`, 2026-12-24, also for a closed
+  file another program changed: `workspace/smart/watched.rs`). rust-analyzer and the other servers are told nothing
   new and keep their own watching.
 - **Colours.** The base lane lays every server's colours together; the lane adds
   `Server::colours_again`: the server's own notifications after which the colours of its

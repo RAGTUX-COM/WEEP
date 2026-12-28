@@ -324,6 +324,8 @@ fn a_kill_ends_a_busy_session_and_input_is_refused() {
         p.session.answer("a line").is_err(),
         "F# Interactive is never asked"
     );
+    // 2026-12-24: nor asked what completes a text (no driver inside it).
+    assert!(!p.session.completes() && p.session.complete("Sys").is_err());
     p.session
         .execute("while true do System.Threading.Thread.Sleep 100")
         .unwrap();

@@ -1,0 +1,16 @@
+[package]
+name = "weep-docker"
+description = "Docker for WEEP, free of gpui, over the docker command line: containers, images, volumes, networks and Compose projects as a tree, what is done to each, live events, what ends a started container, and where a Dockerfile and a Compose file start something"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+# A console program started without a window of its own on Windows.
+weep-toolchain.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -139,6 +139,30 @@ that runs an action), no edit; Enter on a mapping opens the vimrc. The shortcut 
 chord vim takes "(taken by vim in the editor)", with the modes when not all, among its
 conflicts. The rows follow vim mode, `weep.vim.ctrlKeys`, the two settings and the vimrc live.
 
+## Helix mode
+
+WEEP's own (`docs/helix.md`): Fleet 1.48 has no Helix mode, and no action id, settings key or
+`documentation.yaml` of it names one (`tools/fleet-probe/inventory.py` on Fleet 1.48.261,
+2026-12-24). The keys go to the engine (`weep-helix`) before the keymap, as vim mode's do; one
+modal mode acts at a time, Helix mode when both are switched on
+(`weep_settings::helix::modal`), which a notification says once a run.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.helix.enabled` | setting, bool, default `false` | Helix's modal, selection-first editing in the editors (Settings, General, "Helix mode", beside vim's rows). With `vimEmulationEnabled` on too, Helix mode is the one in use and vim mode's own keys (`weep.vim.*`) rest |
+| `weep.helix.keyHints` | setting, bool, default `true` | The popup of the keys that may follow a pending one (`g`, `m`, `z`, Space, Ctrl+W, `[`, `]`, `"`, `mi`), over the status bar's right end in both skins; Helix's `auto-info`, which `:set auto-info false` and a config's `[editor]` also turn off |
+| `weep.helix.configFile` | setting, string, default absent | The Helix `config.toml` Helix mode reads: a path, `~` the home folder, a relative one in WEEP's config folder. Absent (or empty), `helix.toml` in WEEP's config folder, else Helix's own `config.toml` (`$XDG_CONFIG_HOME/helix`, `~/.config/helix`, `%AppData%\helix`) for its `[keys]` tables alone. Read at the start and whenever Helix mode turns on or the file changes, never written: the `[keys.normal]`, `[keys.select]` and `[keys.insert]` tables over the default keymaps and the `[editor]` options the engine has (`docs/helix.md` lists them); a command or option WEEP lacks is passed over and said in one notification a load. Read only while Helix mode is on |
+| `weep.helix.ctrlKeys` | setting, string, default absent | The Ctrl chords Helix mode takes from the keymap, as their keys; absent, `"dufboiaxwr"` (Ctrl+D U F B O I A X W R: `weep_settings::helix::HELIX_CTRL_CHORDS`). Ctrl+C (Helix's comment toggle) and Ctrl+S (its jumplist save) stay WEEP's copy and save unless added. A chord is taken only where the engine binds it (Ctrl+A in insert mode stays Select All). Alt chords need no key: one goes to the engine where its keymap binds it, else to WEEP's keymap |
+| `weep.helix.lists` | setting, bool, default `true` | Helix's moves in every list, by the code of `weep.vim.lists`: `j` `k`, `gg` `ge`, Ctrl+D and Ctrl+U, `/`, and Ctrl+W between the panels and the editor. Only while Helix mode is the one in use |
+| `weep.helix.persistState` | setting, bool, default `true` | Registers (with their value per selection) and the prompts' histories kept between runs in `helix-state` in WEEP's config folder, as `weep.vim.persistState` keeps vim's: read the first time Helix mode is on, written at the quit and once a minute while it changed, by a run that read it |
+| `weep/smart/restart-servers` | action, no chord | "Restart Language Servers": every language server of the workspace stopped and started again for the open documents. Helix's `:lsp-restart` runs it; Fleet has no id for it. Nothing with Smart Mode off |
+| `weep/helix/edit-config` | action, no chord | "Edit Helix Config File": the file `weep.helix.configFile` names, else WEEP's own `helix.toml`, in a tab, made with a commented template when missing (never Helix's own file). A save reads it again. `:config-open` runs it |
+| `weep/helix/reload-config` | action, no chord | "Reload Helix Config File": reads the config again now over the default keymaps and options; a notification says what came of it. `:config-reload` runs it |
+
+Helix's own names are no ids of WEEP's: a config binds keys to Helix's command names
+(`move_char_left`, `:write`), which the engine reads; Space mode and the other keys that need
+the IDE run WEEP's actions by their Fleet ids (`docs/helix.md`, "Space mode").
+
 ## Rust (M9), and what M10 added
 
 | Id | Kind | Does |
@@ -269,6 +293,9 @@ is present.
 | `weep.json.schemas` | setting, a list of `{"fileMatch": [...], "url": ...}` | VS Code's `json.schemas`. Replaces WEEP's default associations (`package.json`, `tsconfig.json` and `tsconfig.*.json`, `jsconfig.json` and `jsconfig.*.json` with SchemaStore's addresses, answered with the empty schema while downloads are off). An entry with an `http:` or `https:` address is taken from the user's own settings only; a workspace's other entries are kept beside them (`weep_lsp::servers::USER_ONLY`) |
 | `weep.json.schemaDownload.enable` | setting, bool, default `false` | Whether WEEP fetches a schema's `http:` or `https:` address the JSON server asks for (one GET, kept in `schemas/`). VS Code's key name under WEEP's prefix. Read from the user's own settings only: a workspace cannot turn it on |
 | `weep.npm.registryLookups` | setting, bool, default `false` | Lets WEEP ask the public npm registry for package documents and name searches in `package.json` (the owner's decision 6, as `weep.cargo.registryLookups`). Read from the user's own settings. Its Settings row ("Look up packages on the npm registry", beside cargo's) shows only where npm's build tool is present |
+| `weep.web-check` | run.json type | The project's own checker over the package in `workingDir` (`docs/web/checkers.md`): `tsc`, `vue-tsc`, `svelte-check` or `astro-check` from its `node_modules`, under the workspace's Node.js. What the npm tool's "Check" starts. Fleet has none |
+| `checker`, `tsconfig` | fields of `weep.web-check` rows | The checker by one of those four names (absent: the one the project has), and the one configuration to check with (absent: the folder's and every one its `references` lead to). Not settings |
+| `web-check/` in WEEP's cache folder | file location | `tsc`'s and `vue-tsc`'s incremental state, a file a configuration, so that none is written into the project |
 | `weep.port`, `weep.host` | run.json fields of `nodeAttach` and `browser` rows | Attach to an inspector port (`node --inspect`), or to a browser started with `--remote-debugging-port`, instead of a process id or a launch; host `127.0.0.1` unless said. Fleet's `nodeAttach` has `pid` and `kind` alone |
 | `weep.webRoot` | run.json field of `browser` rows | The folder the page's files are served from, for source maps; the row's folder unless said |
 | `browserKind: "edge"` | a value of Fleet's field | Edge through js-debug's `pwa-msedge`. Fleet's documentation says only `chrome` is supported |
@@ -336,11 +363,13 @@ three `weep/python/console/` actions below.
 | `weep.pypi.registryLookups` | setting, bool, default `false` | Lets WEEP ask PyPI (`https://pypi.org/simple/<name>/`, the simple API's JSON form) for the releases of the projects a `pyproject.toml` or requirements file lists (rung 5, as `weep.npm.registryLookups`). Read from the user's own settings. Never for a project that names another index, a name `[tool.uv.sources]` gives a source, the project's own name, a URL or a path. Its Settings row ("Look up packages on PyPI", beside npm's) shows only where the `pyproject` build tool is present |
 | `pypi/` in WEEP's cache folder | file location | Earlier PyPI answers, `pypi/simple/<name>.json` (PEP 503's name), keeping only the versions and which are yanked |
 | `pyproject` | build tool name | The Python row's `build_tool` (`weep-pyproject`): the build tool's tool ("Python") and Coverage. A manifest help registered under the same name is found by it |
-| `weep/python/console/send` | action, no chord; editor | The console (`docs/python.md`, "The console"): the editor's selection (its common indent taken off), else the statement at the caret, run in the focused or last used Python console, else a new one. "Send to Python REPL" in Actions and in a Python file's editor menu. Fleet 1.48 has the console's `python/console/new-tool` and `jump-to-tool` and no id for sending code to it |
+| `weep/python/console/send` | action, no chord; editor | The console (`docs/python.md`, "The console"): the editor's selection (its common indent taken off), else the statement at the caret, run in the focused or last used Python console, else a new one. With no selection the caret then moves to the next statement's first line (2026-12-24; F#'s `weep/fsharp/interactive/send` too). "Send to Python REPL" in Actions and in a Python file's editor menu. Fleet 1.48 has the console's `python/console/new-tool` and `jump-to-tool` and no id for sending code to it |
 | `weep/python/console/interrupt` | action; in a console Ctrl+C with nothing selected | SIGINT to the console's process group: the running entry ends in `KeyboardInterrupt`; between entries the lines being typed are dropped |
 | `weep/python/console/restart` | action, no chord | The console's process (and what it started) killed and a new interpreter started in the same tab; the band's "Restart" link |
 | `ReplConsole` | key context | The console's view (`repl_tool.rs`), where Ctrl+C is bound to `weep/python/console/interrupt` |
-| `\x00\x1bWEEP:<kind>:<length>\n` | the console's protocol (`weep-repl/src/frame.rs`) | What WEEP's driver writes on the interpreter's standard output: `r` ready (its version line), `o` and `e` what the code wrote to `sys.stdout` and `sys.stderr`, `i` a line asked (`input()`'s prompt), `d` an entry's end (`ok`, `error`, `interrupted`). To the driver, on standard input: `x <length>\n<code>` runs code, `l <length>\n<line>` answers `input()`. The driver is `-c` code, never a file |
+| `\x00\x1bWEEP:<kind>:<length>\n` | the console's protocol (`weep-repl/src/frame.rs`) | What WEEP's driver writes on the interpreter's standard output: `r` ready (its version line), `o` and `e` what the code wrote to `sys.stdout` and `sys.stderr`, `i` a line asked (`input()`'s prompt), `d` an entry's end (`ok`, `error`, `interrupted`). To the driver, on standard input: `x <length>\n<code>` runs code, `l <length>\n<line>` answers `input()`. The driver is `-c` code, never a file. 2026-12-24: `t <length>\n<text>` asks what completes the text's last word, answered by the frame `c` (the word, then a name a line; `rlcompleter` on the live namespace) |
+| `weep.console.keepHistory` | setting, bool, default `true` | A console's entries kept between runs of WEEP (every language's console: Python's, F# Interactive's). `false` in the user's own settings or in the workspace's: no file is read or written. No Settings row (2026-12-24) |
+| `console-history/<language>/<folder>-<hash>.txt` | folder in WEEP's config folder | A console's history, a file per language's id and workspace root (the root's last folder, every character but letters, digits, `.` and `-` as `_`, at most 64 bytes, then the first 16 hexadecimal digits of the SHA-256 of the root's path): an entry a line (`\n` and `\\` escaped), the last 1000 read, cut back when past 2000 lines; no entry over 16 KiB, no answer to `input()`, nothing typed while an entry runs; mode 0600 on Unix (`weep-repl/src/history.rs`) |
 | `buildChoicesByTool.pyproject` (and the older `buildChoices.pyproject`) | key in `layout.json` | The extras and dependency groups chosen per package (`{"<folder>": {"extras": [...], "groups": [...]}}`, `.` the project's own). Kept under its own key inside the value, as when `buildChoices` was one value a workspace: a value without it (cargo's features) is not taken |
 
 ## The C# and F# pack (`docs/csharp.md`)
@@ -464,7 +493,9 @@ solution's, the build's and the engine's); WEEP's own:
 | `weep/dotnet/paste-json-as-records` | action, no chord | "Paste JSON as Records": the same as positional records (`[property: JsonPropertyName(...)]`) |
 | `weep/goto-test` | action, no chord (IntelliJ's Go to Test, Ctrl+Shift+T, is Fleet's `tabs/reopen-closed-tab`, kept by Fleet's `intellij` preset, so `intellij-weep.json` cannot take it) | "Go to Test or Tested Code": from the type under the caret (else the file's name) to the files of its tests by the row's naming rule, or from a test to what it tests (`workspace/test_jump.rs`, `weep_search::counterpart`); one found opens at the type, several are a list, none is said. A common tool: offered where a language present names its tests (`pack::GOTO_TEST`) |
 | `test_names` | language row field (pack format) | How a test is named from what it tests, each with `{}` for the tested name: `packs/dotnet`'s C# and F# rows `["{}Tests", "{}Test"]` |
-| `output_links` | language row field (pack format) | The places a language's tools print their own way, regular expressions with the groups `path` and `line` (and an optional `column`), made links in the run, debug and Tests tool output and the terminal while the language is present (`weep_terminal::links::LineForm`): `packs/dotnet`'s `\bin (?P<path>\S.*?):line (?P<line>\d+)`, a .NET stack frame |
+| `output_links` | language row field (pack format) | The places a language's tools print their own way, regular expressions with the groups `path` and `line` (and an optional `column`), made links in the run, debug and Tests tool output and the terminal while the language is present (`weep_terminal::links::LineForm`): `packs/dotnet`'s `\bin (?P<path>\S.*?):line (?P<line>\d+)`, a .NET stack frame, and MSBuild's `<path>(<line>,<column>)` |
+| `manifests_beside` | language row field (pack format) | Files that get the row's manifest help only while one of its `manifests` is present, and bring nothing alone: `packs/dotnet`'s `msbuild` row, `Directory.Packages.props`, `Directory.Build.props`, `Directory.Build.targets` |
+| `project_said` | `[[server]]` key (pack format) | A server's notification that names a loaded project, read to say what the project lacks: `method`, `content` (a field holding JSON text), `kind_at` and `kind`, `path_at`, `lacks` (a file beside the project), `empty_at` (a list that is empty when it is really lacking), `says` with `{}` for the project: `packs/dotnet`'s FsAutoComplete, a project not restored |
 | `tools/ilspycmd/` in WEEP's config folder | file location | ilspycmd installed on the user's click by `dotnet tool install --tool-path` (the .NET tool `ilspycmd`, whatever nuget.org's newest is; 11.3.0 on 2026-12-22), looked in before `PATH`; never updated. One rule with `dotnet-ef`'s: `tools/<tool>/`, below |
 | `decompiled/<assembly>-<hash>/<type>.il`, `<type>.cs`, `<assembly>.il`, `<assembly>.cs` in WEEP's cache folder | file location | The IL and decompiled C# documents, written again at each show and opened read-only; `decompiled/build-<pid>-<n>.txt` the build's answer (the assembly's path), read once and removed |
 
@@ -495,16 +526,18 @@ with its two `quickFixes.preview.*` keys, already taken. WEEP's own:
 ## The Go pack (`docs/go.md`)
 
 Rungs 0, 1, 2 and 5 add no action. Fleet's `go.imports`, `go.imports.params`, `go.roots` and the
-run.json types `go` and `go-test` are Fleet's and come with the rungs that do what they name.
+run.json types `go` and `go-test` are Fleet's and come with the rungs that do what they name
+(`go.imports` and `go.imports.params` since the leftovers pass, 2026-12-24: the "On reformat"
+row `goimports`, below).
 The rows' ids `go`, `go.mod`, `go.work`, `go.sum` are VS Code's and gopls'. Names of WEEP's own:
 
 | Id | Kind | What |
 |---|---|---|
 | `go` | bundled pack id | The pack, "Go" in the Plugins tab, `packs/go`; `weep.packs.disabled` takes it out whole |
 | `gomod`, `gowork`, `gosum` | grammar names | The module files' grammars (`crates/tree-sitter-go-modules`), named by the rows `go.mod`, `go.work`, `go.sum` |
-| `go.tag` | highlight capture name | `weep-syntax`'s capture table: a struct field's tag, painted Fleet's `metadata.structTag.key.go` |
+| `go.tag` | highlight capture name | `weep-syntax`'s capture table: a struct field's tag, painted Fleet's `metadata.structTag.key.go` (its first value laid over it in Fleet's `metadata.structTag.value.go`, the leftovers pass) |
 | `Go Checksums` | row name | `go.sum`'s name in the status bar (Fleet showed "Plain Text") |
-| `weep.gopls.*` | settings prefix | gopls' own settings by their names (`weep.gopls.hints.parameterNames`, `weep.gopls.semanticTokens`, `weep.gopls.gofumpt`), its `workspace/configuration` section `gopls` and its `initializationOptions`; the row's defaults turn the two vulnerability lenses off; `weep.gopls.env`, `weep.gopls.buildFlags`, `weep.gopls.vulncheck` and `weep.gopls.codelenses` read from the user's own settings alone (`servers::USER_ONLY`) |
+| `weep.gopls.*` | settings prefix | gopls' own settings by their names (`weep.gopls.hints.parameterNames`, `weep.gopls.semanticTokens`, `weep.gopls.gofumpt`), its `workspace/configuration` section `gopls` and its `initializationOptions`; the row's defaults turn the two vulnerability lenses and the question about vulnerabilities (`vulncheck`) off; `weep.gopls.env`, `weep.gopls.buildFlags`, `weep.gopls.vulncheck` and `weep.gopls.codelenses` read from the user's own settings alone (`servers::USER_ONLY`) |
 | `servers/gopls` | folder in WEEP's data folder | Where the click's `go install` puts gopls (`GOBIN`) |
 | `go` | install manager (`into_folder.manager`) | `go install <path>@<version>` with `GOBIN` the row's folder, `GOTOOLCHAIN=local`, no `GOFLAGS`, `GOWORK=off` (`weep_lsp::servers::install_args`, `weep_toolchain::go::install_environment`) |
 | `go` | environment family (`environment = "go"`) | `GOTOOLCHAIN=local`, `GOPROXY=off` on every Go process WEEP starts (`weep_toolchain::go::environment`) |
@@ -514,6 +547,22 @@ The rows' ids `go`, `go.mod`, `go.work`, `go.sum` are VS Code's and gopls'. Name
 | `gomod` | build tool name | The Go row's `build_tool` (rung 5, `weep-gomod`): the build tool's tool ("Go", "Modules") over `go.mod` and `go.work`. A manifest help registered under the same name is found by it |
 | `weep.go.registryLookups` | setting, bool, default `false` | Lets WEEP ask the module proxy `GOPROXY` names (proxy.golang.org by default) for the versions, retractions and deprecation of the modules a `go.mod` requires (rung 5, as `weep.pypi.registryLookups`). Read from the user's own settings. Never for a path `GOPRIVATE` or `GONOPROXY` names, a replaced requirement or a path with no dot in its first element, nor with `GOPROXY` `off` or `direct` first. Its Settings row ("Look up modules on the Go module proxy", beside PyPI's) shows only where the `gomod` build tool is present |
 | `goproxy/` in WEEP's cache folder | file location | Earlier module proxy answers, `goproxy/modules/<escaped path>.json` (each `/` written `!!`), the versions, `@latest`, retractions and deprecation, used for 30 minutes |
+
+The leftovers pass (`docs/go.md`, "The leftovers pass", `lane/go-left`, 2026-12-24). Fleet's
+own taken: the settings `go.imports` (a boolean; off where not set, WEEP's estimate) and
+`go.imports.params` (a string of words or a list of them), the theme keys
+`comment.buildConstraint.go` and `metadata.structTag.value.go`. No action id or settings key of
+WEEP's own. WEEP's own names:
+
+| Id | Kind | What |
+|---|---|---|
+| `goimports` | formatter row id (`packs/go`) | The "On reformat" row behind Fleet's `go.imports`: gopls' code action `source.organizeImports` after its formatting, on Reformat Code and on a save with `editor.formatOnSave`; named "gopls (imports)" in messages |
+| `mode_switch` | formatter row field (pack format) | The row's `mode_key` holds a boolean, not one of Fleet's three modes: `true` runs the tool on every file its glob takes, `false` never; its Settings row is a checkbox |
+| `glob_key` left out | formatter row field (pack format) | A tool with no glob key of its own: `glob_default` is its glob |
+| `params_key`, `params` | formatter row fields (pack format) | Fleet's key for more arguments of the tool, and for a server's tool the arguments that are settings of its server, `{ flag = "-local", setting = "local" }`: goimports' `-local <prefixes>` under `go.imports.params` is gopls' `local`, unless `weep.gopls.local` says it |
+| `go generate: <command>` | run configuration name | What a run icon on a `//go:generate` line starts, in memory: a `command` row of `go generate -run '^<the line>$' <file>` in the file's folder, `GOTOOLCHAIN=local` |
+| "Organize imports", "goimports arguments", the sub-heading "Go" | Settings rows (On reformat) | WEEP's words for `go.imports` and `go.imports.params` (Fleet's page was not seen with them); shown where a `.go` file is |
+| `Project::part_of` | build tool seam (`weep_cargo::build`) | The folder of a project's own part a file lies in (a `go.work`'s module): where Run with Coverage starts when no test row says where |
 
 Rung 3, the tests (`docs/go.md`, "Rung 3: tests", `lane/go-test`). Fleet's own taken: the
 run.json type `go-test` with `buildParams`, `goExecPath`, `testRunParams` and `testRunPattern`
@@ -536,6 +585,92 @@ Rung 4 (the debugger, lane `go-debug`): no action and no setting. Names of WEEP'
 | `weep.go-attach` | run.json type | An attach to a headless Delve (`host`, default `127.0.0.1`; `port`; `substitutePath`, Delve's `[{"from", "to"}]`, `from` relative to the root) or to a local Go process (`processId`); Fleet's `go` type has no attach form. One of the `go` row's `run_types` with Fleet's `go` and `go-test` |
 | `adapters/dlv` | folder in WEEP's config folder | Where the install link's `go install github.com/go-delve/delve/cmd/dlv@latest` puts `dlv` (`GOBIN`) |
 | `__debug_bin` | file name | The program Delve builds for a `debug` or `test` launch, named by WEEP in the session's own folder (beside the socket), removed with it |
+
+## YAML (`docs/yaml.md`)
+
+Fleet 1.48 has text attribute keys for YAML (used under their names) and no settings key or
+action, so these are WEEP's own.
+
+| Id | Kind | What |
+|---|---|---|
+| `yaml` | bundled pack id, language row id (VS Code's), grammar name, server row id | `packs/yaml`; `weep.packs.disabled` takes it out whole |
+| `weep.yaml.*` | settings, a prefix | The server's `yaml` section over WEEP's defaults (`validate`, `hover`, `completion` and `format.enable` true, `schemaStore.enable` false), under the server's own names (`weep.yaml.customTags`, `weep.yaml.schemas`, ...). `schemaStore`, `kubernetesCRDStore` and the addresses in `schemas` are read from the user's own settings only |
+| `weep.yaml.schemas` | setting, an object of schema to files | yaml-language-server's `yaml.schemas`. A file outside the workspace is read only where the user's own settings name it (as they were when the server started) |
+| `weep.json.schemaDownload.enable` | setting (the JSON server's, reused) | Lets the YAML server's schemas be fetched too, and turns SchemaStore's catalogue on for it unless the user's own `weep.yaml.schemaStore.enable` is `false` |
+| `weep.http.*` | settings, a prefix (the web pack's, reused) | The server's `http` section, without the dead proxy: WEEP answers its requests |
+| `node.confined` | environment name (a server row's `environment`) | A Node.js server that reads files of its workspace alone (`weep_toolchain::node::confined`) |
+| `WEEP_READS` | environment variable of that process | What it may read, a JSON list of paths |
+| `after_initialized` | key of a pack's `[[server]]` | Notifications sent after the handshake |
+
+## Shell (`docs/shell.md`)
+
+Fleet 1.48 has no key, action or theme key for a shell, so these are WEEP's own.
+
+| Id | Kind | What |
+|---|---|---|
+| `shell` | bundled pack id | `packs/shell`; `weep.packs.disabled` takes it out whole |
+| `shellscript`, `powershell` | language row ids (VS Code's) | Bash and its kin; PowerShell |
+| `fish` | language row id | fish |
+| `zsh` | pack, language row and grammar id | The Zsh pack, not bundled: hosted by weep.cc, installed by the user |
+| `bash`, `fish`, `powershell` | grammar names | A pack's row names one by `grammar` |
+| `bash` | server row id | bash-language-server |
+| `weep.bash.*` | settings, a prefix | The server's `bashIde` section under its own names (`weep.bash.shfmt.caseIndent`, ...), over WEEP's defaults (`shellcheckExternalSources` false, `shellcheckArguments` `["--exclude=SC1091"]`). `shellcheckPath`, `shellcheckArguments`, `shellcheckExternalSources`, `shfmt.path`, `shfmt.additionalArguments`, `explainshellEndpoint` and `globPattern` are read from the user's own settings only |
+| `interpreters` | key of a pack's `[[language]]` | The programs of a `#!` line that make a file with no extension the language's |
+| `syntax_errors` | key of a pack's `[[language]]` | `false`: what the pack's grammar cannot read is no problem of the file |
+| `path.only` | environment name (a server row's `environment`) | A server whose programs are looked for on `PATH` alone, not in the workspace (Windows) |
+
+## The HTTP client (`docs/http.md`)
+
+Fleet 1.48 has nothing for request files (no plugin, action, key, run.json type, file type or
+text-attribute key: `docs/http.md`, "Sources"), so every name is WEEP's own. The file names
+`http-client.env.json` and `http-client.private.env.json` are the format's.
+
+| Id | Kind | What |
+|---|---|---|
+| `http` | bundled pack id | The pack, "HTTP Client" in the Plugins tab, `packs/http`; `weep.packs.disabled` takes it out whole |
+| `http` | language row id, grammar name | `.http` and `.rest` files (VS Code's id for them), named "HTTP"; the grammar is WEEP's own, `crates/tree-sitter-http-request` |
+| `weep.http` | run.json type | A request of a request file: `file` (relative to the root), `request` (a request's name, or `#3` for the third; without it every request of the file in order), `environmentName` (one of the file's environments; without it the workspace's chosen one; `environment` is Fleet's field for a row's variables). Run by WEEP itself as its launcher; never debugged |
+| `--weep-http` | WEEP's own command line flag | WEEP as the launcher a `weep.http` row starts (`weep_http::launcher`): `--root`, `--file`, `--request`, `--environment`, and from the user's settings alone `--no-follow`, `--timeout`, `--outside-files`, `--system-environment`, `--ca-file` |
+| `WEEP_HTTP_LAUNCHER` | environment variable | Another program as the launcher (the tests' and probes' way), as `WEEP_CMAKE_LAUNCHER` |
+| `weep/http/select-environment` | action, no chord; workspace | Fleet's selector with the active request file's environments, "No Environment" first; also a click on the status bar's environment item. Offered where a request file is |
+| `httpEnvironment` | key in `layout.json` | The workspace's chosen environment, its name alone |
+| `weep.http.followRedirects` | setting, `true` | Whether a request follows a 3xx answer (a request's `@no-redirect` turns it off for itself) |
+| `weep.http.timeout` | setting, seconds, unset = 60 | The wait for the connection and for the answer; a request's `@timeout` and `@connection-timeout` go over it; a day at most |
+| `weep.http.filesOutsideWorkspace` | setting, `false`; the user's own settings alone | Whether a request's `< file` body may be a file outside the workspace |
+| `weep.http.systemEnvironment` | setting, `false`; the user's own settings alone | Whether `{{$env.NAME}}` in a request reads this machine's environment variables |
+| `weep.http.caFile` | setting, a path, unset; the user's own settings alone | A PEM file (`~/` or a whole path; a relative one is refused) of certificate authorities an HTTPS request trusts beside the system's own. The check itself is turned off only by `"SSLConfiguration": {"verifyHostCertificate": false}` in the chosen environment of `http-client.private.env.json` (the format's key), never by a setting |
+| `weep/file-http` | icon name | WEEP's own outline, an arrow out over an arrow back (`crates/weep/assets/icons/weep/`) |
+| `weep-http-inspections` | diagnostics source | A request file's `{{name}}` nothing gives a value, as a warning |
+| `http-responses/` | folder in WEEP's cache | The response documents "Open response" writes, each gone with its tab, or at WEEP's next start if it was killed; `.in-use` and `.making` in it are lock files |
+
+## jig (`docs/roadmap.md`, "jig, rungs 0 to 2")
+
+| Id | Kind | What |
+|---|---|---|
+| `weep.jig` | run.json type | A recipe of a jigfile: `file` (the root jigfile, relative to the workspace's root; without it the one jig finds from the working folder), `recipe` (`build`, or `db::migrate` for a module's), `args` (its arguments, a list or one string; left out where the recipe needs some, the start asks), `yes` (`true`: a `[confirm]` recipe runs unasked, jig's `--yes`); Fleet's `workingDir` (without it the jigfile's folder) and `environment` |
+| `jig` | build tool name | jigfiles as a tree of recipes (`weep_jig::JIG`) |
+| `weep/file-jig` | icon name | WEEP's own outline, a j and a prompt's chevron (`crates/weep/assets/icons/weep/`) |
+
+## Docker (`docs/docker.md`)
+
+No action and no setting of WEEP's own: the actions `docker/jump-to-tool`, `docker/new-tool` and
+`docker/item-context-menu/delete`, the run.json types `docker-build`, `docker-run` and
+`docker-compose-up` and the setting `docker.executable.path` (here the user's own settings alone)
+are Fleet's.
+
+| Id | Kind | What |
+|---|---|---|
+| `docker` | bundled pack id | The pack, "Docker" in the Plugins tab, `packs/docker`; `weep.packs.disabled` takes it out whole |
+| `dockerfile` | language row id, grammar name | `Dockerfile`, `Containerfile`, `Dockerfile.*`, `*.dockerfile` (VS Code's id) |
+| `dockercompose` | language row id | `compose.yaml`, `docker-compose.yml` and their overrides by name (VS Code's id); no other `.yaml` |
+| `dockerfile-language-server` | server row id | `docker-langserver --stdio`, optional |
+| `weep.dockerfile.*` | settings prefix | The server's own `docker.languageserver` section |
+| `docker/` | folder in WEEP's cache | The id of the container a `docker-run` row started, one file a run, gone with it |
+| `weep/docker`, `weep/layers` | icon names | WEEP's own drawings: the tool and a container, an image |
+| `WEEP_TEST_DOCKER`, `WEEP_TEST_BUSYBOX` | environment variables | Let `weep-docker`'s live tests use the daemon; the static busybox their image is made of |
+
+`http-responses/` in WEEP's cache also holds the tool's inspections (`<name> inspect.json`), gone
+with their tabs.
 
 ## The Java and Kotlin pack (`docs/java.md`)
 
@@ -643,7 +778,7 @@ action and no setting of WEEP's own. Names of WEEP's own:
 
 | Id | Kind | What |
 |---|---|---|
-| `gradle-daemons/` in WEEP's cache folder | file location | Where the Gradle daemons a guarded JVM server starts are listed (`-Dorg.gradle.daemon.registry.base=<it>` beside the hosts-file option in the `jvm` environment's `JAVA_TOOL_OPTIONS`), so that a user's Gradle run never reuses one; Gradle writes it, with the daemons' logs |
+| `gradle-daemons/` in WEEP's cache folder | file location | Where the Gradle daemons a guarded JVM server starts are listed (`-Dorg.gradle.daemon.registry.base=<it>` beside the hosts-file option in the `jvm` environment's `JAVA_TOOL_OPTIONS`, quoted as the JVM reads it where the path holds white space or a quote), so that a user's Gradle run never reuses one; Gradle writes it, with the daemons' logs |
 | `javac` | Problems source | The findings of a `java <file>.java` step (`java-source-run`): `weep_run::jvm::JAVAC_LINES`, beside the build tools' `gradle` and `maven` |
 
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
@@ -704,6 +839,8 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/database/open-connections` | action | Opens `.weep/connections.json` in the editor (a copy of `.fleet/weep.connections.json` where only that exists); where the workspace has neither it writes one first, a row per database file found (eight at most), or one in-memory SQLite row |
 | `weep/database/run` | action, `ctrl-return` (`cmd-return`) in a SQL file's editor | Runs the statement at the caret, or the selection's statements in order up to the first error, on the file's connection. Outside a SQL file the chord stays Fleet's `editor/insert-new-line-below` |
 | `weep/database/run-file` | action | Runs every statement of the SQL file, up to the first error |
+| `weep/database/explain` | action | "Explain Plan": the plan of the statement at the caret, or of the selected one, in a tab of the Query Output; the statement is not run. In a SQL file's editor menu too |
+| `weep/database/explain-analyze` | action | "Explain Plan with Run": the plan with what running it measured. The statement runs in a transaction that is rolled back; refused in words where the database could keep a change, and on SQLite, which has none (`docs/databases.md`, step 18) |
 | `weep/database/attach` | action | Chooses the connection the active SQL file runs on (the status bar item's list) |
 | `weep/database/commit`, `weep/database/rollback` | actions | End the connection's open transaction |
 | `weep/database/toggle-transaction-mode` | action | Manual transactions on or off for the connection, until WEEP quits (the file's `transactions` is the start) |
@@ -794,23 +931,28 @@ files above and its password to the keyring under the name above. Shown with the
 
 ## C and C++ (`docs/c-cpp.md`)
 
-Fleet 1.48 knows clangd (`lsp.clangd.*`, of which WEEP reads `lsp.clangd.arguments`) and a
+Fleet 1.48 knows clangd (`lsp.clangd.*`, of which WEEP reads `lsp.clangd.arguments` and
+`lsp.clangd.compilation.databases`) and a
 CMake file icon, and has no run.json type, action or key for CMake, CTest, GoogleTest, Catch2 or
 clangd's extensions (`tools/fleet-probe/out/`: `documentation.yaml.md`'s run configurations,
 `actions.txt`, `settings.txt`, searched for `cmake`, `ctest`, `gtest`, `catch`, `clang`,
 `header`, `switch`). No probe of CLion was made, so nothing of it is taken: the forms below are
-WEEP's own. Fleet's `lsp.clangd.compilation.databases` (a list of `compile_commands.json` files)
-is not read yet; WEEP tells clangd of a CMake folder through its own argument instead (below).
+WEEP's own. `lsp.clangd.compilation.databases` is "List of paths to compile_commands.json files
+that should be used to configure clangd" in Fleet's documentation, which does not say what a
+relative path is against: WEEP takes the workspace folder (`weep_cmake::databases`). Fleet hands the list to its own clangd; the common clangd takes one
+folder, so WEEP joins several files into one in its cache.
 
 | Id | Kind | Does |
 |---|---|---|
 | `weep.cmake` | run.json type | A CMake target: `target`, or `file` (a source file; its target is the executable that compiles it, known once the build folder is configured); `action`: `run` (the default: build the target, then run its executable), `build` (the target, or everything without one), `configure`; `project` (the top source folder, absolute or against the workspace; by default the top folder above `file`, else the workspace), `preset`, `buildPreset` (CMake's presets), `config` (a multi-configuration generator's, `Debug` by default), `args` (the program's arguments, Fleet's `command` field), and Fleet's common `workingDir`, `environment`, `environmentFile`, `dependsOn`, `allowParallelRun`. Debugged by lldb-dap: built, then its executable launched (`weep_run::cmake::debug_build`). Fleet has no CMake type |
 | `weep.ctest` | run.json type | CTest in the project's build folder after a build of everything: `project`, `preset`, `buildPreset`, `config`, `args` (CTest's own, `["-R", "^unit$"]`). Its tests fill the Tests tool |
-| `--weep-cmake` | WEEP's command-line flag | WEEP as the launcher a `weep.cmake` or `weep.ctest` row starts (`weep_cmake::launcher`, called first thing in `main`): `<weep> --weep-cmake <configure\|build\|run\|artifact\|ctest> --source <dir> --build <dir> [--preset <p>] [--build-preset <p>] [--config <c>] [--generator <g>] [--target <t> \| --file <f>] [--markers] [-- <args>]`. It writes the file API query, configures where the folder has no reply, builds, then runs the executable (or CTest) in its place, or, for `artifact`, prints it as cargo's `compiler-artifact` message for the debugger. A run tab shows the CMake commands it stands for, not this line |
+| `--weep-cmake` | WEEP's command-line flag | WEEP as the launcher a `weep.cmake` or `weep.ctest` row starts (`weep_cmake::launcher`, called first thing in `main`): `<weep> --weep-cmake <configure\|build\|run\|artifact\|ctest\|ctest-list> --source <dir> --build <dir> [--preset <p>] [--build-preset <p>] [--config <c>] [--generator <g>] [--target <t> \| --file <f>] [--coverage-of <dir>] [--markers] [-- <args>]`. It writes the file API query, configures where the folder has no reply, builds, then runs the executable (or CTest) in its place, or, for `artifact`, prints it as cargo's `compiler-artifact` message for the debugger. `ctest-list` builds nothing and prints `ctest --show-only=json-v1` with a `weep` member (`name`, `file`, `line`) in each test that runs one GoogleTest test, from that program's own listing (`weep_cmake::discovered`). `--coverage-of` names the user's build folder that `--build`, an instrumented one, stands beside. A run tab shows the CMake commands it stands for, not this line |
 | `##weep-cmake: built` | a line on a launcher's standard output | With `--markers` (the Tests tool's runs): the build is over and the program starts. A run without it failed to configure or build |
 | `.cmake/api/v1/query/client-weep/query.json` in a build folder | file location | CMake's file API query of WEEP's own (the code model and the cache), written by the launcher before it configures; a client's own folder, so another IDE's queries are untouched |
 | `build`, `build-weep` | folder names | WEEP's own build folder beside the top `CMakeLists.txt` where no preset names one and none is configured for the project (`weep_cmake::folder`): `build`, or `build-weep` where a `build` folder holds something that is no CMake build |
-| `--compile-commands-dir=<folder>` | an argument WEEP gives clangd | Where a CMake project's build folder holds a `compile_commands.json` clangd would not find by itself (a preset's `out/...`), unless the user's `lsp.clangd.arguments` names one (`pack::server_arguments`) |
+| `<build folder>-weep-coverage` | folder name | The instrumented build of a coverage run beside the user's build folder (`weep_cmake::cover`), with a `.gitignore` of `*` and WEEP's files in `weep-coverage/` in it; never taken for the project's build folder |
+| `compile-commands/<hash>/compile_commands.json` in WEEP's cache folder | file location | Several files of `lsp.clangd.compilation.databases` joined into the one clangd takes, a folder for each clangd's root (`weep_cmake::databases::merge`) |
+| `--compile-commands-dir=<folder>` | an argument WEEP gives clangd | Where a CMake project's build folder holds a `compile_commands.json` clangd would not find by itself (a preset's `out/...`), unless the user's `lsp.clangd.arguments` or `lsp.clangd.compilation.databases` names one (`pack::server_arguments`) |
 | `weep/switch-source-header` | action, no chord | The header of the source file in the editor, or the source of the header, from clangd's `textDocument/switchSourceHeader`; offered where a language present has clangd (`pack::SERVER_ACTIONS`). Fleet has no id for it (its `switch-to-next-file` is the tabs') |
 | `compiler::`, `cmake::` | the Problems tool's sources | Who reports a CMake build's problem: a compiler (its flag or MSVC code after the `::`, `compiler::-Wunused-variable`, `compiler::C4101`) or CMake itself (`weep_cmake::messages::SOURCES`) |
 | `test-reports/` in WEEP's cache folder | file location | GoogleTest's JSON reports and CTest's JUnit files of the Tests tool's runs, each removed once read (`weep_run::testing::cc`) |
@@ -879,13 +1021,31 @@ Shift+F8, so F11 and Shift+F11 are the bookmarks' alone).
 | `weep/toggle-bookmark` | action, `f11` (macOS `f3`) in the `intellij` preset | Adds a bookmark on each caret's line, or removes the one there |
 | `weep/next-bookmark`, `weep/previous-bookmark` | actions, no chord (as in IntelliJ) | The next or previous bookmark from the caret, in line order within the file, wrapping (both IDEs, the live pass) |
 | `weep/bookmarks/jump-to-tool` | action, `shift-f11` (macOS `cmd-f3`) in the `intellij` preset | Shows the Bookmarks tool (the left panel) |
-| `bookmarks` in `layout.json` | key | A workspace's bookmarks: `{ "path": relative, "line": 0-based, "description"?: text }` |
+| `weep/bookmarks/toggle-1` … `toggle-9`, `toggle-0` | actions, one per digit; `ctrl-shift-<digit>` where Fleet's keymap leaves it free: 1 to 6, 8 and 9 on Linux and Windows (Ctrl+Shift+7 is `comment-line`, Ctrl+Shift+0 `zoom-in`), 3 to 9 and 0 on macOS (Ctrl+Shift+1 and 2 are the splits' focus); the rest unbound, listed in the Keymap tab | The primary caret's line's bookmark takes the digit as its mnemonic, a bookmark made when the line has none. A mnemonic is unique in the workspace: taken from another line it moves, the bookmark it was on going; on the line that has it the bookmark goes (the IDEs' Ctrl+Shift+digit) |
+| `weep/bookmarks/goto-1` … `goto-9`, `goto-0` | actions, one per digit; `ctrl-<digit>` where free: 1 to 8 on Linux and Windows (Ctrl+0 is `reset-zoom`, Ctrl+9 `debug/toggle-breakpoint`), every digit on macOS; Ctrl+9 too in the `intellij` preset, which moves the breakpoint's toggle. Not in a focused terminal: Ctrl+2 to Ctrl+8, which a terminal encodes (NUL to DEL), go to its program, unless the user's own `keymap.json` binds them | Goes to the workspace's bookmark with that digit, in whichever file (the IDEs' Ctrl+digit); with another open workspace inside this one, to this one's own first, else to the nested one's |
+| `weep/bookmarks/toggle-with-mnemonic` | action, `ctrl-f11` (macOS `alt-f3`) in the `intellij` preset | The mnemonic chooser for the caret's line, in the Goto frame: a row per mnemonic (1 to 9, 0, A to Z) saying where it is taken; typing the character or Enter on its row gives it to the line. Also the gutter's right-click menu's "Add Mnemonic Bookmark..." |
+| `weep/bookmarks/new-list` | action, no chord | Shows the Bookmarks tool with a field for a new list's name |
+| `bookmarks` in `layout.json` | key | A workspace's bookmarks. A row: `{ "path": relative, "line": 0-based, "description"?: text, "mnemonic"?: "1", "list"?: name }` (and `"invalid": true` with the line's old `"text"` for one whose line was deleted). With the first list alone the value is the array of rows, the form since M12, which is still read; with more lists, or the first one renamed, `{ "lists": [{ "name": text, "default"?: true }], "marks": [rows] }`, a row without `"list"` lying in the first. Where one workspace is inside another, each entry holds the lists of its own, and a mnemonic belongs to the innermost open workspace over the file: an entry says each mnemonic once, the workspace's own bookmark's before a nested workspace's (whose own entry has it) |
 
 ### The code author
 
 | Id | Kind | Does |
 |---|---|---|
 | `weep.editor.showCodeAuthor` | setting, bool, default `false` | The author of most of a declaration's lines, from git's blame, as a code vision entry over it (`Ada Quill +1`; `code_author.rs`). Fleet 1.48 has only `editor.showCodeVision` and names no author in its rows, so the key is WEEP's own and off by default; it shows only while `editor.showCodeVision` is on too. A click on the entry is Fleet's `git/toggle-blame` |
+
+### A terminal's program (M13)
+
+Fleet's inventory has no id for a program's status or for a question before a terminal closes
+(`actions.txt`, `settings.txt`). Getting a closed terminal back is Fleet's own
+`tabs/reopen-closed-tab`, which in Fleet opens files only. The protocol is OSC 7501
+(`weep_terminal::status`); no language, no server.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.terminal.programStatus` | setting, bool, default `true` | A terminal's tab shows what its program reports (OSC 7501, or OSC 9;4's progress): working, waiting for the user, failed, done; its words are in the tab's tooltip. Off, nothing is shown and nothing notified; the question before closing still goes by it |
+| `weep.terminal.statusNotifications` | setting, bool, default `false` (the owner, 2026-12-23) | A system notification when a terminal's program waits, fails or is done while no WEEP window is active; a click brings that terminal forward. macOS: only from the app bundle |
+| `weep.terminal.confirmClose` | setting, `"never"`, `"automatic"` or `"always"`, default `"automatic"` | Whether closing a terminal, its window or WEEP asks first. `automatic`: while something runs in it (its program's own report, else anything but a shell in the foreground) |
+| `weep.terminal.undoCloseSeconds` | setting, number 0 to 600, default `60` (the owner, 2026-12-23) | How long a closed terminal's shell runs on, unseen, for `tabs/reopen-closed-tab` to bring back as it was; after that, or with 0, reopening starts a new shell in the same folder |
 
 ### The frame rate counter
 

@@ -1705,3 +1705,14 @@ fn a_worker_pages_counts_and_says_a_transaction_was_rolled_back_at_the_close() {
         assert_eq!(events[n - 1], Event::Closed(Closed::Asked));
     }
 }
+
+#[test]
+fn plans_leave_the_data_as_it_was_and_values_are_bound() {
+    for driver in drivers() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Target::File(dir.path().join("plans.db"));
+        let open = |options: &Options| open(driver.clone(), &file, options);
+        common::plans::plans(&open, &driver);
+        common::plans::values(&open, &driver);
+    }
+}
