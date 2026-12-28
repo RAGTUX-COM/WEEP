@@ -3978,6 +3978,8 @@ impl Workspace {
         edit: &Replacement,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
+        let check = closing::check_other_edits(cx.entity_id(), cx);
+        check(&edit.path)?;
         self.open_path(edit.path.clone(), false, cx);
         let Some(editor) = self.editor_for_path(&edit.path, cx) else {
             anyhow::bail!("Cannot open the file for editing");
@@ -4011,8 +4013,11 @@ impl Workspace {
         let mut count = 0;
         let mut skipped = 0;
         let mut first_error = String::new();
+        let check = closing::check_other_edits(cx.entity_id(), cx);
         for file in files {
-            match self.replace_in_file(file, query, replacement, cx) {
+            let replaced =
+                check(&file.path).and_then(|()| self.replace_in_file(file, query, replacement, cx));
+            match replaced {
                 Ok(0) => {}
                 Ok(n) => {
                     count += n;
