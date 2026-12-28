@@ -44,6 +44,7 @@ use weep_syntax::{Highlighter, Language, Span};
 
 mod align;
 mod amend;
+mod columns;
 mod fold;
 mod gutter;
 mod header;
@@ -235,12 +236,14 @@ enum CardRows {
 }
 
 struct SplitRows {
+    viewport: Rc<columns::Viewport>,
     paired: Vec<DiffRow>,
     previews: Vec<staged::Preview>,
     context: Option<Box<fold::ContextLines>>,
 }
 
 struct CardColumns {
+    viewport: Rc<columns::Viewport>,
     gutter: gutter::Columns,
     old: highlights::Column,
     new: highlights::Column,
@@ -1155,6 +1158,7 @@ impl DiffView {
             {
                 if let Some(CardRows::Split(prior)) = self.rows.get(&key) {
                     current.keep_open(prior);
+                    current.viewport.offset.set(prior.viewport.offset.get());
                 }
             }
         }
@@ -1265,6 +1269,7 @@ impl DiffView {
             });
         (
             SplitRows {
+                viewport: Rc::default(),
                 paired: rows,
                 previews: Vec::new(),
                 context,
@@ -2293,7 +2298,9 @@ impl DiffView {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let mut body = div().flex().flex_col();
+        rows.viewport.set_font(self.advance);
         let columns = CardColumns {
+            viewport: rows.viewport.clone(),
             gutter: gutter::Columns::new(m, rows.digits(), self.advance, staging),
             old: Default::default(),
             new: Default::default(),
@@ -2307,7 +2314,8 @@ impl DiffView {
                 body = body.child(self.render_row((card, r), row, &columns, theme, m, cx));
             }
         }
-        body
+        let margin = px(self.advance * crate::theme::metrics::EDITOR_SCROLL_MARGIN_COLUMNS);
+        columns.frame(body, card, margin, m)
     }
 
     fn text_row(
@@ -2329,7 +2337,7 @@ impl DiffView {
                 format!("diff-row-{card}").into(),
                 row as u64,
             ))
-            .min_h(px(m.diff_row))
+            .h(px(m.diff_row))
             .flex_shrink_0()
             .flex()
             .items_stretch()
@@ -2373,6 +2381,7 @@ impl DiffView {
                 if fold.open {
                     let m = *m;
                     let columns = CardColumns {
+                        viewport: layout.viewport.clone(),
                         gutter: *columns,
                         old: Default::default(),
                         new: Default::default(),
@@ -2432,23 +2441,6 @@ impl DiffView {
                         .when(!cfg!(target_os = "windows"), |d| d.justify_end())
                         .child(SharedString::from(side.number.to_string()))
                 };
-                let text = |side: &Side,
-                            column: &highlights::Column,
-                            words: &[(std::ops::Range<usize>, Tone)]| {
-                    let styled = side.styled(theme, &self.options);
-                    let cell = div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(theme.editor_text);
-                    match look {
-                        Some(l) if !words.is_empty() => {
-                            column.cell(cell, styled, l.change, words, theme, m)
-                        }
-                        _ => cell.child(styled),
-                    }
-                };
                 // The change's wash, a rect inset from the card's edge and
                 // the separator and rounded at the change's ends, and its
                 // changed words over it (M10 diff forms, hunk-01).
@@ -2486,10 +2478,20 @@ impl DiffView {
                                 .when(last, |d| d.rounded_b(px(m.diff_wash_radius)))
                         })
                 };
-                let no_words = Vec::new();
-                let (old_words, new_words) = look
-                    .as_ref()
-                    .map_or((&no_words, &no_words), |l| (&l.old_words, &l.new_words));
+                let text = |side: &Side, right: bool| {
+                    let words = look
+                        .as_ref()
+                        .map(|l| if right { &l.new_words } else { &l.old_words });
+                    layout.cell(
+                        side,
+                        right,
+                        look.as_ref().map(|l| l.change),
+                        words.map_or(&[][..], Vec::as_slice),
+                        &self.options,
+                        theme,
+                        m,
+                    )
+                };
                 // The change's "»" on its first row, in the old numbers'
                 // place, centred on their right edge (hunk-01, -02): it
                 // reverts the change in the document.
@@ -2506,6 +2508,9 @@ impl DiffView {
                                     r as u64,
                                 ))
                                 .w(px(m.diff_revert_arrow_width))
+                                .ml(px(columns.old_width + columns.old_gap
+                                    - columns.arrow_centre
+                                    - m.diff_revert_arrow_width / 2.))
                                 .h(px(m.diff_revert_arrow_height))
                                 .mt(px((m.diff_row - m.diff_revert_arrow_height) / 2.))
                                 .mr(px(columns.arrow_centre - m.diff_revert_arrow_width / 2.))
@@ -2543,12 +2548,10 @@ impl DiffView {
                     // against Fleet's `hunks` card).
                     .child(div().w(px(m.diff_old_text_x)).flex_shrink_0())
                     .map(|d| match (old, arrow) {
-                        (Some(side), Some(arrow)) => {
-                            d.child(text(side, &layout.old, old_words)).child(arrow)
-                        }
+                        (Some(side), Some(arrow)) => d.child(text(side, false)).child(arrow),
                         (None, Some(arrow)) => d.child(div().flex_1()).child(arrow),
                         (Some(side), None) => d
-                            .child(text(side, &layout.old, old_words))
+                            .child(text(side, false))
                             .child(number(side).mr(px(columns.old_gap))),
                         (None, None) => d,
                     });
@@ -2601,9 +2604,8 @@ impl DiffView {
                         .items_center()
                         .h(px(m.diff_row))
                 };
-                let new_text = |side: &Side| {
-                    text(side, &layout.new, new_words).ml(px(columns.text_start - columns.new_end))
-                };
+                let new_text =
+                    |side: &Side| text(side, true).ml(px(columns.text_start - columns.new_end));
                 let bar = marker.map(|mark| self.index_bar(card, r, mark, theme, m, cx));
                 let new_cell = div()
                     .relative()

@@ -147,6 +147,7 @@ impl DiffView {
                 if !rows.toggle_preview(edit, patch) {
                     return;
                 }
+                rows.viewport.reset_widths();
                 this.focus_handle.focus(window, cx);
                 this.cursor = Some(card);
                 this.pending_expand = None;
@@ -181,7 +182,7 @@ impl DiffView {
             return None;
         }
         let inset = if look.last_old {
-            columns.gutter.old_width + columns.gutter.old_gap
+            columns.gutter.old_width + columns.gutter.old_gap + m.diff_number_gap
         } else {
             m.diff_wash_inset
         };
@@ -215,6 +216,7 @@ impl DiffView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let columns = layout.gutter;
+        let viewport = layout.viewport.clone();
         let edit = preview.edit;
         let body = div().relative().flex_shrink_0().children(self.preview_wash(
             card,
@@ -237,22 +239,23 @@ impl DiffView {
                 let pos = rows.previews.binary_search_by_key(&edit, |p| p.edit).ok()?;
                 let lines = &rows.previews[pos].lines;
                 let theme = cx.global::<Theme>();
-                let column = highlights::Column::default();
+                let layout = CardColumns {
+                    gutter: columns,
+                    viewport: viewport.clone(),
+                    old: highlights::Column::default(),
+                    new: highlights::Column::default(),
+                };
                 let rows = visible
                     .map(|i| {
                         let side = &lines[i];
                         let first = i == 0;
                         let last = i + 1 == lines.len();
-                        let text = column.cell(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_color(theme.editor_text),
-                            side.styled(theme, &this.options),
-                            edit,
+                        let text = layout.cell(
+                            side,
+                            true,
+                            Some(edit),
                             &[(0..expanded_text(&side.text).len(), Tone::Modified)],
+                            &this.options,
                             theme,
                             &m,
                         );
