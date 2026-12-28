@@ -1586,6 +1586,8 @@ pub mod metrics {
     /// Replace and Replace All buttons 8.67 apart, 11.33 above the bottom.
     pub const SEARCH_MASK_WIDTH: f32 = 164.;
     pub const SEARCH_COUNT_ROW: f32 = 28.;
+    /// The popup's count is smaller than the result text (Windows, 100–130%).
+    pub const SEARCH_COUNT_SIZE: f32 = 12.;
     /// Text Search with nothing typed: the popup ends 16.67 under the folder
     /// row (ninth pass: 170.67 to 187.33).
     pub const SEARCH_IDLE_BOTTOM_PAD: f32 = 16.67;
@@ -2987,6 +2989,7 @@ scaled_metrics!(
     goto_separator_below = GOTO_SEPARATOR_BELOW,
     search_mask_width = SEARCH_MASK_WIDTH,
     search_count_row = SEARCH_COUNT_ROW,
+    search_count_size = SEARCH_COUNT_SIZE,
     search_idle_bottom_pad = SEARCH_IDLE_BOTTOM_PAD,
     search_nothing_height = SEARCH_NOTHING_HEIGHT,
     search_nothing_line = SEARCH_NOTHING_LINE,

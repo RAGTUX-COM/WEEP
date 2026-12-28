@@ -1,8 +1,7 @@
 //! What the Search tool shows of a search, as plain values (M10, the
 //! search-forms lane; `docs/fleet-probe.md`, "M10 forms: search-forms"):
 //!
-//! - [`counter`]: the line over the results, in Fleet's words ("8 results in
-//!   1 file", "1 results in 1 file", "0 results").
+//! - [`counter`]: the number of matches and files over the results.
 //! - [`result_rows`]: the result tree. Fleet lists a row per *match* (a line
 //!   with two matches is two rows, each showing its own); with "Group By:
 //!   Folder" a folder row for the workspace heads them, and a folder that
@@ -18,14 +17,13 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-/// The line over the results: Fleet's words, its plural always "results"
-/// (it printed "1 results in 1 file"), "file" or "files" by the count.
 pub fn counter(matches: usize, files: usize) -> String {
     if matches == 0 {
         return "0 results".into();
     }
-    let noun = if files == 1 { "file" } else { "files" };
-    format!("{matches} results in {files} {noun}")
+    let result = if matches == 1 { "result" } else { "results" };
+    let file = if files == 1 { "file" } else { "files" };
+    format!("{matches} {result} in {files} {file}")
 }
 
 impl crate::grep::Results {
@@ -412,9 +410,9 @@ mod tests {
     }
 
     #[test]
-    fn counter_in_fleets_words() {
+    fn counter_counts_results_and_files_separately() {
         assert_eq!(counter(8, 1), "8 results in 1 file");
-        assert_eq!(counter(1, 1), "1 results in 1 file");
+        assert_eq!(counter(1, 1), "1 result in 1 file");
         assert_eq!(counter(21, 8), "21 results in 8 files");
         assert_eq!(counter(0, 0), "0 results");
     }

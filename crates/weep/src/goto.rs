@@ -2203,18 +2203,19 @@ impl GotoPanel {
                 )
                 .into_any_element(),
         );
+        if self.search_idle(cx) || self.search_nothing(cx) {
+            return out;
+        }
         out.push(
             div()
-                .h(px(if self.search_idle(cx) || self.search_nothing(cx) {
-                    0.
-                } else {
-                    m.search_count_row
-                }))
+                .h(px(m.search_count_row))
+                .pt(px(m.search_count_row - m.goto_row_height))
                 .overflow_hidden()
                 .px(px(m.goto_pad - 1. + m.popup_row_pad_x))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
+                .text_size(px(m.search_count_size))
                 .text_color(if s.run.error.is_some() {
                     theme.text_dangerous
                 } else {
