@@ -1,6 +1,7 @@
 //! Apply the matches listed by Text Search and the Search tool.
 
 use super::{closing, Document, Workspace};
+use crate::goto::GotoMode;
 use crate::notifications::Level;
 use gpui::Context;
 use std::collections::HashMap;
@@ -52,7 +53,7 @@ impl OpenFiles {
         match self.0.get(&FileKey::of(path)) {
             None => Ok(()),
             Some(OpenFile::Local(name)) if name == path => Ok(()),
-            Some(OpenFile::EditedElsewhere) => anyhow::bail!("Unsaved changes in another window"),
+            Some(OpenFile::EditedElsewhere) => anyhow::bail!("Unsaved edits in another window"),
             _ => anyhow::bail!("File is open under another name"),
         }
     }
@@ -146,19 +147,34 @@ impl Workspace {
             }
         }
         self.files_changed(cx);
-        let mut message = format!(
-            "Replaced {count} occurrence{} in {files_changed} file{}",
-            if count == 1 { "" } else { "s" },
-            if files_changed == 1 { "" } else { "s" }
-        );
-        let level = if skipped > 0 {
-            let noun = if skipped == 1 { "file" } else { "files" };
-            message.push_str(&format!(". Skipped {skipped} {noun}. {first_error}"));
-            Level::Warning
-        } else {
-            Level::Info
-        };
-        self.notify(level, "Replace in Files", Some(message), cx);
+        let (level, message) = replacement_summary(count, files_changed, skipped, &first_error);
+        self.report_replacement(level, "Replace in Files", message, cx);
+    }
+
+    /// The popup covers the notification corner. Keep its result in the
+    /// search itself as well as in the bell's history.
+    pub(super) fn report_replacement(
+        &mut self,
+        level: Level,
+        title: &'static str,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let popup = self
+            .goto
+            .as_ref()
+            .filter(|g| g.read(cx).mode() == GotoMode::TextSearch);
+        if let Some(goto) = popup {
+            goto.update(cx, |panel, cx| {
+                panel.show_replacement(&message, level == Level::Warning, cx)
+            });
+        }
+        self.notifications.update(cx, |notes, cx| {
+            let id = notes.push(level, title, Some(message), cx);
+            if popup.is_some() {
+                notes.dismiss_toast(id, cx);
+            }
+        });
     }
 
     fn replace_in_file(
@@ -201,9 +217,55 @@ impl Workspace {
     }
 }
 
+fn replacement_summary(count: usize, files: usize, skipped: usize, error: &str) -> (Level, String) {
+    if count == 0 && skipped == 0 {
+        return (Level::Info, "No changes needed".into());
+    }
+    let replaced = format!(
+        "{count} replacement{} in {files} file{}",
+        if count == 1 { "" } else { "s" },
+        if files == 1 { "" } else { "s" }
+    );
+    if skipped == 0 {
+        return (Level::Info, replaced);
+    }
+    let noun = if skipped == 1 { "file" } else { "files" };
+    let skipped = format!("Skipped {skipped} {noun}.");
+    let message = if count == 0 {
+        format!("{skipped} {error}")
+    } else {
+        format!("{skipped} {replaced}. {error}")
+    };
+    (Level::Warning, message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipped_files_are_visible_even_when_the_path_does_not_fit() {
+        let reason = "src/file: File changed on disk";
+        assert_eq!(
+            replacement_summary(0, 0, 1, reason),
+            (Level::Warning, format!("Skipped 1 file. {reason}"))
+        );
+        assert_eq!(
+            replacement_summary(1, 1, 2, reason),
+            (
+                Level::Warning,
+                format!("Skipped 2 files. 1 replacement in 1 file. {reason}")
+            )
+        );
+        assert_eq!(
+            replacement_summary(7, 3, 0, ""),
+            (Level::Info, "7 replacements in 3 files".into())
+        );
+        assert_eq!(
+            replacement_summary(0, 0, 0, ""),
+            (Level::Info, "No changes needed".into())
+        );
+    }
 
     #[test]
     fn replacement_respects_other_views_of_the_same_file() {

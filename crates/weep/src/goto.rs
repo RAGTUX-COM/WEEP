@@ -517,6 +517,32 @@ struct TextSearch {
     regex: bool,
     run: SearchRun,
     resume: Option<Location>,
+    report: Option<ReplaceReport>,
+}
+
+struct ReplaceReport {
+    text: SharedString,
+    warning: bool,
+}
+
+impl ReplaceReport {
+    fn color(&self, theme: &Theme) -> gpui::Hsla {
+        match (self.warning, theme.dark) {
+            (false, _) => theme.text_secondary,
+            (true, true) => theme.problem_warning_underline,
+            (true, false) => theme.warning,
+        }
+    }
+
+    fn label(&self, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("goto-replace-report")
+            .min_w_0()
+            .overflow_hidden()
+            .text_color(self.color(theme))
+            .tooltip(Tooltip::text(self.text.clone()))
+            .child(crate::label::fitted(self.text.clone()))
+    }
 }
 
 pub struct GotoPanel {
@@ -660,6 +686,7 @@ impl GotoPanel {
                 regex: false,
                 run: SearchRun::default(),
                 resume: None,
+                report: None,
             },
         };
         panel.refilter(cx);
@@ -726,6 +753,7 @@ impl GotoPanel {
 
     /// `replace-in-path`: the Text Search tab with its Replace field.
     pub fn set_replace_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.search.report = None;
         self.search.replace_mode = on;
         cx.notify();
     }
@@ -745,7 +773,12 @@ impl GotoPanel {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Changed if field == &self.search.replace => self.search.run.cancel_open(),
+            InputEvent::Changed if field == &self.search.replace => {
+                self.search.run.cancel_open();
+                if self.search.report.take().is_some() {
+                    cx.notify();
+                }
+            }
             InputEvent::Changed => self.refilter(cx),
             InputEvent::Submit { shift } => self.submit(field, *shift, window, cx),
             InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
@@ -1368,6 +1401,7 @@ impl GotoPanel {
     }
 
     fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        self.search.report = None;
         self.search.resume = None;
         self.start_search(debounce, cx);
     }
@@ -1450,8 +1484,7 @@ impl GotoPanel {
             1 => self.search.whole_word = !self.search.whole_word,
             2 => self.search.regex = !self.search.regex,
             _ => {
-                self.search.replace_mode = !self.search.replace_mode;
-                cx.notify();
+                self.set_replace_mode(!self.search.replace_mode, cx);
                 return;
             }
         }
@@ -1481,7 +1514,16 @@ impl GotoPanel {
         }
     }
 
+    pub fn show_replacement(&mut self, message: &str, warning: bool, cx: &mut Context<Self>) {
+        self.search.report = Some(ReplaceReport {
+            text: message.to_owned().into(),
+            warning,
+        });
+        cx.notify();
+    }
+
     pub fn replaced(&mut self, edit: &Replacement) {
+        self.search.report = None;
         let (row, start) = edit.end();
         self.search.resume = Some(Location::Hit {
             path: edit.path.clone(),
@@ -2223,6 +2265,10 @@ impl GotoPanel {
                 })
                 .whitespace_nowrap()
                 .child(self.count_text(cx))
+                .when_some(s.report.as_ref(), |row, report| {
+                    row.gap(px(m.goto_pad))
+                        .child(report.label(theme).flex_1().text_right())
+                })
                 .when(s.run.results.truncated(), |row| {
                     row.gap(px(m.goto_pad)).child(
                         div()
@@ -2455,10 +2501,15 @@ impl Render for GotoPanel {
                     .items_center()
                     .whitespace_nowrap()
             };
-            let mut lines = vec![line()
-                .text_color(theme.text_tertiary)
-                .child("Nothing found")
-                .into_any_element()];
+            let status = match &self.search.report {
+                Some(report) => line()
+                    .w_full()
+                    .child(report.label(&theme).w_full().text_center()),
+                None => line()
+                    .text_color(theme.text_tertiary)
+                    .child("Nothing found"),
+            };
+            let mut lines = vec![status.into_any_element()];
             if let Some(widen) = self.widen(cx) {
                 let click = cx.entity();
                 lines.push(
@@ -2999,9 +3050,13 @@ impl GotoPanel {
             rule_title = Some(text.clone());
             shown.remove(0);
         }
-        if self.mode == GotoMode::TextSearch && !nothing {
-            let count = self.count_text(cx);
-            rule_title = (!count.is_empty()).then_some(count);
+        if self.mode == GotoMode::TextSearch {
+            if let Some(report) = &self.search.report {
+                rule_title = Some(report.text.clone());
+            } else if !nothing {
+                let count = self.count_text(cx);
+                rule_title = (!count.is_empty()).then_some(count);
+            }
         }
         // Nothing found: its line, and the link's when a filter is set.
         let widen = if nothing { self.widen(cx) } else { None };
@@ -3015,7 +3070,7 @@ impl GotoPanel {
         let list_rows = if idle {
             0
         } else if nothing {
-            if empty_rows > room {
+            if empty_rows > room && rule_title.is_none() {
                 rule_title = Some("Nothing found".into());
             }
             empty_rows.min(room)
@@ -3315,6 +3370,8 @@ impl GotoPanel {
                     skin::fit_text(&t, list_cols.saturating_sub(4)),
                     if self.search.run.error.is_some() {
                         theme.text_dangerous
+                    } else if let Some(report) = &self.search.report {
+                        report.color(&theme)
                     } else {
                         theme.text_tertiary
                     },

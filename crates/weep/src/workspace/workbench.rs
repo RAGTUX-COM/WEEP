@@ -3010,10 +3010,10 @@ impl Workspace {
                     Ok(()) => goto.update(cx, |g, _| g.replaced(edit)),
                     Err(reason) => {
                         let name = edit.path.strip_prefix(&self.root).unwrap_or(&edit.path);
-                        self.notify(
+                        self.report_replacement(
                             Level::Warning,
                             "Replace",
-                            Some(format!("{}: {reason}", name.display())),
+                            format!("{}: {reason}", name.display()),
                             cx,
                         );
                     }
