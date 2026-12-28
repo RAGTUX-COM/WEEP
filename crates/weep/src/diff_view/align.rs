@@ -1,110 +1,89 @@
 use super::{change_words, expanded_text, InlineWords, Side, Tone};
 
-fn kept<'a>(sides: &'a [Option<Side>], words: &'a InlineWords) -> impl Iterator<Item = usize> + 'a {
-    sides
-        .iter()
-        .zip(words)
-        .enumerate()
-        .flat_map(|(i, (side, changes))| {
-            let line = side.as_ref().map_or("", |s| s.text.as_ref());
-            let display;
-            let line = if line.contains('\t') {
-                display = expanded_text(line);
-                &display
-            } else {
-                line
-            };
-            let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
-            let mut start = 0;
-            let mut count = 0;
-            for (range, _) in changes {
-                count += letters(&line[start..range.start]);
-                start = range.end;
-            }
-            std::iter::repeat_n(i, count + letters(&line[start..]))
-        })
+fn words(line: &Option<Side>) -> Vec<&str> {
+    let text = line.as_ref().map_or("", |s| s.text.as_ref());
+    let mut parts: Vec<_> = text
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        parts.push(text.trim());
+    }
+    parts
 }
 
-fn pad(
-    short: &mut Vec<Option<Side>>,
-    long: &[Option<Side>],
-    words: &mut InlineWords,
-    other: &InlineWords,
-) -> bool {
-    let spare = long.len() - short.len();
-    let mut pairs = kept(short, words).zip(kept(long, other)).peekable();
-    let mut slots = Vec::with_capacity(short.len());
-    let mut next = 0;
-    for row in 0..short.len() {
-        let (mut slot, mut best) = (next, 0);
-        while let Some(&(i, j)) = pairs.peek() {
-            if i != row {
-                break;
-            }
-            let mut score = 0;
-            while pairs.next_if_eq(&(i, j)).is_some() {
-                score += 1;
-            }
-            if !(next..=row + spare).contains(&j) {
-                continue;
-            }
-            if let (Some(a), Some(b)) = (&short[i], &long[j]) {
-                let prefix = a
-                    .text
-                    .chars()
-                    .zip(b.text.chars())
-                    .take_while(|(a, b)| a == b)
-                    .filter(|(c, _)| c.is_alphanumeric())
-                    .count();
-                score = score.max(prefix);
-            }
-            if score > best {
-                (slot, best) = (j, score);
+fn similarity(a: &[&str], b: &[&str]) -> (usize, usize) {
+    let pairs = a.iter().zip(b);
+    let prefix = pairs.clone().take_while(|(l, r)| l == r).count();
+    let suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(l, r)| l == r)
+        .count();
+    (prefix, suffix.max(pairs.filter(|(l, r)| l == r).count()))
+}
+
+fn pad(short: &mut Vec<Option<Side>>, long: &[Option<Side>]) {
+    const MAX_PAIRS: usize = 256 * 1024;
+    let count = short.len();
+    let extra = long.len() - count;
+    let offsets = if count.saturating_mul(extra + 1) > MAX_PAIRS {
+        vec![0, extra]
+    } else {
+        (0..=extra).collect()
+    };
+    let width = offsets.len();
+    let lines: Vec<_> = long.iter().map(words).collect();
+    let mut best = vec![(0, 0); width];
+    let mut skip = vec![false; count * width];
+    for (i, line) in short.iter().enumerate() {
+        let terms = words(line);
+        for (j, gap) in offsets.iter().enumerate() {
+            let (prefix, shared) = similarity(&terms, &lines[i + gap]);
+            best[j].0 += prefix;
+            best[j].1 += shared;
+            if j > 0 && best[j - 1] >= best[j] {
+                best[j] = best[j - 1];
+                skip[i * width + j] = true;
             }
         }
-        slots.push(slot);
-        next = slot + 1;
     }
-    if next == short.len() {
-        return false;
-    }
-    drop(pairs);
+
     short.resize_with(long.len(), || None);
-    words.resize_with(long.len(), Vec::new);
-    for (row, slot) in slots.into_iter().enumerate().rev() {
-        short.swap(row, slot);
-        words.swap(row, slot);
+    let mut j = width - 1;
+    for i in (0..count).rev() {
+        while skip[i * width + j] {
+            j -= 1;
+        }
+        short.swap(i, i + offsets[j]);
     }
-    true
 }
 
 pub(super) fn rows(
     old: &mut Vec<Option<Side>>,
     new: &mut Vec<Option<Side>>,
-    left: &mut InlineWords,
-    right: &mut InlineWords,
-) {
-    let shifted = if old.len() < new.len() {
-        pad(old, new, left, right)
+) -> (InlineWords, InlineWords) {
+    if old.len() < new.len() {
+        pad(old, new);
     } else {
-        pad(new, old, right, left)
-    };
-    if !shifted {
-        return;
+        pad(new, old);
     }
-    let gap = |i: usize| old[i].is_none() || new[i].is_none();
-    for i in 0..old.len() {
-        match (&old[i], &new[i]) {
-            (None, Some(s)) => right[i] = vec![(0..expanded_text(&s.text).len(), Tone::Added)],
-            (Some(s), None) => left[i] = vec![(0..expanded_text(&s.text).len(), Tone::Deleted)],
-            (Some(a), Some(b)) if (i > 0 && gap(i - 1)) || (i + 1 < old.len() && gap(i + 1)) => {
+    old.iter()
+        .zip(new.iter())
+        .map(|pair| match pair {
+            (Some(a), Some(b)) => {
                 let (mut l, mut r) = change_words(&[&a.text], &[&b.text]);
-                left[i] = l.pop().unwrap();
-                right[i] = r.pop().unwrap();
+                (l.pop().unwrap(), r.pop().unwrap())
             }
-            _ => {}
-        }
-    }
+            (None, Some(s)) => (vec![], vec![(0..expanded_text(&s.text).len(), Tone::Added)]),
+            (Some(s), None) => (
+                vec![(0..expanded_text(&s.text).len(), Tone::Deleted)],
+                vec![],
+            ),
+            (None, None) => (vec![], vec![]),
+        })
+        .unzip()
 }
 
 #[cfg(test)]
@@ -176,6 +155,75 @@ mod tests {
             numbers(&display(old, new, Skin::Tui)),
             [(1, 1), (2, 2), (3, 3), (4, 4), (0, 5), (5, 6)]
         );
+    }
+
+    #[test]
+    fn a_repeated_value_does_not_move_a_highlight_to_another_line() {
+        for (old, new, mut expected, row, left, right) in [
+            (
+                "let a = false;",
+                "let a = true;\nlet tmp = false;",
+                vec![(1, 1), (0, 2)],
+                0,
+                8..13,
+                8..12,
+            ),
+            (
+                "a=1;\nb=2;",
+                "log();\na=3; // b=2;\nb=4;",
+                vec![(0, 1), (1, 2), (2, 3)],
+                2,
+                2..3,
+                2..3,
+            ),
+            (
+                "let a=1;",
+                "let a=2;\nlet b=3;",
+                vec![(1, 1), (0, 2)],
+                0,
+                6..7,
+                6..7,
+            ),
+        ] {
+            for (a, b, l, r) in [(old, new, &left, &right), (new, old, &right, &left)] {
+                let rows = display(a, b, Skin::Fleet);
+                assert_eq!(numbers(&rows), expected);
+                let DiffRow::Pair {
+                    look: Some(look), ..
+                } = &rows[row]
+                else {
+                    panic!("expected change")
+                };
+                assert_eq!(look.old_words, [(l.clone(), Tone::Modified)]);
+                assert_eq!(look.new_words, [(r.clone(), Tone::Modified)]);
+                for (i, j) in &mut expected {
+                    std::mem::swap(i, j);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pairs_can_share_punctuation_or_a_name_inside_a_signature() {
+        for (a, b) in [
+            ("  }", "else block\n}"),
+            (
+                "pub fn read(file: File) -> Text;",
+                "fn inspect(db: DB) -> DB;\nasync fn read(file: File) -> Stream;",
+            ),
+        ] {
+            assert_eq!(numbers(&display(a, b, Skin::Fleet)), [(0, 1), (1, 2)]);
+        }
+    }
+
+    #[test]
+    fn one_large_insertion_keeps_the_matches_at_both_ends() {
+        let old = "item: 1\n".repeat(512);
+        let new = "item: 2\n".repeat(256) + &"other\n".repeat(512) + &"item: 3\n".repeat(256);
+        let rows = numbers(&display(&old, &new, Skin::Fleet));
+        assert_eq!(rows[255], (256, 256));
+        assert!(rows[256..768].iter().all(|&(left, _)| left == 0));
+        assert_eq!(rows[768], (257, 769));
     }
 
     #[test]

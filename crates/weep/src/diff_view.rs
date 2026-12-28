@@ -1607,10 +1607,12 @@ fn build_rows(
                     .map(|s| s.as_ref().map_or("", |s| s.text.as_ref()))
                     .collect()
             }
-            let (mut old_words, mut new_words) = change_words(&texts(&removes), &texts(&adds));
-            if skin == Skin::Fleet && tone == Tone::Modified && removes.len() != adds.len() {
-                align::rows(&mut removes, &mut adds, &mut old_words, &mut new_words);
-            }
+            let (mut old_words, mut new_words) =
+                if skin == Skin::Fleet && tone == Tone::Modified && removes.len() != adds.len() {
+                    align::rows(&mut removes, &mut adds)
+                } else {
+                    change_words(&texts(&removes), &texts(&adds))
+                };
             let last = |sides: &[Option<Side>]| {
                 sides
                     .iter()
