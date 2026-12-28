@@ -1516,11 +1516,7 @@ impl GotoPanel {
                     self.drop_preview();
                     return;
                 };
-                let editor = cx.new(|cx| {
-                    let mut e = EditorView::new(document, cx);
-                    e.read_only = true;
-                    e
-                });
+                let editor = cx.new(|cx| EditorView::goto_preview(document, cx));
                 self.preview = Some((path.clone(), editor.clone()));
                 editor
             }
@@ -1528,28 +1524,43 @@ impl GotoPanel {
         if !self.preview_place.place(&path, &at) {
             return;
         }
-        editor.update(cx, |e, cx| match at {
-            PreviewLocation::File(caret) => {
-                let caret = caret.unwrap_or_default();
-                e.goto(caret.row, caret.column, cx);
+        editor.update(cx, |e, cx| {
+            let mut highlight = None;
+            match at {
+                PreviewLocation::File(caret) => {
+                    let caret = caret.unwrap_or_default();
+                    e.goto(caret.row, caret.column, cx);
+                }
+                PreviewLocation::Symbol(range) => e.select_bytes(range, cx),
+                PreviewLocation::TextMatch(row, range) => {
+                    let buffer = &e.document.read(cx).buffer;
+                    let chars = buffer.search_range(row, range);
+                    let point = buffer.offset_to_point(chars.start);
+                    e.goto(point.row, point.column, cx);
+                    highlight = Some(Rc::from([chars]));
+                }
             }
-            PreviewLocation::Symbol(range) => e.select_bytes(range, cx),
-            PreviewLocation::TextMatch(row, range) => {
-                let chars = e.document.read(cx).buffer.search_range(row, range);
-                e.select_range(chars, cx);
-            }
+            e.set_search(highlight, cx);
         });
     }
 
     /// The preview's breadcrumb: the path from the root, then the symbol.
-    fn breadcrumb(&self) -> Vec<SharedString> {
+    fn breadcrumb(&self, cx: &mut App) -> Vec<SharedString> {
         let Some(Row::Item(item)) = self.rows.get(self.selected) else {
             return Vec::new();
         };
         let (path, tail) = match &item.target {
             GotoTarget::File(p) => (p, None),
             GotoTarget::Symbol { path, .. } => (path, Some(item.title.clone())),
-            GotoTarget::TextMatch { path, .. } => (path, None),
+            GotoTarget::TextMatch { path, .. } => {
+                let name = self.preview.as_ref().and_then(|(_, editor)| {
+                    editor.update(cx, |e, cx| {
+                        let at = e.caret(cx);
+                        e.document.update(cx, |doc, _| doc.crumb(at))
+                    })
+                });
+                (path, name.map(Into::into))
+            }
             _ => return Vec::new(),
         };
         let rel = path.strip_prefix(&self.sources.root).unwrap_or(path);
@@ -2435,7 +2446,11 @@ impl Render for GotoPanel {
         } else {
             Vec::new()
         };
-        let crumbs = self.breadcrumb();
+        let crumbs = if show_preview {
+            self.breadcrumb(cx)
+        } else {
+            Vec::new()
+        };
         let preview = self.preview.clone();
         let entity = cx.entity();
         deferred(
@@ -3208,7 +3223,7 @@ impl GotoPanel {
             );
         }
         let crumbs = if show_preview {
-            self.breadcrumb()
+            self.breadcrumb(cx)
                 .iter()
                 .map(|c| c.to_string())
                 .collect::<Vec<_>>()

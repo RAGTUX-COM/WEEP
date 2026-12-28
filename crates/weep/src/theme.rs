@@ -1535,6 +1535,9 @@ pub mod metrics {
     pub const GOTO_MAX_HEIGHT: f32 = 678.67;
     pub const GOTO_WIDTH: f32 = 680.;
     pub const GOTO_PREVIEW_SHARE: f32 = 0.5;
+    /// Fraction of the visible code above the centre of Goto's target.
+    pub const GOTO_PREVIEW_ANCHOR: f32 = 0.382;
+    pub const GOTO_PREVIEW_NUMBER_GAP: f32 = 6.;
     pub const GOTO_FIELD_HEIGHT: f32 = 28.;
     pub const GOTO_ROW_HEIGHT: f32 = 24.;
     pub const GOTO_TAB_HEIGHT: f32 = 28.;
@@ -2991,6 +2994,7 @@ scaled_metrics!(
     goto_buttons_pad = GOTO_BUTTONS_PAD,
     goto_button_gap = GOTO_BUTTON_GAP,
     goto_preview_radius = GOTO_PREVIEW_RADIUS,
+    goto_preview_number_gap = GOTO_PREVIEW_NUMBER_GAP,
     goto_preview_footer = GOTO_PREVIEW_FOOTER,
     goto_tree_indent = GOTO_TREE_INDENT,
     shortcut_height = SHORTCUT_HEIGHT,
@@ -3505,6 +3509,7 @@ impl Metrics {
         m.goto_chip_top_gap = m.goto_block_gap - m.focus_outline;
         m.goto_button_gap = m.goto_block_gap;
         m.goto_preview_bottom_pad = m.goto_pad;
+        m.goto_preview_footer = m.goto_field_height;
         m.find_bar_pad_left = (m.goto_pad - m.control_border).max(0.);
         m.find_bar_pad_right = (snap(4. * m.zoom) - m.control_border).max(0.);
         m

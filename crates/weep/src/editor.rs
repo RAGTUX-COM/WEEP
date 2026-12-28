@@ -47,7 +47,7 @@ use crate::skin::{self, Cell, Skin};
 use crate::theme::{
     metrics::{
         CARET_BLINK_MS, EDITOR_SCROLL_MARGIN_BOTTOM_LINES, EDITOR_SCROLL_MARGIN_COLUMNS,
-        EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
+        EDITOR_SCROLL_MARGIN_TOP_LINES, GOTO_PREVIEW_ANCHOR, INLAY_HINT_MAX_CHARS,
     },
     Metrics, Theme,
 };
@@ -1422,6 +1422,8 @@ pub struct EditorView {
     /// No status badge and no scroll bar marks: a preview inside another
     /// surface (the inline usages').
     pub bare: bool,
+    /// Goto has a numbers-only gutter and places the target above centre.
+    goto_preview: bool,
     /// `toggle-soft-wrap`: this view's soft wrap over the settings' (Fleet's
     /// "in Current Editor"), until the view closes.
     soft_wrap_override: Option<bool>,
@@ -1582,6 +1584,14 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 impl EditorView {
+    pub fn goto_preview(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new(document, cx);
+        view.read_only = true;
+        view.bare = true;
+        view.goto_preview = true;
+        view
+    }
+
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
         let cursor = Cursor::new(&document.read(cx).buffer);
         // A shown document parses off the main thread from the start, so
@@ -1633,6 +1643,7 @@ impl EditorView {
             interline: None,
             line_wash: None,
             bare: false,
+            goto_preview: false,
             soft_wrap_override: None,
             center_pending: false,
             reveal_x: false,
@@ -3146,8 +3157,7 @@ impl EditorView {
         ));
     }
 
-    /// Scrolls the caret's row to the middle of the view (a jump: goto, find).
-    /// Scrolls the caret's row to the middle of the view, visible or not.
+    /// Positions a jump even when its destination is already visible.
     fn center_cursor_always(&mut self, cx: &App) {
         self.sync_map(cx);
         self.reveal_x = true;
@@ -3160,7 +3170,8 @@ impl EditorView {
         let point = self.cursor_position(cx);
         let row = self.map.display_row(point.row, point.column);
         let max = self.max_scroll_y(cx);
-        self.scroll_y = (self.map.top(row) - (height - lh) / 2.).clamp(self.min_scroll_y(), max);
+        let above = jump_offset(height, lh, self.goto_preview && self.tm.cell.is_none());
+        self.scroll_y = (self.map.top(row) - above).clamp(self.min_scroll_y(), max);
     }
 
     fn center_cursor(&mut self, cx: &App) {
@@ -6178,6 +6189,19 @@ fn file_status_margin(box_top: f32, margin: f32) -> (f32, f32) {
     }
 }
 
+fn jump_offset(height: Pixels, line: Pixels, preview: bool) -> Pixels {
+    let anchor = if preview { GOTO_PREVIEW_ANCHOR } else { 0.5 };
+    (height * anchor - line / 2.).max(px(0.))
+}
+
+/// Keep the target clear of pinned headers in a short preview.
+fn preview_headers(target: Pixels, line: Pixels, limit: usize) -> usize {
+    if target <= -line {
+        return limit;
+    }
+    limit.min((target / line).floor() as usize)
+}
+
 fn line_wash(
     left: Pixels,
     right: Pixels,
@@ -7155,9 +7179,19 @@ impl Element for EditorElement {
                 .width
             }
         };
+        let goto_preview = self.editor.read(cx).goto_preview && tm.cell.is_none();
         if tm.cell.is_none() {
             // Fleet's gutter holds the line count's digits in the editor font.
             tm = tm.with_number_column(gutter_digits(lines, true), f32::from(space_width));
+            if goto_preview {
+                options.foldings = false;
+                options.bookmarks = false;
+                options.show_breakpoints = false;
+                let m = cx.global::<Metrics>();
+                tm.gutter_width = tm.gutter_number_right + m.goto_preview_number_gap;
+                tm.occurrence_radius = tm.current_line_radius;
+                tm.occurrence_inset = 0.;
+            }
         }
         if let Some(embed) = &embed {
             tm = embed::embed_metrics(tm, embed, self.editor.read(cx).read_only);
@@ -7238,7 +7272,7 @@ impl Element for EditorElement {
             scroll_y,
             scroll_x,
             occurrences,
-            search,
+            mut search,
             search_marks,
             folds,
             caret_visible,
@@ -7537,6 +7571,12 @@ impl Element for EditorElement {
                     let range = doc.buffer.byte_to_char(span.range.start)
                         ..doc.buffer.byte_to_char(span.range.end);
                     boxes.push((range, BoxKind::Tag));
+                }
+            }
+            // In Goto the word under the caret lies over the single search hit.
+            if goto_preview {
+                if let Some(matches) = search.take() {
+                    boxes.extend(matches.iter().map(|m| (m.clone(), BoxKind::SearchMatch)));
                 }
             }
             boxes.extend(
@@ -8180,16 +8220,27 @@ impl Element for EditorElement {
             }
             // Sticky lines: the heads of the blocks enclosing the first visible row.
             if options.sticky_lines && first_display > 0 {
-                let heads = enclosing_heads(&doc_folds, first_row);
+                let (head_row, limit) = if goto_preview {
+                    // A pinned header replaces the first row. Keep it only
+                    // while its block still contains the row below.
+                    let target = map.top(map.display_row(cursor.row, cursor.column)) - scroll_y;
+                    (
+                        map.at(first_display + 1).0,
+                        preview_headers(target, lh, options.sticky_max),
+                    )
+                } else {
+                    (first_row, options.sticky_max)
+                };
+                let heads = enclosing_heads(&doc_folds, head_row);
                 let heads: Vec<usize> = heads
                     .into_iter()
-                    .filter(|h| !map.is_hidden(*h))
+                    .filter(|h| *h < first_row && !map.is_hidden(*h))
                     // A YAML document's `---` folds and is no head (Fleet's).
                     .filter(|h| {
                         doc.language != Some(Language::Yaml)
                             || !weep_syntax::yaml::is_document_start(&doc.buffer.line(*h))
                     })
-                    .take(options.sticky_max)
+                    .take(limit)
                     .collect();
                 for head in heads {
                     let source = doc.buffer.line(head);
@@ -8322,6 +8373,7 @@ impl Element for EditorElement {
     ) {
         let theme = cx.global::<Theme>().clone();
         let tm = prepaint.tm;
+        let goto_preview = self.editor.read(cx).goto_preview && tm.cell.is_none();
         let options = prepaint.options.clone();
         let lh = px(tm.line_height);
         let focus_handle = self.editor.read(cx).focus_handle.clone();
@@ -8527,22 +8579,23 @@ impl Element for EditorElement {
                     // Soft-wrapped, Fleet washes the line as one box over its display
                     // rows, clear of the scrollbar and rounded at both ends (M10 pass,
                     // `wrap`: 382-1266 x 98-164 for a line of three rows).
-                    if options.soft_wrap && row_only {
-                        // One row: a box of its own, clear of the scrollbar.
+                    if goto_preview || options.soft_wrap {
                         wash.size.width = (wash.size.width - px(tm.scrollbar_thumb)).max(px(0.));
-                    } else if options.soft_wrap {
+                    }
+                    if options.soft_wrap && !row_only {
                         let continued = prepaint
                             .rows
                             .get(ix + 1)
                             .is_some_and(|next| next.row == laid.row && next.continuation);
                         let r = px(tm.current_line_radius);
-                        wash.size.width = (wash.size.width - px(tm.scrollbar_thumb)).max(px(0.));
                         corners = Corners {
                             top_left: if laid.continuation { px(0.) } else { r },
                             top_right: if laid.continuation { px(0.) } else { r },
                             bottom_right: if continued { px(0.) } else { r },
                             bottom_left: if continued { px(0.) } else { r },
                         };
+                    } else if goto_preview {
+                        corners = Corners::all(px(tm.current_line_radius));
                     }
                     window.paint_quad(fill(wash, color).corner_radii(corners));
                 }
@@ -8688,6 +8741,9 @@ impl Element for EditorElement {
                                 px(tm.occurrence_radius),
                             ),
                             BoxKind::Bracket => (theme.brace_match_bg, px(0.), px(0.)),
+                            BoxKind::SearchMatch if goto_preview => {
+                                (theme.search_result_bg, px(0.), px(tm.occurrence_radius))
+                            }
                             BoxKind::SearchMatch => (theme.search_result_bg, px(0.), px(0.)),
                             BoxKind::Problem(_)
                             | BoxKind::Related(_)
@@ -10706,6 +10762,22 @@ mod tests {
         assert_eq!(page_rows(660., 22.), 30);
         assert_eq!(page_rows(10., 22.), 1);
         assert_eq!(page_rows(100., 0.), 1);
+    }
+
+    #[test]
+    fn preview_jumps_keep_room_below_the_target_and_headers_above_it() {
+        let line = px(28.);
+        for (height, top) in [(115., 30.), (185., 56.), (246., 80.), (259., 85.)] {
+            let offset = jump_offset(px(height), line, true);
+            assert!((offset - px(top)).abs() < px(1.));
+            let pinned = preview_headers(offset, line, 5);
+            assert!(line * pinned as f32 <= offset);
+        }
+        assert_eq!(preview_headers(px(10.), line, 3), 0);
+        assert_eq!(preview_headers(px(-8.), line, 3), 0);
+        assert_eq!(preview_headers(px(-28.), line, 3), 3);
+        assert_eq!(preview_headers(px(98.), line, 1), 1);
+        assert_eq!(jump_offset(px(246.), line, false), px(109.));
     }
 
     #[test]
