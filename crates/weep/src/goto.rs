@@ -2077,33 +2077,32 @@ impl GotoPanel {
                     .child(div().flex_1().min_w_0().h_full().child(self.input.clone()))
                     .when(text_search, |d| {
                         let s = &self.search;
-                        d.child(
-                            div()
-                                .flex()
-                                .gap(px(m.find_bar_toggle_gap))
-                                .child(toggle(
-                                    "goto-case",
-                                    "weep/match-case",
-                                    "Match Case",
-                                    s.case_sensitive,
-                                    0,
-                                ))
-                                .child(toggle(
-                                    "goto-word",
-                                    "weep/whole-word",
-                                    "Match Words",
-                                    s.whole_word,
-                                    1,
-                                ))
-                                .child(toggle("goto-regex", "weep/regex", "Use Regex", s.regex, 2))
-                                .child(toggle(
-                                    "goto-replace-toggle",
-                                    "weep/replace-text",
-                                    "Replace",
-                                    s.replace_mode,
-                                    3,
-                                )),
-                        )
+                        let buttons = m
+                            .query_buttons(m.search_field_height, m.search_border(focused, window));
+                        d.pr(px(0.)).child(buttons.row([
+                            toggle(
+                                "goto-case",
+                                "weep/match-case",
+                                "Match Case",
+                                s.case_sensitive,
+                                0,
+                            ),
+                            toggle(
+                                "goto-word",
+                                "weep/whole-word",
+                                "Match Words",
+                                s.whole_word,
+                                1,
+                            ),
+                            toggle("goto-regex", "weep/regex", "Use Regex", s.regex, 2),
+                            toggle(
+                                "goto-replace-toggle",
+                                "weep/replace-text",
+                                "Replace",
+                                s.replace_mode,
+                                3,
+                            ),
+                        ]))
                     }),
             )
     }

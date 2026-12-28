@@ -921,9 +921,26 @@ pub fn toggle_button(
         .child(icon(glyph, m.icon_size, color).group_hover(id, move |s| s.text_color(hovered)))
 }
 
+impl crate::theme::QueryButtons {
+    pub(crate) fn row(&self, buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+        div()
+            .flex()
+            .h_full()
+            .flex_shrink_0()
+            .gap(px(self.gap))
+            .children(
+                buttons
+                    .into_iter()
+                    .map(|button| button.h_full().w(px(self.width)).rounded(px(self.radius))),
+            )
+    }
+}
+
 /// A field's frame with the focus ring (batch 5's find field).
 pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div {
+    let border = m.search_border(focused, window);
     div()
+        .border(border)
         .h(px(m.search_field_height))
         .flex_1()
         .min_w_0()
@@ -937,19 +954,16 @@ pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div 
             if focused {
                 // The ring as a border outside the field's (a 0-blur shadow
                 // paints nothing under wgpu, M10 pass); the field stays clear.
-                let border = crate::theme::device_line(window, m.input_focus_border);
-                d.relative()
-                    .border(border)
-                    .border_color(theme.input_focus_border)
-                    .child(crate::dialog::focus_ring(
+                d.relative().border_color(theme.input_focus_border).child(
+                    crate::dialog::focus_ring(
                         border,
                         m.focus_outline,
                         m.input_radius,
                         theme.input_focus_outline,
-                    ))
+                    ),
+                )
             } else {
-                d.border(px(m.control_border))
-                    .border_color(theme.input_border)
+                d.border_color(theme.input_border)
             }
         })
 }
@@ -980,6 +994,8 @@ impl Render for SearchTool {
                 .child(crate::focus_cycle::reveal(&input.focus_handle(cx)))
         };
         let toggle_focus = self.toggle_focus.clone();
+        let focused = self.query.read(cx).is_focused(window);
+        let buttons = m.query_buttons(m.search_query_height, m.search_border(focused, window));
         let toggle = |id, glyph, hint, on, which: Toggle| {
             let entity = entity.clone();
             let press = entity.clone();
@@ -991,7 +1007,11 @@ impl Render for SearchTool {
                     press.update(cx, |this, cx| this.toggle(which, cx))
                 }),
                 handle.is_focused(window),
-                m.button_radius,
+                if which == Toggle::Context {
+                    m.button_radius
+                } else {
+                    buttons.radius
+                },
                 &theme,
                 &m,
             )
@@ -1040,32 +1060,32 @@ impl Render for SearchTool {
             .child(
                 input_frame(&self.query)
                     .h(px(m.search_query_height))
-                    .pr(px(m.search_query_pad_right))
+                    .pr(px(0.))
                     .child(div().flex_1().min_w_0().h_full().child(self.query.clone()))
                     .child(div().w(px(m.find_bar_separator_gap_left)).flex_shrink_0())
-                    .child(toggle(
-                        "search-case",
-                        "weep/match-case",
-                        "Match Case",
-                        self.case_sensitive,
-                        Toggle::Case,
-                    ))
-                    .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                    .child(toggle(
-                        "search-word",
-                        "weep/whole-word",
-                        "Match Words",
-                        self.whole_word,
-                        Toggle::Word,
-                    ))
-                    .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                    .child(toggle(
-                        "search-regex",
-                        "weep/regex",
-                        "Use Regex",
-                        self.regex,
-                        Toggle::Regex,
-                    )),
+                    .child(buttons.row([
+                        toggle(
+                            "search-case",
+                            "weep/match-case",
+                            "Match Case",
+                            self.case_sensitive,
+                            Toggle::Case,
+                        ),
+                        toggle(
+                            "search-word",
+                            "weep/whole-word",
+                            "Match Words",
+                            self.whole_word,
+                            Toggle::Word,
+                        ),
+                        toggle(
+                            "search-regex",
+                            "weep/regex",
+                            "Use Regex",
+                            self.regex,
+                            Toggle::Regex,
+                        ),
+                    ])),
             );
         let replace_row = self.replace_mode.then(|| {
             let all = entity.clone();

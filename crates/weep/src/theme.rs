@@ -3072,7 +3072,6 @@ scaled_metrics!(
     search_tool_button_width = SEARCH_TOOL_BUTTON_WIDTH,
     search_tool_field_x = SEARCH_TOOL_FIELD_X,
     search_query_height = SEARCH_QUERY_HEIGHT,
-    search_query_pad_right = FIND_BAR_PAD_RIGHT,
     search_filter_height = SEARCH_FILTER_HEIGHT,
     search_field_gap = SEARCH_FIELD_GAP,
     search_replace_all_gap = SEARCH_REPLACE_ALL_GAP,
@@ -3436,6 +3435,26 @@ impl Metrics {
         self
     }
 
+    pub(crate) fn search_border(&self, focused: bool, window: &Window) -> gpui::Pixels {
+        if focused {
+            device_line(window, self.input_focus_border)
+        } else {
+            gpui::px(self.control_border)
+        }
+    }
+
+    pub(crate) fn query_buttons(&self, height: f32, border: gpui::Pixels) -> QueryButtons {
+        let border = f32::from(border);
+        let pitch = self.search_tool_button_width + self.find_bar_toggle_gap;
+        // A taller popup field still needs a gap between adjacent buttons.
+        let width = (height - 2. * border).min(pitch - border);
+        QueryButtons {
+            width,
+            gap: pitch - width,
+            radius: (self.input_radius - border).max(0.),
+        }
+    }
+
     fn windows_search(mut self, scale: f32) -> Self {
         let snap = snap_at(scale);
         let inset = snap(metrics::SEARCH_TOOL_BUTTON_INSET * self.zoom);
@@ -3450,7 +3469,6 @@ impl Metrics {
         self.search_tool_top = snap(self.search_tool_top);
         self.search_tool_chevron_x = snap(self.search_tool_chevron_x);
         self.search_tool_field_x = 2. * self.search_tool_chevron_x + self.search_tool_button_width;
-        self.search_query_pad_right = (inset - self.control_border).max(0.);
         self.search_replace_all_pad_x =
             (snap(self.text_button_pad_x) - self.control_border).max(0.);
 
@@ -5328,6 +5346,12 @@ pub fn with_border<E: Styled>(mut element: E, width: Pixels) -> E {
     element
 }
 
+pub(crate) struct QueryButtons {
+    pub width: f32,
+    pub gap: f32,
+    pub radius: f32,
+}
+
 /// A line `width` wide (zoomed already) rounded to whole device pixels and
 /// at least one: Fleet's 1 px borders are 2 device px at 150 % and 200 %.
 pub fn device_line(window: &Window, width: f32) -> Pixels {
@@ -5490,19 +5514,20 @@ mod tests {
     #[test]
     fn windows_search_query_keeps_its_insets_and_button_spacing() {
         for (zoom, panel, left, height, first, step, end) in [
-            (0.8, 288., 27., 20., 224., 20., 7.),
-            (0.9, 324., 28., 22., 255., 22., 7.),
-            (1., 360., 32., 24., 284., 24., 8.),
+            (0.8, 288., 27., 20., 224., 20., 6.),
+            (0.9, 324., 28., 22., 254., 22., 6.),
+            (1., 360., 32., 24., 283., 24., 7.),
             (1.1, 396., 36., 26., 313., 26., 9.),
-            (1.2, 432., 38., 29., 341., 29., 9.),
-            (1.3, 468., 43., 32., 366., 32., 11.),
-            (1.5, 540., 48., 36., 426., 36., 12.),
-            (1.7, 612., 54., 41., 483., 41., 13.),
+            (1.2, 432., 38., 29., 340., 29., 9.),
+            (1.3, 468., 43., 32., 366., 32., 10.),
+            (1.5, 540., 48., 36., 425., 36., 11.),
+            (1.7, 612., 54., 41., 481., 41., 12.),
         ] {
             let m = Metrics::at(zoom).windows_controls(1.).windows_search(1.);
-            let trailing = m.panel_pad_x + m.control_border + m.search_query_pad_right;
-            let pitch = m.search_tool_button_width + m.find_bar_toggle_gap;
-            let start = panel - trailing - m.search_tool_button_width - 2. * pitch;
+            let buttons = m.query_buttons(m.search_query_height, gpui::px(m.control_border));
+            let trailing = m.panel_pad_x + m.control_border;
+            let pitch = buttons.width + buttons.gap;
+            let start = panel - trailing - buttons.width - 2. * pitch;
             assert_eq!(
                 (m.search_tool_field_x, m.search_query_height),
                 (left, height)
@@ -5510,6 +5535,32 @@ mod tests {
             assert_eq!((start, pitch, trailing), (first, step, end), "{zoom}");
             assert_eq!(m.control_border + m.find_bar_pad_left, m.panel_pad_x);
             assert_eq!(m.find_bar_pad_right, Metrics::at(zoom).find_bar_pad_right);
+        }
+    }
+
+    #[test]
+    fn inset_search_buttons_share_the_fields_corner_centres() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            for zoom in [0.8, 1., 1.1, 1.2, 1.3, 1.5, 1.7, 2.] {
+                let panel = Metrics::at(zoom)
+                    .windows_controls(scale)
+                    .windows_search(scale);
+                let popup = panel.windows_goto(scale);
+                for (m, height) in [
+                    (panel, panel.search_query_height),
+                    (popup, popup.search_field_height),
+                ] {
+                    for border in [m.control_border, m.input_focus_border] {
+                        let buttons = m.query_buttons(height, gpui::px(border));
+                        assert!((m.input_radius - buttons.radius - border).abs() < 0.001);
+                        assert!(buttons.gap + 0.001 >= border);
+                        assert!(buttons.width >= m.icon_size);
+                        assert!(buttons.width <= height - 2. * border + 0.001);
+                        let pitch = buttons.width + buttons.gap;
+                        assert!((pitch - panel.search_query_height).abs() < 0.001);
+                    }
+                }
+            }
         }
     }
 
