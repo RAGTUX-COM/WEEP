@@ -42,6 +42,7 @@ use weep_git::{
 };
 use weep_syntax::{Highlighter, Language, Span};
 
+mod align;
 mod amend;
 mod fold;
 mod gutter;
@@ -1597,12 +1598,17 @@ fn build_rows(
                     .collect()
             }
             let (mut old_words, mut new_words) = change_words(&texts(&removes), &texts(&adds));
-            let last_old = if removes.is_empty() {
-                count
-            } else {
-                removes.len()
+            if skin == Skin::Fleet && tone == Tone::Modified && removes.len() != adds.len() {
+                align::rows(&mut removes, &mut adds, &mut old_words, &mut new_words);
+            }
+            let last = |sides: &[Option<Side>]| {
+                sides
+                    .iter()
+                    .rposition(Option::is_some)
+                    .map_or(count, |i| i + 1)
             };
-            let last_new = if adds.is_empty() { count } else { adds.len() };
+            let last_old = last(&removes);
+            let last_new = last(&adds);
             let mut removes = removes.into_iter();
             let mut adds = adds.into_iter();
             for r in 0..count {
