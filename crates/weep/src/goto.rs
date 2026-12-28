@@ -27,7 +27,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::keymap::{action_title, hint_for, is_plain_key, ACTION_IDS};
 use crate::list_popup::{icon_glyph, tui_row, tui_scrollbar, TuiRow};
 use crate::scrollbar::popup_scrollbar;
-use crate::search_tool::{frame, toggle_button, Overrides, SearchRun};
+use crate::search_tool::{frame, toggle_button, Location, Overrides, SearchRun, SearchSeed};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics::GOTO_PREVIEW_SHARE, Metrics, Theme};
 use crate::tooltip::Tooltip;
@@ -407,6 +407,7 @@ pub enum GotoEvent {
         split: bool,
     },
     Cancel,
+    ShowSearch,
     /// `toggle-goto-preview` flipped the preview; the workspace remembers it.
     PreviewToggled(bool),
     /// Text Search: replace every match of the query in the listed files.
@@ -753,7 +754,9 @@ impl GotoPanel {
         }
         if self.mode.has_preview() && self.mode.title().is_none() {
             out.push(self.stops[STOP_TOGGLE].clone());
-            out.push(self.stops[STOP_WINDOW].clone());
+            if self.mode == GotoMode::TextSearch || Skin::current(cx) != Skin::Tui {
+                out.push(self.stops[STOP_WINDOW].clone());
+            }
         }
         out
     }
@@ -1293,15 +1296,32 @@ impl GotoPanel {
 
     // ---- text search ------------------------------------------------------------------
 
-    fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
-        if self.mode != GotoMode::TextSearch {
-            return;
-        }
-        self.rows.clear();
-        self.selected = 0;
-        self.drop_preview();
+    pub(crate) fn search_seed(&self, cx: &App) -> SearchSeed {
         let s = &self.search;
-        let options = GrepOptions {
+        let selected = match self.rows.get(self.selected) {
+            Some(Row::Item(GotoItem {
+                target: GotoTarget::TextMatch { path, row, range },
+                ..
+            })) => Some(Location::Hit {
+                path: path.clone(),
+                row: *row,
+                start: range.start,
+            }),
+            _ => None,
+        };
+        SearchSeed {
+            text: self.query(cx),
+            options: self.search_options(cx),
+            replacement: s
+                .replace_mode
+                .then(|| s.replace.read(cx).text().to_string()),
+            selected,
+        }
+    }
+
+    fn search_options(&self, cx: &App) -> GrepOptions {
+        let s = &self.search;
+        GrepOptions {
             case_sensitive: s.case_sensitive,
             whole_word: s.whole_word,
             regex: s.regex,
@@ -1311,12 +1331,21 @@ impl GotoPanel {
             search_big_files: self.sources.search_big_files,
             limit: MAX_ROWS,
             context: 0,
-        };
+        }
+    }
+
+    fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        if self.mode != GotoMode::TextSearch {
+            return;
+        }
+        self.rows.clear();
+        self.selected = 0;
+        self.drop_preview();
         self.search.run = SearchRun::start(
             &self.sources.root,
             &self.sources.overrides,
             self.query(cx),
-            options,
+            self.search_options(cx),
             debounce,
             cx,
             |this, run, cx| {
@@ -1676,6 +1705,57 @@ impl GotoPanel {
         }
     }
 
+    fn body(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let close = cx.entity();
+        div()
+            .id("goto-panel")
+            .key_context(if self.mode == GotoMode::TextSearch {
+                "Popup Goto TextSearchPopup"
+            } else {
+                "Popup Goto"
+            })
+            .on_action(cx.listener(|this, _: &crate::list::OpenInTab, _, cx| {
+                if this.mode == GotoMode::TextSearch {
+                    cx.emit(GotoEvent::ShowSearch);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::debug_selected))
+            .on_action(cx.listener(Self::popup_tab))
+            .on_action(cx.listener(Self::popup_back_tab))
+            .on_action(cx.listener(|_, _: &PopupCancel, _, cx| cx.emit(GotoEvent::Cancel)))
+            .capture_action(cx.listener(Self::location_delete))
+            .capture_action(cx.listener(Self::location_backspace))
+            .on_mouse_down_out(move |_, _, cx| {
+                close.update(cx, |_, cx| cx.emit(GotoEvent::Cancel));
+            })
+    }
+
+    fn search_tab_button(
+        &self,
+        button: gpui::Stateful<gpui::Div>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let entity = cx.entity();
+        crate::focus_cycle::stop(
+            button
+                .cursor_pointer()
+                .map(|button| match hint_for(cx, "open-in-tab") {
+                    Some(hint) => button.tooltip(Tooltip::with_detail("Open in Search", hint)),
+                    None => button.tooltip(Tooltip::text("Open in Search")),
+                })
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(GotoEvent::ShowSearch))),
+            &self.stops[STOP_WINDOW],
+            move |_, cx| entity.update(cx, |_, cx| cx.emit(GotoEvent::ShowSearch)),
+        )
+    }
+
     fn render_tabs(
         &self,
         window: &Window,
@@ -1768,27 +1848,39 @@ impl GotoPanel {
                 theme,
                 m,
             ))
-            // A stop as Fleet's open-in-panel icon is, though it does
-            // nothing yet.
             .child(crate::focus_cycle::ring(
-                crate::focus_cycle::stop(
-                    div()
-                        .id("goto-open-window")
-                        .size(px(m.goto_icon_button))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(m.button_radius))
-                        .tooltip(Tooltip::text("Open in Window (not yet)"))
-                        .child(icon(
-                            "expui/general/layout",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        )),
-                    &self.stops[STOP_WINDOW],
-                    |_, _| {},
-                ),
+                div()
+                    .id("goto-open-window")
+                    .size(px(m.goto_icon_button))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(m.button_radius))
+                    .map(|button| {
+                        if self.mode == GotoMode::TextSearch {
+                            self.search_tab_button(
+                                button.hover(|s| s.bg(theme.ghost_hovered)).child(icon(
+                                    "weep/open-in-panel",
+                                    m.icon_size,
+                                    theme.icon_primary,
+                                )),
+                                cx,
+                            )
+                        } else {
+                            crate::focus_cycle::stop(
+                                button
+                                    .tooltip(Tooltip::text("Open in Window (not yet)"))
+                                    .child(icon(
+                                        "expui/general/layout",
+                                        m.icon_size,
+                                        theme.icon_secondary,
+                                    )),
+                                &self.stops[STOP_WINDOW],
+                                |_, _| {},
+                            )
+                        }
+                    }),
                 window_focused,
                 m.button_radius,
                 theme,
@@ -2014,6 +2106,17 @@ impl GotoPanel {
                 })
                 .whitespace_nowrap()
                 .child(self.count_text(cx))
+                .when(s.run.results.truncated(), |row| {
+                    row.gap(px(m.goto_pad)).child(
+                        div()
+                            .id("goto-show-search")
+                            .text_color(theme.link)
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(GotoEvent::ShowSearch)))
+                            .child("Show in Search"),
+                    )
+                })
                 .into_any_element(),
         );
         out
@@ -2224,26 +2327,9 @@ impl Render for GotoPanel {
         };
         let crumbs = self.breadcrumb();
         let preview = self.preview.clone();
-        let close = cx.entity();
         let entity = cx.entity();
         deferred(
-            div()
-                .id("goto-panel")
-                .key_context("Popup Goto")
-                .track_focus(&self.focus_handle)
-                .on_action(cx.listener(Self::up))
-                .on_action(cx.listener(Self::down))
-                .on_action(cx.listener(Self::page_up))
-                .on_action(cx.listener(Self::page_down))
-                .on_action(cx.listener(Self::debug_selected))
-                .on_action(cx.listener(Self::popup_tab))
-                .on_action(cx.listener(Self::popup_back_tab))
-                .on_action(cx.listener(|_, _: &PopupCancel, _, cx| cx.emit(GotoEvent::Cancel)))
-                .capture_action(cx.listener(Self::location_delete))
-                .capture_action(cx.listener(Self::location_backspace))
-                .on_mouse_down_out(move |_, _, cx| {
-                    close.update(cx, |_, cx| cx.emit(GotoEvent::Cancel));
-                })
+            self.body(cx)
                 .occlude()
                 .absolute()
                 .left(left)
@@ -2991,23 +3077,52 @@ impl GotoPanel {
             .left_0()
             .size_full()
         });
-        let toggle = entity.clone();
-        let preview_mark = (self.mode.has_preview()).then(|| {
+        let mut tools = Vec::new();
+        if self.mode.has_preview() {
+            let toggle = entity.clone();
             let text = if self.sources.preview_hidden {
                 " □ preview "
             } else {
                 " ■ preview "
             };
-            div()
-                .id("goto-preview-toggle")
-                .cursor_pointer()
-                .whitespace_nowrap()
-                .text_color(theme.text_secondary)
-                .hover(|s| s.bg(theme.list_bg_hovered))
-                .on_click(move |_, _, cx| toggle.update(cx, |this, cx| this.toggle_preview(cx)))
-                .child(text)
-                .into_any_element()
-        });
+            let handle = &self.stops[STOP_TOGGLE];
+            let mark = crate::focus_cycle::stop(
+                div()
+                    .id("goto-preview-toggle")
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .text_color(theme.text_secondary)
+                    .hover(|s| s.bg(theme.list_bg_hovered))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx)))
+                    .child(text),
+                handle,
+                move |_, cx| toggle.update(cx, |this, cx| this.toggle_preview(cx)),
+            );
+            tools.push(
+                crate::focus_cycle::tui_fill(mark, handle.is_focused(window), &theme)
+                    .into_any_element(),
+            );
+        }
+        let text_search = self.mode == GotoMode::TextSearch;
+        if text_search {
+            let mark = self.search_tab_button(
+                div()
+                    .id("goto-open-search")
+                    .whitespace_nowrap()
+                    .text_color(theme.link)
+                    .hover(|s| s.bg(theme.list_bg_hovered))
+                    .child(" [Search] "),
+                cx,
+            );
+            tools.push(
+                crate::focus_cycle::tui_fill(
+                    mark,
+                    self.stops[STOP_WINDOW].is_focused(window),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
         let crumbs = if show_preview {
             self.breadcrumb()
                 .iter()
@@ -3031,7 +3146,6 @@ impl GotoPanel {
             _ => &[("⏎", "open"), ("⇥", "next tab"), ("esc", "close")],
         };
         let tabs = self.render_tui_tabs(&theme, cell, cx);
-        let close = cx.entity();
         let left = skin::centred_x(window.viewport_size().width, cols, cell);
         let boxed = skin::boxed(
             cell,
@@ -3053,13 +3167,13 @@ impl GotoPanel {
                 .top_0()
                 .left(cell.cols(2))
                 .h(px(cell.h))
-                .max_w(cell.cols(cols.saturating_sub(16)))
+                .max_w(cell.cols(cols.saturating_sub(if text_search { 26 } else { 16 })))
                 .overflow_hidden()
                 .flex()
                 .children(tabs),
         )
-        .when_some(preview_mark, |d, mark| {
-            d.child(skin::edge_strip_end(cell, 0, vec![mark], bg))
+        .when(!tools.is_empty(), |d| {
+            d.child(skin::edge_strip_end(cell, 0, tools, bg))
         })
         .when_some(rule_title.filter(|_| !idle), |d, t| {
             d.child(skin::edge_strip(
@@ -3111,23 +3225,7 @@ impl GotoPanel {
             ))
         });
         deferred(
-            div()
-                .id("goto-panel")
-                .key_context("Popup Goto")
-                .track_focus(&self.focus_handle)
-                .on_action(cx.listener(Self::up))
-                .on_action(cx.listener(Self::down))
-                .on_action(cx.listener(Self::page_up))
-                .on_action(cx.listener(Self::page_down))
-                .on_action(cx.listener(Self::debug_selected))
-                .on_action(cx.listener(Self::popup_tab))
-                .on_action(cx.listener(Self::popup_back_tab))
-                .on_action(cx.listener(|_, _: &PopupCancel, _, cx| cx.emit(GotoEvent::Cancel)))
-                .capture_action(cx.listener(Self::location_delete))
-                .capture_action(cx.listener(Self::location_backspace))
-                .on_mouse_down_out(move |_, _, cx| {
-                    close.update(cx, |_, cx| cx.emit(GotoEvent::Cancel));
-                })
+            self.body(cx)
                 .absolute()
                 .left(left)
                 .top(cell.rows(tui_top(cell, &m)))

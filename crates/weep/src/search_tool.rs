@@ -45,7 +45,15 @@ mod excerpt;
 mod run;
 mod tree;
 pub(crate) use run::SearchRun;
-use tree::{Location, Tree};
+pub(crate) use tree::Location;
+use tree::Tree;
+
+pub(crate) struct SearchSeed {
+    pub text: String,
+    pub options: GrepOptions,
+    pub replacement: Option<String>,
+    pub selected: Option<Location>,
+}
 
 /// Fleet's words (`search-tool-fleet-*`).
 const PLACEHOLDER: &str = "Search (Alt+Up for history)";
@@ -191,6 +199,30 @@ impl SearchTool {
 
     pub fn select_query(&self, cx: &mut Context<Self>) {
         self.query.update(cx, |input, cx| input.select_all(cx));
+    }
+
+    pub(crate) fn load(&mut self, seed: SearchSeed, cx: &mut Context<Self>) {
+        self.case_sensitive = seed.options.case_sensitive;
+        self.whole_word = seed.options.whole_word;
+        self.regex = seed.options.regex;
+        self.scope_on = !seed.options.path.is_empty();
+        self.mask_on = !seed.options.mask.is_empty();
+        self.replace_mode = seed.replacement.is_some();
+        self.query
+            .update(cx, |field, cx| field.set_text_at_end(&seed.text, cx));
+        self.scope.update(cx, |field, cx| {
+            field.set_text_at_end(&seed.options.path, cx)
+        });
+        self.mask.update(cx, |field, cx| {
+            field.set_text_at_end(&seed.options.mask, cx)
+        });
+        if let Some(text) = seed.replacement {
+            self.replace
+                .update(cx, |field, cx| field.set_text_at_end(&text, cx));
+        }
+        self.update_placeholder(cx);
+        self.resume = seed.selected;
+        self.start_search(false, cx);
     }
 
     fn query_text(&self, cx: &App) -> String {
@@ -377,6 +409,11 @@ impl SearchTool {
                 return;
             }
         }
+        self.update_placeholder(cx);
+        self.search(false, cx);
+    }
+
+    fn update_placeholder(&self, cx: &mut Context<Self>) {
         let hint = match (self.case_sensitive, self.whole_word, self.regex) {
             (false, false, false) => PLACEHOLDER,
             (true, false, false) => "Match case",
@@ -388,7 +425,6 @@ impl SearchTool {
             (true, true, true) => "Match case, words, and regex",
         };
         self.query.update(cx, |q, cx| q.set_placeholder(hint, cx));
-        self.search(false, cx);
     }
 
     /// A check row of the sliders menu: the menu stays open, as Fleet's.

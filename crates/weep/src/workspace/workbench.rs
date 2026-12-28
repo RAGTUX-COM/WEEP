@@ -2950,6 +2950,13 @@ impl Workspace {
                 self.goto = None;
                 self.open_goto_target(target.clone(), *split, window, cx);
             }
+            GotoEvent::ShowSearch => {
+                let seed = goto.read(cx).search_seed(cx);
+                self.goto = None;
+                self.goto_return = None;
+                self.new_search(window, cx)
+                    .update(cx, |tool, cx| tool.load(seed, cx));
+            }
             GotoEvent::Cancel => {
                 self.goto = None;
                 self.leave_goto(window, cx);

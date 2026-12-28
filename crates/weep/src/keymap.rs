@@ -127,7 +127,10 @@ fn component_bindings(action: &str) -> Vec<Bound> {
             Bound::new(focus::Press, STOP),
         ],
         "alternative-confirm" => vec![Bound::new(list::AlternativeConfirm, LIST)],
-        "open-in-tab" => vec![Bound::new(list::OpenInTab, LIST)],
+        "open-in-tab" => vec![
+            Bound::new(list::OpenInTab, LIST),
+            Bound::new(list::OpenInTab, Some("TextSearchPopup")),
+        ],
         "navigate/edit" => vec![Bound::new(list::NavigateEdit, LIST)],
         // A list's own menu, under its row; a list without one passes it on
         // to the workspace's (`show_context_menu`).
@@ -2190,6 +2193,7 @@ mod tests {
         assert!(chords("navigate/edit").contains(&"ctrl-down".to_string()));
         assert!(chords("confirm-dialog").contains(&"ctrl-enter".to_string()));
         assert!(chords("open-in-tab").contains(&"ctrl-enter".to_string()));
+        assert_eq!(contexts_of("open-in-tab"), ["List", "TextSearchPopup"]);
         assert!(chords("alternative-confirm").contains(&"shift-enter".to_string()));
         assert_eq!(chords("focus-next"), ["tab"]);
         assert_eq!(chords("focus-prev"), ["shift-tab"]);

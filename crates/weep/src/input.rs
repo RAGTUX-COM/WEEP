@@ -78,7 +78,7 @@ fn submit_keys() -> [KeyBinding; 5] {
         KeyBinding::new("shift-enter", InputSubmitBack, single),
         KeyBinding::new("enter", InputLineBreak, multi),
         KeyBinding::new("shift-enter", InputLineBreak, multi),
-        KeyBinding::new(chord, InputSubmit, Some("Input")),
+        KeyBinding::new(chord, InputSubmit, Some("Input && !TextSearchPopup")),
     ]
 }
 
@@ -1469,6 +1469,13 @@ mod tests {
             TypeId::of::<InputSubmit>()
         );
         assert_eq!(action("Input", chord), TypeId::of::<InputSubmit>());
+        let search =
+            ["Popup Goto TextSearchPopup", "Input"].map(|c| gpui::KeyContext::parse(c).unwrap());
+        let keys = [gpui::Keystroke::parse(chord).unwrap()];
+        assert!(!submit_keys().iter().any(|binding| {
+            binding.predicate().unwrap().eval(&search)
+                && binding.match_keystrokes(&keys) == Some(false)
+        }));
         assert_eq!(action("Input", "enter"), TypeId::of::<InputSubmit>());
         assert_eq!(
             action("Input", "shift-enter"),
