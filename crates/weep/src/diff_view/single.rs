@@ -195,9 +195,7 @@ impl DiffView {
             .capture_any_mouse_down(move |_, _, cx| {
                 view.update(cx, |this, cx| {
                     if this.load_generation == generation {
-                        this.pending_expand = None;
-                        this.cursor = Some(card);
-                        this.docs.current = None;
+                        this.enter_card(card, None);
                         cx.notify();
                     }
                 });

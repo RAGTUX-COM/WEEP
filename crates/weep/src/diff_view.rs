@@ -497,6 +497,12 @@ impl OpenCards {
         self.preview.is_none() && self.manual.is_empty()
     }
 
+    fn keep(&mut self, key: &str) {
+        if let Some(preview) = self.preview.take_if(|p| p == key) {
+            self.manual.insert(preview);
+        }
+    }
+
     fn toggle(&mut self, key: &str) {
         if self.preview.as_deref() == Some(key) {
             self.preview = None;
@@ -970,6 +976,13 @@ impl DiffView {
         self.docs.current = None;
         self.tui_reveal = Some(self.sources[ix].key.clone());
         self.scroll.scroll_to_top_of_item(ix);
+    }
+
+    fn enter_card(&mut self, ix: usize, change: Option<usize>) {
+        self.pending_expand = None;
+        self.cursor = Some(ix);
+        self.docs.current = change.map(|c| (ix, c));
+        self.expanded.keep(&self.sources[ix].key);
     }
 
     pub fn show_changes(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -2346,9 +2359,7 @@ impl DiffView {
         let down = || {
             cx.listener(move |this, event, window, cx| {
                 if this.load_generation == generation {
-                    this.pending_expand = None;
-                    this.cursor = Some(card);
-                    this.docs.current = change.map(|c| (card, c));
+                    this.enter_card(card, change);
                     this.read_row(card, event, window, cx);
                     cx.notify();
                 }
@@ -3477,6 +3488,20 @@ mod tests {
         assert!(cards.contains("manual"));
         cards.retain(&HashSet::new());
         assert!(cards.is_empty());
+    }
+
+    #[test]
+    fn reading_a_preview_keeps_it_open_while_browsing_other_files() {
+        let mut cards = OpenCards::default();
+        cards.reveal("price");
+        cards.keep("price");
+        assert_eq!(cards.reveal("fee"), None);
+        cards.keep("price");
+        assert_eq!(cards.reveal("total").as_deref(), Some("fee"));
+        assert!(cards.contains("price"));
+        cards.toggle("price");
+        assert!(!cards.contains("price"));
+        assert!(cards.contains("total"));
     }
 
     #[test]

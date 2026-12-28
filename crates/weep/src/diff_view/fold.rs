@@ -168,9 +168,7 @@ impl DiffView {
                 };
                 if rows.reveal(row, fold) {
                     this.focus_handle.focus(window, cx);
-                    this.pending_expand = None;
-                    this.cursor = Some(card);
-                    this.docs.current = None;
+                    this.enter_card(card, None);
                     cx.notify();
                 }
             }))

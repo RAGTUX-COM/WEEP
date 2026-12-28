@@ -149,9 +149,7 @@ impl DiffView {
                 }
                 rows.viewport.reset_widths();
                 this.focus_handle.focus(window, cx);
-                this.cursor = Some(card);
-                this.pending_expand = None;
-                this.docs.current = None;
+                this.enter_card(card, None);
                 cx.notify();
             }))
             .child(bar)
