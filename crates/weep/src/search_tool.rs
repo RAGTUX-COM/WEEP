@@ -24,9 +24,10 @@ use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics, Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
-    canvas, deferred, div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, Div,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    PathPromptOptions, ScrollHandle, SharedString, Stateful, StyledText, Window,
+    canvas, deferred, div, point, prelude::*, px, uniform_list, AnyElement, App, BoxShadow,
+    Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, PathPromptOptions, SharedString, Stateful, StyledText, UniformListScrollHandle,
+    Window,
 };
 use std::cell::Cell as Shared;
 use std::collections::HashSet;
@@ -117,7 +118,8 @@ pub struct SearchTool {
     /// The open documents' current text, searched instead of the disk's.
     overrides: Overrides,
     focus_handle: FocusHandle,
-    scroll: ScrollHandle,
+    rows: Vec<ResultRow>,
+    scroll: UniformListScrollHandle,
     /// The results' width as last laid out, for how much of a line shows.
     width: Rc<Shared<f32>>,
     /// The tui skin's body in whole cells, as last laid out.
@@ -171,7 +173,8 @@ impl SearchTool {
             toggle_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             replace_all_focus: cx.focus_handle(),
             sliders_focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            rows: Vec::new(),
+            scroll: UniformListScrollHandle::new(),
             width: Rc::default(),
             tui_grid: Rc::default(),
             tui_bars: Default::default(),
@@ -237,6 +240,7 @@ impl SearchTool {
 
     fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
         self.selected = None;
+        self.rows.clear();
         self.run = SearchRun::start(
             &self.root,
             &self.overrides,
@@ -250,8 +254,9 @@ impl SearchTool {
                     this.history.record(&text);
                 }
                 this.run = run;
-                this.selected = this.rows().first().cloned();
-                this.scroll.scroll_to_item(0);
+                this.rebuild_rows();
+                this.selected = this.rows.first().cloned();
+                this.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 this.tui_scroll.reset();
             },
         );
@@ -327,7 +332,7 @@ impl SearchTool {
             out.push(field(&self.mask));
         }
         out.push(self.sliders_focus.clone());
-        if !self.rows().is_empty() {
+        if !self.rows.is_empty() {
             out.push(self.focus_handle.clone());
         }
         out
@@ -405,7 +410,8 @@ impl SearchTool {
             }
             Filter::Folder => {
                 self.group_by_folder = !self.group_by_folder;
-                self.selected = self.rows().first().cloned();
+                self.rebuild_rows();
+                self.selected = self.rows.first().cloned();
             }
         }
         cx.notify();
@@ -488,27 +494,28 @@ impl SearchTool {
         }
     }
 
-    fn rows(&self) -> Vec<ResultRow> {
-        result_rows(
+    fn rebuild_rows(&mut self) {
+        self.rows = result_rows(
             self.run.results.files(),
             &self.root,
             self.group_by_folder,
             &|p| self.collapsed.contains(p),
-        )
+        );
     }
 
     /// The selected row's place among `rows`.
-    fn cursor(&self, rows: &[ResultRow]) -> Option<usize> {
+    fn cursor(&self) -> Option<usize> {
         let s = self.selected.as_ref()?;
-        rows.iter().position(|r| r == s)
+        self.rows.iter().position(|r| r == s)
     }
 
-    fn set_cursor(&mut self, rows: &[ResultRow], ix: usize, cx: &mut Context<Self>) {
-        let Some(row) = rows.get(ix) else {
+    fn set_cursor(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(ix) else {
             return;
         };
         self.selected = Some(row.clone());
-        self.scroll.scroll_to_item(ix);
+        self.scroll
+            .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
         self.tui_reveal = Some(ix);
         cx.notify();
     }
@@ -516,14 +523,13 @@ impl SearchTool {
     /// Up and Down from the fields too (the tool's since M3), by the
     /// lists' one stepping (`list.rs`).
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let rows = self.rows();
         let mv = if delta < 0 {
             crate::list::Move::Up
         } else {
             crate::list::Move::Down
         };
-        if let Some(to) = crate::list::step(self.cursor(&rows), rows.len(), mv, 1) {
-            self.set_cursor(&rows, to, cx);
+        if let Some(to) = crate::list::step(self.cursor(), self.rows.len(), mv, 1) {
+            self.set_cursor(to, cx);
         }
     }
 
@@ -540,8 +546,7 @@ impl SearchTool {
     }
 
     /// The results as the shared rows draw them; a click activates a row.
-    fn result_list(&self, focused: bool, cx: &Context<Self>) -> ResultList<'_> {
-        let entity = cx.entity();
+    fn result_list(&self, focused: bool, entity: Entity<Self>) -> ResultList<'_> {
         ResultList {
             id: "search-row",
             root: &self.root,
@@ -585,6 +590,7 @@ impl SearchTool {
                     if !self.collapsed.remove(&key) {
                         self.collapsed.insert(key);
                     }
+                    self.rebuild_rows();
                 }
                 cx.notify();
             }
@@ -1068,13 +1074,17 @@ impl Render for SearchTool {
         // The list holds the focus once clicked (Fleet's selection turns
         // `listItem.background.focused` and the field lets go).
         let list_focused = self.focus_handle.is_focused(window);
-        let list = self.result_list(list_focused, cx);
-        let rows: Vec<_> = self
-            .rows()
-            .into_iter()
-            .enumerate()
-            .map(|(ix, row)| list.row(ix, &row, &theme, &m))
-            .collect();
+        let base = self.scroll.0.borrow().base_handle.clone();
+        let row_theme = theme.clone();
+        let list = uniform_list("search-results", self.rows.len(), move |range, _, cx| {
+            let this = entity.read(cx);
+            let list = this.result_list(list_focused, entity.clone());
+            range
+                .map(|ix| list.row(ix, &this.rows[ix], &row_theme, &m))
+                .collect()
+        })
+        .track_scroll(&self.scroll)
+        .size_full();
         let empty = self.empty_text(cx);
         let width = self.width.clone();
         crate::list::keys(div(), cx)
@@ -1113,7 +1123,6 @@ impl Render for SearchTool {
             )
             .child(
                 div()
-                    .id("search-results")
                     .when(cfg!(windows), |d| {
                         let text = window.text_system();
                         let font = text.resolve_font(&theme.ui_font);
@@ -1126,13 +1135,10 @@ impl Render for SearchTool {
                     .min_h_0()
                     .mt(px(m.search_results_top))
                     .px(px(m.panel_pad_x))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    // The rows first: `scroll_to_item` counts children, so row
-                    // `ix` must be child `ix` (the width probe after them).
-                    .children(rows)
+                    .when(!self.rows.is_empty(), |d| d.child(list))
                     .child(
                         canvas(
                             move |bounds, _, _| width.set(f32::from(bounds.size.width)),
@@ -1144,7 +1150,16 @@ impl Render for SearchTool {
                         .w_full()
                         .h(px(0.)),
                     )
-                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
+                    .when(!self.rows.is_empty(), |d| {
+                        d.child(crate::scrollbar::top_fade(&base, &theme, &m))
+                            .child(crate::scrollbar::scrollbar(
+                                "search-scrollbar",
+                                &base,
+                                m.scrollbar_thumb,
+                                &theme,
+                                &m,
+                            ))
+                    })
                     .when_some(empty, |d, text| {
                         d.child(
                             div()
@@ -1183,6 +1198,13 @@ impl SearchTool {
     /// The scroll bars this view's lists set on its island's frame.
     pub fn tui_bars(&self) -> crate::skin::FrameBars {
         self.tui_bars.clone()
+    }
+
+    fn tui_heading_rows(&self) -> usize {
+        2 + self.replace_mode as usize
+            + self.scope_on as usize
+            + self.mask_on as usize
+            + 2 * self.menu_open as usize
     }
 
     fn render_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1433,12 +1455,8 @@ impl SearchTool {
         // The fields, the rule and the menu's row above the results, one row
         // each; the results show the rows that fit below them from
         // `tui_scroll.top`, moved by whole rows (rule 6).
-        let above = 2
-            + self.replace_mode as usize
-            + self.scope_on as usize
-            + self.mask_on as usize
-            + 2 * self.menu_open as usize;
-        let all_rows = self.rows();
+        let above = self.tui_heading_rows();
+        let all_rows = &self.rows;
         let total = all_rows.len();
         let fit = self.tui_grid.get().1;
         let visible = if fit == 0 {
@@ -1458,7 +1476,7 @@ impl SearchTool {
                 })
             })
         };
-        let list = self.result_list(self.focus_handle.is_focused(window), cx);
+        let list = self.result_list(self.focus_handle.is_focused(window), cx.entity());
         let rows: Vec<gpui::AnyElement> = all_rows
             .iter()
             .enumerate()
@@ -1531,18 +1549,29 @@ impl SearchTool {
 
 // ---- the result rows, shared with the TODO tool (M12) ------------------------
 
-/// The key a header row folds under: a folder's path relative to the root
-/// (empty for the root's row), a file's full path; none for a match.
 impl crate::list::ListKeys for SearchTool {
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
-        self.rows().len()
+        self.rows.len()
     }
     fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
-        self.cursor(&self.rows())
+        self.cursor()
+    }
+    fn list_page(&self, window: &Window, cx: &App) -> usize {
+        if Skin::current(cx) == Skin::Tui {
+            return self
+                .tui_grid
+                .get()
+                .1
+                .saturating_sub(self.tui_heading_rows())
+                .max(1);
+        }
+        let height = self.scroll.0.borrow().base_handle.bounds().size.height;
+        (f32::from(height) / Metrics::for_search(window, cx).search_result_row)
+            .floor()
+            .max(1.) as usize
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows();
-        self.set_cursor(&rows, ix, cx);
+        self.set_cursor(ix, cx);
     }
     /// The fields above keep their keys: the list's act only while the
     /// list itself has the focus.
@@ -1562,6 +1591,8 @@ impl crate::list::ListKeys for SearchTool {
     }
 }
 
+/// The key a header row folds under: a folder's path relative to the root
+/// (empty for the root's row), a file's full path; none for a match.
 pub fn fold_key(files: &[FileMatches], row: &ResultRow) -> Option<PathBuf> {
     match row {
         ResultRow::Folder { dir, .. } => Some(dir.clone()),
