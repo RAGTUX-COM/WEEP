@@ -8,6 +8,7 @@ use crate::files::walk;
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Files past this size are skipped unless `search_big_files` is on
 /// (`ff.searchInBigUnindexedFiles`); Fleet's own threshold is not
@@ -64,7 +65,7 @@ impl FileMatches {
 #[derive(Clone, Debug, Default)]
 pub struct Results {
     query: Option<GrepQuery>,
-    files: Vec<FileMatches>,
+    files: Arc<[FileMatches]>,
     truncated: bool,
 }
 
@@ -74,7 +75,7 @@ impl Results {
         let (files, truncated) = query.scan(root, overrides);
         Results {
             query: Some(query),
-            files,
+            files: files.into(),
             truncated,
         }
     }
@@ -106,9 +107,9 @@ impl Results {
 
     /// A prefix may end in the middle of a file or even a line.
     /// Only a complete result set can be used for Replace All.
-    pub fn to_replace(&self) -> Option<(GrepQuery, Vec<PathBuf>)> {
-        let query = self.query.clone().filter(|_| self.can_replace_all())?;
-        Some((query, self.files.iter().map(|f| f.path.clone()).collect()))
+    pub fn to_replace(&self) -> Option<(GrepQuery, Arc<[FileMatches]>)> {
+        let query = self.query.as_ref().filter(|_| self.can_replace_all())?;
+        Some((query.clone(), self.files.clone()))
     }
 }
 
@@ -390,6 +391,27 @@ impl GrepQuery {
         (out, false)
     }
 
+    /// Recheck the list against the current buffer, including matches added
+    /// since the search. An unrelated edit between matching rows is fine.
+    pub fn still_lists(&self, file: &FileMatches, text: &str) -> bool {
+        let mut listed = file
+            .lines
+            .iter()
+            .filter(|l| !l.ranges.is_empty())
+            .peekable();
+        for (row, raw) in text.split('\n').enumerate() {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            if let Some(hit) = listed.next_if(|l| l.row == row) {
+                if line != hit.text || self.find_up_to(line, hit.ranges.len() + 1) != hit.ranges {
+                    return false;
+                }
+            } else if !self.find_up_to(line, 1).is_empty() {
+                return false;
+            }
+        }
+        listed.next().is_none()
+    }
+
     /// The text with every match replaced (regex groups expanded), or `None`
     /// when nothing matched.
     pub fn replace_in_text(&self, text: &str, replacement: &str) -> Option<String> {
@@ -496,9 +518,13 @@ impl GrepQuery {
         let mut row_start = 0;
         for raw in text.split('\n') {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
+            let mut last_byte = 0;
+            let mut last_char = row_start;
             for range in self.find_in_line(line) {
-                let from = row_start + line[..range.start].chars().count();
+                let from = last_char + line[last_byte..range.start].chars().count();
                 let to = from + line[range.clone()].chars().count();
+                last_byte = range.end;
+                last_char = to;
                 out.push((from..to, self.replacement_for(line, range, replacement)));
             }
             row_start += raw.chars().count() + 1;
@@ -767,7 +793,8 @@ mod tests {
         // empty, and that search has not landed: none of them counts.
         let newer = [rs("bar", false), rs("foo", true), q("foo", |_| {})];
         let (query, files) = listed.to_replace().unwrap();
-        assert_eq!(files, vec![root.join("a.rs")]);
+        assert_eq!(files.as_ref(), listed.files());
+        assert_eq!(files[0].path, root.join("a.rs"));
         assert_eq!(query.options, listed.query().unwrap().options);
         let text = "foo bar food\n";
         assert_eq!(
@@ -844,6 +871,29 @@ mod tests {
         let open = Results::search(query, root, &[(root.join("c.rs"), "pear".into())]);
         assert_eq!(open.count(), 100);
         assert!(open.can_replace_all());
+    }
+
+    #[test]
+    fn replace_all_checks_the_listed_matches_against_the_current_document() {
+        let query = q(r"v(\d)", |o| o.regex = true);
+        let file = FileMatches {
+            path: "version".into(),
+            lines: query.search_text("v1 v2\r\ncomment\r\nv3\r\n"),
+        };
+        assert!(query.still_lists(&file, "v1 v2\nдругая строка\nv3\n"));
+        let mut partial = file.clone();
+        partial.lines[0].ranges.pop();
+        assert!(!query.still_lists(&partial, "v1 v2\ncomment\nv3\n"));
+        for changed in [
+            "v1 v2\ncomment\n",
+            "v1 v2\nv0\nv3\n",
+            "v1 v2\ncomment\nv3\nv4",
+            "v1 v2\ncomment\nv4\n",
+            "v1 v2 v3\ncomment\nv3\n",
+            "\nv1 v2\nv3\n",
+        ] {
+            assert!(!query.still_lists(&file, changed), "{changed:?}");
+        }
     }
 
     #[test]

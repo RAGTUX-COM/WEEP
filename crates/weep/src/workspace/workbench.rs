@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use weep_git::StatusEntry;
 use weep_search::watch::{renamed, FileId};
-use weep_search::{match_chars, FileIndex, GrepQuery};
+use weep_search::{match_chars, FileIndex, FileMatches, GrepQuery};
 
 /// What runs when a confirm dialog's button is pressed: the button's index.
 pub(super) type DialogCallback = Box<dyn FnOnce(&mut Workspace, usize, &mut Context<Workspace>)>;
@@ -3879,55 +3879,98 @@ impl Workspace {
         &mut self,
         query: &GrepQuery,
         replacement: &str,
-        files: &[PathBuf],
+        files: &[FileMatches],
         cx: &mut Context<Self>,
     ) {
         let mut files_changed = 0;
         let mut count = 0;
-        for path in files {
-            let view = self
-                .panes
-                .iter()
-                .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
-                .find(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()));
-            if let Some(editor) = view {
-                let text = editor.read(cx).document.read(cx).buffer.text();
-                let edits = query.replacements(&text, replacement);
-                if edits.is_empty() {
-                    continue;
+        let mut skipped = 0;
+        let mut first_error = String::new();
+        for file in files {
+            match self.replace_in_file(file, query, replacement, cx) {
+                Ok(0) => {}
+                Ok(n) => {
+                    count += n;
+                    files_changed += 1;
                 }
-                count += edits.len();
-                files_changed += 1;
-                editor.update(cx, |e, cx| e.replace_ranges(edits, cx));
-            } else {
-                let Ok(text) = std::fs::read_to_string(path) else {
-                    continue;
-                };
-                let Some(new_text) = query.replace_in_text(&text, replacement) else {
-                    continue;
-                };
-                count += query
-                    .search_text(&text)
-                    .iter()
-                    .map(|l| l.ranges.len())
-                    .sum::<usize>();
-                files_changed += 1;
-                if let Err(e) = std::fs::write(path, new_text) {
-                    self.notify_error("Cannot write", format!("{}: {e}", path.display()), cx);
+                Err(reason) => {
+                    if skipped == 0 {
+                        first_error = format!("{}: {reason}", file.path.display());
+                    }
+                    skipped += 1;
                 }
             }
         }
         self.files_changed(cx);
-        self.notify(
-            Level::Info,
-            "Replace in Files",
-            Some(format!(
-                "Replaced {count} occurrence{} in {files_changed} file{}",
-                if count == 1 { "" } else { "s" },
-                if files_changed == 1 { "" } else { "s" }
-            )),
-            cx,
+        let mut message = format!(
+            "Replaced {count} occurrence{} in {files_changed} file{}",
+            if count == 1 { "" } else { "s" },
+            if files_changed == 1 { "" } else { "s" }
         );
+        let level = if skipped > 0 {
+            message.push_str(&format!(". Skipped {skipped}. {first_error}"));
+            Level::Warning
+        } else {
+            Level::Info
+        };
+        self.notify(level, "Replace in Files", Some(message), cx);
+    }
+
+    fn replace_in_file(
+        &mut self,
+        file: &FileMatches,
+        query: &GrepQuery,
+        replacement: &str,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<usize> {
+        let path = &file.path;
+        let editor = self.editor_for_path(path, cx);
+        let document = editor
+            .as_ref()
+            .map(|e| e.read(cx).document.clone())
+            .or_else(|| self.open_document_for(path, cx));
+        let text = if let Some(doc) = &document {
+            let d = doc.read(cx);
+            anyhow::ensure!(
+                !d.is_read_only() && d.too_big().is_none(),
+                "File is read-only"
+            );
+            anyhow::ensure!(!d.conflict && !d.disk_changed(), "File changed on disk");
+            d.buffer.text()
+        } else {
+            let meta = std::fs::symlink_metadata(path)?;
+            anyhow::ensure!(
+                meta.is_file() && !meta.permissions().readonly(),
+                "Not a writable file"
+            );
+            std::fs::read_to_string(path)?
+        };
+        anyhow::ensure!(
+            query.still_lists(file, &text),
+            "Search results have changed"
+        );
+        if let Some(editor) = editor {
+            let edits = query.replacements(&text, replacement);
+            let before = editor.read(cx).version(cx);
+            editor.update(cx, |e, cx| e.replace_ranges(edits, cx));
+            anyhow::ensure!(
+                editor.read(cx).version(cx) != before,
+                "Could not edit this document"
+            );
+        } else {
+            let Some(changed) = query.replace_in_text(&text, replacement) else {
+                return Ok(0);
+            };
+            if text == changed {
+                return Ok(0);
+            }
+            if let Some(doc) = document {
+                doc.update(cx, |d, cx| d.edit(cx, |buffer| buffer.set_text(&changed)));
+            } else {
+                std::fs::write(path, changed)?;
+            }
+        }
+        Ok(file.count())
     }
 
     // ---- rendering -----------------------------------------------------------------------

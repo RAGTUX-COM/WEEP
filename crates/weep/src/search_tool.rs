@@ -33,6 +33,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use weep_search::{
     match_window, result_rows, FileMatches, GrepOptions, GrepQuery, QueryHistory, ResultRow,
 };
@@ -64,7 +65,7 @@ pub enum SearchToolEvent {
     ReplaceAll {
         query: GrepQuery,
         replacement: String,
-        files: Vec<PathBuf>,
+        files: Arc<[FileMatches]>,
     },
 }
 

@@ -43,7 +43,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use weep_search::position::line_suffix;
-use weep_search::{fuzzy_match, match_chars, FileIndex, FuzzyMatch, GrepOptions, GrepQuery};
+use weep_search::{
+    fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery,
+};
 use weep_syntax::{Symbol, SymbolKind};
 
 // M12 (lane 8): run configurations, Git's branches and commits, snapshots
@@ -411,7 +413,7 @@ pub enum GotoEvent {
     ReplaceAll {
         query: GrepQuery,
         replacement: String,
-        files: Vec<PathBuf>,
+        files: Arc<[FileMatches]>,
     },
     /// Text Search: replace the selected match alone.
     ReplaceOne {
