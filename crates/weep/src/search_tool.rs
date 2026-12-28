@@ -714,14 +714,68 @@ impl SearchTool {
         if self.run.searching() && self.edited.is_empty() {
             return ("Searching…".into(), theme.line_number);
         }
-        let total = self.run.results.counter();
-        let text = match self.tree.hit_number() {
-            Some(n) => format!("{n}/{total}"),
-            None => total,
-        };
+        let text = self.numbered(self.run.results.counter());
         // The counter's ink is `#7C7D7F` on the island: the alpha of
         // `editor.lineNumber.default` (M10 forms).
-        (text.into(), theme.line_number)
+        (text, theme.line_number)
+    }
+
+    fn numbered(&self, total: String) -> SharedString {
+        match self.tree.hit_number() {
+            Some(n) => format!("{n}/{total}").into(),
+            None => total.into(),
+        }
+    }
+
+    fn counter_row(&self, theme: &Theme, m: &Metrics, window: &Window, cx: &Context<Self>) -> Div {
+        let (counter, color) = self.counter(theme, cx);
+        let results = &self.run.results;
+        let width = |s: &str| theme.ui_text_width(s, window).ceil();
+        let buttons = m.search_tool_button_width + m.tree_icon_gap + m.search_sliders_button;
+        let mut room = f32::from(self.size.get().width) - 2. * m.panel_pad_x - buttons;
+        let full = width(&counter);
+        let more = results.truncated().then(|| {
+            room -= 2. * m.panel_pad_x;
+            let label = if full + width("Show more") <= room {
+                "Show more"
+            } else {
+                "More"
+            };
+            room -= width(label);
+            crate::focus_cycle::ring(
+                self.more_button(theme, cx)
+                    .px(px(m.panel_pad_x))
+                    .child(label),
+                self.more_focus.is_focused(window),
+                m.button_radius,
+                theme,
+                m,
+            )
+        });
+        let text = if full > room && !results.is_empty() {
+            let plus = if results.truncated() { "+" } else { "" };
+            self.numbered(format!("{}{plus}", results.count()))
+        } else {
+            counter.clone()
+        };
+        div()
+            .mt(px(m.search_counter_top - m.search_field_gap))
+            .flex_shrink_0()
+            .h(px(m.search_counter_row))
+            .pl(px(m.panel_pad_x - m.search_tool_chevron_x))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("search-counter")
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(color)
+                    .overflow_hidden()
+                    .when(full > room, |d| d.tooltip(Tooltip::text(counter)))
+                    .child(crate::label::fitted(text)),
+            )
+            .children(more)
     }
 
     /// The empty state's words, when there is no result to list.
@@ -1083,34 +1137,8 @@ impl Render for SearchTool {
                     .child(mask_field(&self.mask)),
             )
         });
-        let (counter, counter_color) = self.counter(&theme, cx);
-        let counter_row = div()
-            .mt(px(m.search_counter_top - m.search_field_gap))
-            .flex_shrink_0()
-            .h(px(m.search_counter_row))
-            .pl(px(m.panel_pad_x - m.search_tool_chevron_x))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(counter_color)
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(counter),
-            )
-            .when(self.run.results.truncated(), |d| {
-                d.child(crate::focus_cycle::ring(
-                    self.more_button(&theme, cx)
-                        .px(px(m.panel_pad_x))
-                        .child("Show more"),
-                    self.more_focus.is_focused(window),
-                    m.button_radius,
-                    &theme,
-                    &m,
-                ))
-            })
+        let counter_row = self
+            .counter_row(&theme, &m, window, cx)
             .child(
                 toggle(
                     "search-context",

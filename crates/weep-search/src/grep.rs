@@ -247,9 +247,9 @@ fn search_root(root: &Path, scope: &str) -> Result<PathBuf, String> {
     let path = root.join(scope);
     let target = path.canonicalize().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            "Folder or file not found"
+            "Path not found"
         } else {
-            "Cannot open folder or file"
+            "Cannot open path"
         }
     })?;
     let Ok(base) = root.canonicalize() else {
