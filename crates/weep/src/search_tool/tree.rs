@@ -7,6 +7,10 @@ use weep_search::{result_rows, FileMatches, ResultLayout, ResultRow};
 #[derive(Clone, Debug)]
 pub(crate) enum Location {
     Header(PathBuf),
+    Context {
+        path: PathBuf,
+        row: usize,
+    },
     Hit {
         path: PathBuf,
         row: usize,
@@ -46,10 +50,15 @@ impl Tree {
         if let Some((file, line, range)) = row.position(self.occurrence) {
             let file = &files[file];
             let line = &file.lines[line];
-            Some(Location::Hit {
-                path: file.path.clone(),
-                row: line.row,
-                start: line.ranges.get(range).map_or(0, |r| r.start),
+            let path = file.path.clone();
+            let row = line.row;
+            Some(match line.ranges.get(range) {
+                Some(hit) => Location::Hit {
+                    path,
+                    row,
+                    start: hit.start,
+                },
+                None => Location::Context { path, row },
             })
         } else {
             fold_key(files, row).map(Location::Header)
@@ -64,48 +73,54 @@ impl Tree {
     }
 
     fn find(&self, files: &[FileMatches], location: Location) -> Option<(usize, usize)> {
-        match location {
-            Location::Header(path) => self
-                .rows
-                .iter()
-                .position(|row| match row {
-                    ResultRow::Folder { dir, .. } => *dir == path,
-                    ResultRow::File { file, .. } => files[*file].path == path,
-                    _ => false,
-                })
-                .map(|i| (i, 0)),
-            Location::Hit { path, row, start } => {
-                let target = files.iter().position(|f| f.path == path)?;
-                // An edit may remove the current hit. Prefer a neighbour
-                // on the same line, then the nearest line of this file.
-                self.rows
+        let (path, row, start) = match location {
+            Location::Header(path) => {
+                return self
+                    .rows
                     .iter()
-                    .enumerate()
-                    .filter_map(|(i, result)| {
-                        let (file, line, range) = result.position(0)?;
-                        if file != target {
-                            return None;
-                        }
-                        let at = &files[file].lines[line];
-                        let occurrence = if self.layout.context {
-                            at.ranges
-                                .iter()
-                                .enumerate()
-                                .min_by_key(|(_, r)| r.start.abs_diff(start))
-                                .map_or(0, |(k, _)| k)
-                        } else {
-                            0
-                        };
-                        let byte = at.ranges.get(range + occurrence).map_or(0, |r| r.start);
-                        Some((
-                            (at.row.abs_diff(row), byte.abs_diff(start)),
-                            (i, occurrence),
-                        ))
+                    .position(|row| match row {
+                        ResultRow::Folder { dir, .. } => *dir == path,
+                        ResultRow::File { file, .. } => files[*file].path == path,
+                        _ => false,
                     })
-                    .min_by_key(|(distance, _)| *distance)
-                    .map(|(_, pos)| pos)
+                    .map(|i| (i, 0))
             }
-        }
+            Location::Context { path, row } => (path, row, None),
+            Location::Hit { path, row, start } => (path, row, Some(start)),
+        };
+        let target = files.iter().position(|f| f.path == path)?;
+        // An edit may remove the current hit. Prefer a neighbour
+        // on the same line, then the nearest line of this file.
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, result)| {
+                let (file, line, range) = result.position(0)?;
+                if file != target {
+                    return None;
+                }
+                let at = &files[file].lines[line];
+                if start.is_none() && at.row == row {
+                    return Some(((0, 0), (i, 0)));
+                }
+                let start = start.unwrap_or_default();
+                let occurrence = if self.layout.context {
+                    at.ranges
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, r)| r.start.abs_diff(start))
+                        .map_or(0, |(k, _)| k)
+                } else {
+                    0
+                };
+                let byte = at.ranges.get(range + occurrence)?.start;
+                Some((
+                    (at.row.abs_diff(row), byte.abs_diff(start)),
+                    (i, occurrence),
+                ))
+            })
+            .min_by_key(|(distance, _)| *distance)
+            .map(|(_, pos)| pos)
     }
 
     /// The fields and Next/Previous Occurrence visit matches only. The list
@@ -229,6 +244,36 @@ mod tests {
             assert_eq!(tree.hit_number(), Some(3));
             assert_eq!(tree.occurrence, 0);
         }
+    }
+
+    #[test]
+    fn refreshing_keeps_context_rows_and_moves_lost_hits_to_hits() {
+        let query = GrepQuery::new(
+            "x",
+            GrepOptions {
+                context: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut files = files();
+        let root = Path::new("project");
+        files[0].lines = query.search_text("before\nx\nand x");
+        let mut tree = Tree::default();
+        tree.layout.context = true;
+        tree.rebuild(&files, root, None);
+        tree.select(1);
+        let context = tree.location(&files);
+        tree.advance(&files, true);
+        let hit = tree.location(&files);
+        assert_eq!(tree.hit_number(), Some(1));
+        files[0].lines = query.search_text("before\nremoved\nand x");
+        tree.rebuild(&files, root, hit);
+        assert_eq!(tree.hit_number(), Some(1));
+        assert_eq!(tree.cursor(), Some(3));
+        tree.rebuild(&files, root, context);
+        assert_eq!(tree.hit_number(), None);
+        assert_eq!(tree.cursor(), Some(1));
     }
 
     #[test]
