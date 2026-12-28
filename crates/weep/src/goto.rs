@@ -43,9 +43,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use weep_search::position::line_suffix;
-use weep_search::{
-    fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery,
-};
+use weep_search::{fuzzy_match, match_chars, FileIndex, FuzzyMatch, GrepOptions, GrepQuery};
 use weep_syntax::{Symbol, SymbolKind};
 
 // M12 (lane 8): run configurations, Git's branches and commits, snapshots
@@ -1431,19 +1429,11 @@ impl GotoPanel {
         if self.query(cx).is_empty() {
             return "".into();
         }
-        let results: usize = self
-            .search
-            .run
-            .results
-            .files()
-            .iter()
-            .map(FileMatches::count)
-            .sum();
-        let files = self.search.run.results.files().len();
-        if results == 0 {
+        let results = &self.search.run.results;
+        if results.is_empty() {
             "No results".into()
         } else {
-            format!("{results} results in {files} files").into()
+            results.counter().into()
         }
     }
 
@@ -2481,7 +2471,7 @@ impl Render for GotoPanel {
                                     one.update(cx, |this, cx| this.replace_one(cx))
                                 })
                             })
-                            .child(if self.search.run.results.is_empty() {
+                            .child(if !self.search.run.results.can_replace_all() {
                                 crate::dialog::disabled_button(
                                     "goto-replace-all",
                                     "Replace All".into(),
@@ -2712,7 +2702,7 @@ impl GotoPanel {
                             }
                             .into_any_element(),
                             tui_gap(cell, 1),
-                            if s.run.results.is_empty() {
+                            if !s.run.results.can_replace_all() {
                                 skin::disabled_button("goto-replace-all", "All", theme, cell)
                             } else {
                                 skin::button("goto-replace-all", "All", false, theme, cell)

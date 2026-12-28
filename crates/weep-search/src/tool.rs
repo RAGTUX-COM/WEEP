@@ -27,6 +27,16 @@ pub fn counter(matches: usize, files: usize) -> String {
     format!("{matches} results in {files} {noun}")
 }
 
+impl crate::grep::Results {
+    pub fn counter(&self) -> String {
+        if self.truncated() {
+            format!("{}+ results", self.count())
+        } else {
+            counter(self.count(), self.files().len())
+        }
+    }
+}
+
 /// One row of the result tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResultRow {

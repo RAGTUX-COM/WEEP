@@ -34,8 +34,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use weep_search::{
-    counter, match_window, result_rows, FileMatches, GrepOptions, GrepQuery, QueryHistory,
-    ResultRow,
+    match_window, result_rows, FileMatches, GrepOptions, GrepQuery, QueryHistory, ResultRow,
 };
 
 /// Fleet's stored result limit.
@@ -316,7 +315,7 @@ impl SearchTool {
         out.extend(self.toggle_focus.iter().cloned());
         if self.replace_mode {
             out.push(field(&self.replace));
-            if !self.run.results.is_empty() {
+            if self.run.results.can_replace_all() {
                 out.push(self.replace_all_focus.clone());
             }
         }
@@ -497,15 +496,6 @@ impl SearchTool {
         )
     }
 
-    fn total_matches(&self) -> usize {
-        self.run
-            .results
-            .files()
-            .iter()
-            .map(FileMatches::count)
-            .sum()
-    }
-
     /// The selected row's place among `rows`.
     fn cursor(&self, rows: &[ResultRow]) -> Option<usize> {
         let s = self.selected.as_ref()?;
@@ -611,7 +601,7 @@ impl SearchTool {
         if self.run.searching() {
             return ("Searching…".into(), theme.line_number);
         }
-        let text = counter(self.total_matches(), self.run.results.files().len());
+        let text = self.run.results.counter();
         // The counter's ink is `#7C7D7F` on the island: the alpha of
         // `editor.lineNumber.default` (M10 forms).
         (text.into(), theme.line_number)
@@ -947,7 +937,7 @@ impl Render for SearchTool {
                 )
                 .child(div().w(px(m.search_replace_all_gap)).flex_shrink_0())
                 .child({
-                    if self.run.results.is_empty() {
+                    if !self.run.results.can_replace_all() {
                         crate::dialog::disabled_button(
                             "search-replace-all",
                             "Replace All".into(),
@@ -1312,7 +1302,7 @@ impl SearchTool {
             )
             .child(gap())
             .child({
-                if self.run.results.is_empty() {
+                if !self.run.results.can_replace_all() {
                     skin::disabled_button("search-replace-all", "Replace All", &theme, cell)
                 } else {
                     let press = all.clone();

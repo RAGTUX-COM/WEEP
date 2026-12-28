@@ -26,7 +26,7 @@ pub struct GrepOptions {
     /// `files.exclude`.
     pub exclude: Vec<String>,
     pub search_big_files: bool,
-    /// Stop after this many matching lines (Fleet stores 100); 0 for no limit.
+    /// Maximum number of occurrences to list, or 0 for no limit.
     pub limit: usize,
 }
 
@@ -65,15 +65,17 @@ impl FileMatches {
 pub struct Results {
     query: Option<GrepQuery>,
     files: Vec<FileMatches>,
+    truncated: bool,
 }
 
 impl Results {
     /// Runs `query` (see [`GrepQuery::search`]).
     pub fn search(query: GrepQuery, root: &Path, overrides: &[(PathBuf, String)]) -> Results {
-        let files = query.search(root, overrides);
+        let (files, truncated) = query.scan(root, overrides);
         Results {
             query: Some(query),
             files,
+            truncated,
         }
     }
 
@@ -85,15 +87,27 @@ impl Results {
         self.files.is_empty()
     }
 
+    pub fn count(&self) -> usize {
+        self.files.iter().map(FileMatches::count).sum()
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    pub fn can_replace_all(&self) -> bool {
+        !self.is_empty() && !self.truncated
+    }
+
     /// The query that found them.
     pub fn query(&self) -> Option<&GrepQuery> {
         self.query.as_ref()
     }
 
-    /// What Replace All acts on: that query and the files listed. `None`
-    /// when nothing is listed.
+    /// A prefix may end in the middle of a file or even a line.
+    /// Only a complete result set can be used for Replace All.
     pub fn to_replace(&self) -> Option<(GrepQuery, Vec<PathBuf>)> {
-        let query = self.query.clone().filter(|_| !self.files.is_empty())?;
+        let query = self.query.clone().filter(|_| self.can_replace_all())?;
         Some((query, self.files.iter().map(|f| f.path.clone()).collect()))
     }
 }
@@ -187,10 +201,14 @@ impl GrepQuery {
 
     /// The matched byte ranges in one line (the capture for whole words).
     pub fn find_in_line(&self, line: &str) -> Vec<Range<usize>> {
+        self.find_up_to(line, usize::MAX)
+    }
+
+    fn find_up_to(&self, line: &str, limit: usize) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         if self.options.whole_word {
             let mut start = 0;
-            while start <= line.len() {
+            while start <= line.len() && out.len() < limit {
                 let Some(caps) = self.re.captures_at(line, start) else {
                     break;
                 };
@@ -207,11 +225,13 @@ impl GrepQuery {
                 out.push(g);
             }
         } else {
-            for m in self.re.find_iter(line) {
-                if m.end() > m.start() {
-                    out.push(m.start()..m.end());
-                }
-            }
+            out.extend(
+                self.re
+                    .find_iter(line)
+                    .filter(|m| !m.is_empty())
+                    .take(limit)
+                    .map(|m| m.range()),
+            );
         }
         out
     }
@@ -289,28 +309,44 @@ fn number_groups(replacement: &str, shift: usize) -> String {
 impl GrepQuery {
     /// Searches `text` (one file's contents); rows are 0-based.
     pub fn search_text(&self, text: &str) -> Vec<LineMatch> {
-        let mut out = Vec::new();
+        let mut unlimited = usize::MAX;
+        self.scan_text(text, &mut unlimited).0
+    }
+
+    fn scan_text(&self, text: &str, remaining: &mut usize) -> (Vec<LineMatch>, bool) {
+        let mut lines = Vec::new();
         for (row, raw) in text.split('\n').enumerate() {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
-            let ranges = self.find_in_line(line);
+            // Look one match ahead: exactly filling a page isn't truncation.
+            let mut ranges = self.find_up_to(line, remaining.saturating_add(1));
+            let more = ranges.len() > *remaining;
+            ranges.truncate(*remaining);
             if !ranges.is_empty() {
-                out.push(LineMatch {
+                *remaining -= ranges.len();
+                lines.push(LineMatch {
                     row,
                     text: line.to_string(),
                     ranges,
                 });
             }
+            if more {
+                return (lines, true);
+            }
         }
-        out
+        (lines, false)
     }
 
     /// Searches every text file under the root (or the options' `path`),
     /// honouring `.gitignore`, `files.exclude` and the mask, skipping binary
     /// files (a NUL in the first 8 KB) and, unless asked, big ones. Files are
-    /// visited in path order; the result holds at most `limit` matching lines.
+    /// visited in path order; the result holds at most `limit` matches.
     /// `overrides` supplies the current text of files open in the editor,
     /// whose unsaved contents must be searched instead of the disk's.
     pub fn search(&self, root: &Path, overrides: &[(PathBuf, String)]) -> Vec<FileMatches> {
+        self.scan(root, overrides).0
+    }
+
+    fn scan(&self, root: &Path, overrides: &[(PathBuf, String)]) -> (Vec<FileMatches>, bool) {
         let start = if self.options.path.trim().is_empty() {
             root.to_path_buf()
         } else {
@@ -319,45 +355,39 @@ impl GrepQuery {
         let mut paths: Vec<PathBuf> = walk(&start, &self.options.exclude)
             .flatten()
             .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+            .filter(|e| self.mask_allows(&e.file_name().to_string_lossy()))
             .map(|e| e.into_path())
             .collect();
         paths.sort();
+        let open: std::collections::HashMap<_, _> = overrides
+            .iter()
+            .map(|(p, t)| (p.as_path(), t.as_str()))
+            .collect();
         let mut out = Vec::new();
-        let mut lines_found = 0;
-        let limit = if self.options.limit == 0 {
-            usize::MAX
-        } else {
-            self.options.limit
+        let mut remaining = match self.options.limit {
+            0 => usize::MAX,
+            limit => limit,
         };
         for path in paths {
-            if lines_found >= limit {
-                break;
-            }
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if !self.mask_allows(&name) {
-                continue;
-            }
-            let text = match overrides.iter().find(|(p, _)| *p == path) {
-                Some((_, t)) => t.clone(),
-                None => match read_text(&path, self.options.search_big_files) {
-                    Some(t) => t,
-                    None => continue,
-                },
+            let disk;
+            let text = if let Some(&text) = open.get(path.as_path()) {
+                text
+            } else {
+                disk = read_text(&path, self.options.search_big_files);
+                let Some(text) = disk.as_deref() else {
+                    continue;
+                };
+                text
             };
-            let mut lines = self.search_text(&text);
-            if lines.is_empty() {
-                continue;
+            let (lines, more) = self.scan_text(text, &mut remaining);
+            if !lines.is_empty() {
+                out.push(FileMatches { path, lines });
             }
-            if lines_found + lines.len() > limit {
-                lines.truncate(limit - lines_found);
+            if more {
+                return (out, true);
             }
-            lines_found += lines.len();
-            out.push(FileMatches { path, lines });
         }
-        out
+        (out, false)
     }
 
     /// The text with every match replaced (regex groups expanded), or `None`
@@ -769,6 +799,51 @@ mod tests {
         assert!(!g.still_matches("a foobar", 0, &(2..5)));
         assert!(!g.still_matches("foo", 0, &(2..5)));
         assert!(!g.still_matches("foo", 1, &(0..3)));
+    }
+
+    #[test]
+    fn replace_all_waits_for_the_last_occurrence_even_when_a_page_ends_inside_a_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("a");
+        fs::write(&path, "чай чай чАй\r\nчай\n").unwrap();
+        fs::write(root.join("b"), "чай\n").unwrap();
+        for words in [true, false] {
+            for limit in 0..=6 {
+                let hits = Results::search(
+                    q("чай", |o| {
+                        o.limit = limit;
+                        o.whole_word = words;
+                    }),
+                    root,
+                    &[],
+                );
+                let shown = if limit == 0 { 5 } else { limit.min(5) };
+                assert_eq!(hits.count(), shown);
+                assert_eq!(hits.truncated(), shown < 5);
+                assert_eq!(hits.to_replace().is_some(), shown == 5);
+                assert_eq!(hits.files().len(), if shown == 5 { 2 } else { 1 });
+                assert_eq!(hits.files()[0].lines[0].ranges.len(), shown.min(3));
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_page_is_complete_if_only_ignored_or_unsaved_non_matches_follow() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a.rs"), "apple\n".repeat(100)).unwrap();
+        fs::write(root.join("b.txt"), "apple\n").unwrap();
+        fs::write(root.join("c.rs"), "apple\n").unwrap();
+        let query = q("apple", |o| {
+            o.limit = 100;
+            o.mask = "*.rs".into();
+        });
+        let saved = Results::search(query.clone(), root, &[]);
+        assert!(saved.truncated());
+        let open = Results::search(query, root, &[(root.join("c.rs"), "pear".into())]);
+        assert_eq!(open.count(), 100);
+        assert!(open.can_replace_all());
     }
 
     #[test]
