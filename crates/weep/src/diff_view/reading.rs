@@ -233,8 +233,11 @@ impl DiffView {
     }
 
     pub(crate) fn tab_focus(&self, cx: &App) -> FocusHandle {
-        self.text_focus(cx)
-            .filter(|focus| Some(focus.downgrade()) == self.last_text_focus)
+        let text = self.text_focus(cx);
+        let query = self.find.query_focus(text.as_ref(), cx);
+        text.into_iter()
+            .chain(query)
+            .find(|focus| Some(focus.downgrade()) == self.last_text_focus)
             .unwrap_or_else(|| self.focus_handle.clone())
     }
 
@@ -245,7 +248,9 @@ impl DiffView {
                 self.focus_handle.focus(window, cx);
             }
         }
-        if let Some(focus) = text.as_ref().filter(|focus| focus.is_focused(window)) {
+        let query = self.find.query_focus(text.as_ref(), cx);
+        let focused = text.iter().chain(&query).find(|f| f.is_focused(window));
+        if let Some(focus) = focused {
             self.last_text_focus = Some(focus.downgrade());
         } else if text.is_none() || self.focus_handle.contains_focused(window, cx) {
             self.last_text_focus = None;

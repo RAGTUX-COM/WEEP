@@ -6,7 +6,7 @@ use crate::{
     settings::AppSettings,
     skin::Skin,
 };
-use gpui::{div, prelude::*, App, Context, Div, Entity, FocusHandle, Focusable, Window};
+use gpui::{div, prelude::*, px, App, Context, Div, Entity, FocusHandle, Focusable, Window};
 use std::{ops::Range, rc::Rc};
 use weep_text::{search::Query, Buffer};
 
@@ -120,6 +120,12 @@ impl SplitRows {
 }
 
 impl Finder {
+    pub(super) fn query_focus(&self, text: Option<&FocusHandle>, cx: &App) -> Option<FocusHandle> {
+        let bar = self.bar.as_ref()?.read(cx);
+        let source = &self.session.as_ref()?.source;
+        (bar.is_open() && text == Some(&source.focus(cx))).then(|| bar.find.focus_handle(cx))
+    }
+
     pub(in super::super) fn focused(&self, window: &Window, cx: &App) -> bool {
         self.bar
             .as_ref()
@@ -338,6 +344,9 @@ impl DiffView {
     ) {
         match event {
             FindBarEvent::Closed => {
+                if self.last_text_focus == Some(bar.read(cx).find.focus_handle(cx).downgrade()) {
+                    self.last_text_focus = None;
+                }
                 if self.find.focused(window, cx) {
                     let focus = self
                         .find
@@ -426,8 +435,15 @@ impl DiffView {
                 && self.find.pending.as_ref() == Some(&card.key)
                 && self.cursor.is_some_and(|i| self.read_error(i).is_none())
             {
-                if self.cursor_rows().is_none() {
-                    return Some(bar);
+                match self.cursor_rows() {
+                    None => return Some(bar),
+                    Some(CardRows::File(file))
+                        if file.editor.read(cx).eval_view_bounds().size.height <= px(0.) =>
+                    {
+                        window.request_animation_frame();
+                        return Some(bar);
+                    }
+                    _ => {}
                 }
                 if let Some(mut session) = self.find_session(cx) {
                     self.find.pending = None;
