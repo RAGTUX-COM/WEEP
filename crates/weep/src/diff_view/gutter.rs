@@ -146,6 +146,9 @@ fn continue_marker(above: &mut DiffRow) -> Option<Marker> {
     else {
         return None;
     };
+    if !*last {
+        return None;
+    }
     if new.is_some() {
         look.last_new = true;
     }

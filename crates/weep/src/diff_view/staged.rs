@@ -372,6 +372,65 @@ mod tests {
     }
 
     #[test]
+    fn preview_follows_both_lines_of_an_edit_split_by_alignment() {
+        let head = "a 0\nX\nb 0\n";
+        let disk = "a 2\nb 2\n";
+        let diff = IndexDiff {
+            staged: Some(patch("@@ -1,3 +1,2 @@\n-a 0\n-X\n-b 0\n+a 1\n+b 1\n")),
+            unstaged: Some(patch("@@ -1,2 +1,2 @@\n-a 1\n-b 1\n+a 2\n+b 2\n")),
+            ..IndexDiff::default()
+        };
+        let hunks = diff.combined_hunks(head, disk).unwrap();
+        let (mut rows, changes) = DiffView::split_rows(
+            Some(head),
+            Some(disk),
+            Some(&hunks),
+            vec![],
+            vec![],
+            Skin::Fleet,
+        );
+        gutter::mark_rows(&mut rows, &changes, &diff, Some(disk), Some(disk));
+        let edit_at = |row: usize, number| {
+            let DiffRow::Pair {
+                new: Some(line),
+                marker: Some(marker),
+                look: Some(look),
+                ..
+            } = &rows.paired[row]
+            else {
+                panic!()
+            };
+            assert_eq!(line.number, number);
+            assert_eq!(look.tone, Tone::Modified);
+            assert!(!look.last_new);
+            assert_eq!(
+                marker.style,
+                Mark::Line {
+                    added: false,
+                    first: number == 1,
+                    last: number == 2,
+                }
+            );
+            assert!(marker.opens());
+            marker.edit
+        };
+        let first = edit_at(0, 1);
+        let last = edit_at(2, 2);
+        let patch = diff.unstaged.as_ref().unwrap();
+        assert!(rows.toggle_preview(first, patch));
+        let preview = &rows.previews[0];
+        assert_eq!(preview.before, 3);
+        let text = preview
+            .lines
+            .iter()
+            .map(|line| (line.number, line.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(text, [(1, "a 1"), (2, "b 1")]);
+        assert!(rows.toggle_preview(last, patch));
+        assert!(rows.previews.is_empty());
+    }
+
+    #[test]
     fn inserted_rows_are_index_text_not_actions_or_working_lines() {
         let head = "pear\npair\nadd\nsky\nbright\nlast\n";
         let disk = "pear\nfine\nlast\n";
