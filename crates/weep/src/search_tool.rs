@@ -237,6 +237,7 @@ impl SearchTool {
             exclude: settings.files_exclude(),
             search_big_files: settings.ff_search_in_big_unindexed_files(),
             limit: self.limit,
+            context: 0,
         }
     }
 

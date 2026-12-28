@@ -1310,6 +1310,7 @@ impl GotoPanel {
             exclude: self.sources.exclude.clone(),
             search_big_files: self.sources.search_big_files,
             limit: MAX_ROWS,
+            context: 0,
         };
         self.search.run = SearchRun::start(
             &self.sources.root,

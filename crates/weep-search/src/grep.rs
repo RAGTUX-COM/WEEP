@@ -29,6 +29,8 @@ pub struct GrepOptions {
     pub search_big_files: bool,
     /// Maximum number of occurrences to list, or 0 for no limit.
     pub limit: usize,
+    /// Lines to keep on either side of a match in the result list.
+    pub context: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -38,8 +40,8 @@ pub struct GrepQuery {
     pub options: GrepOptions,
 }
 
-/// One matching line: its 0-based row, its text (without the line ending)
-/// and the matched byte ranges inside that text.
+/// One result line: its 0-based row, text without the line ending and
+/// matched byte ranges. Context lines have no ranges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineMatch {
     pub row: usize,
@@ -315,6 +317,9 @@ impl GrepQuery {
     }
 
     fn scan_text(&self, text: &str, remaining: &mut usize) -> (Vec<LineMatch>, bool) {
+        let context = self.options.context;
+        let mut before = std::collections::VecDeque::<(usize, &str)>::new();
+        let mut after = 0;
         let mut lines = Vec::new();
         for (row, raw) in text.split('\n').enumerate() {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
@@ -324,12 +329,30 @@ impl GrepQuery {
             ranges.truncate(*remaining);
             if !ranges.is_empty() {
                 *remaining -= ranges.len();
-                lines.push(LineMatch {
+                lines.extend(before.drain(..).map(|(row, text)| LineMatch {
                     row,
-                    text: line.to_string(),
-                    ranges,
-                });
+                    text: text.to_owned(),
+                    ranges: Vec::new(),
+                }));
+                after = context;
+            } else if more {
+                return (lines, true);
+            } else if after > 0 {
+                after -= 1;
+            } else {
+                if context > 0 {
+                    if before.len() == context {
+                        before.pop_front();
+                    }
+                    before.push_back((row, line));
+                }
+                continue;
             }
+            lines.push(LineMatch {
+                row,
+                text: line.to_owned(),
+                ranges,
+            });
             if more {
                 return (lines, true);
             }
@@ -542,6 +565,47 @@ mod tests {
         let mut o = GrepOptions::default();
         f(&mut o);
         GrepQuery::new(p, o).unwrap()
+    }
+
+    #[test]
+    fn overlapping_context_is_merged_without_adding_matches() {
+        let g = q("hit", |o| o.context = 2);
+        let text = "hit\r\na\r\nb\r\nhit hit\r\nc\r\nd\r\ne\r\nf\r\ng\r\nhit";
+        let lines = g.search_text(text);
+        assert_eq!(
+            lines.iter().map(|l| l.row).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5, 7, 8, 9]
+        );
+        assert_eq!(lines[2].text, "b");
+        assert!(lines[2].ranges.is_empty());
+        assert_eq!(lines[3].ranges, [0..3, 4..7]);
+        let file = FileMatches {
+            path: "text".into(),
+            lines,
+        };
+        assert_eq!(file.count(), 4);
+        assert!(g.still_lists(&file, &text.replace('b', "another line")));
+        assert!(!g.still_lists(&file, &text.replace('b', "new hit")));
+        assert_eq!(g.replace_in_text(text, "x"), Some(text.replace("hit", "x")));
+        assert!(g.search_text("no matches").is_empty());
+    }
+
+    #[test]
+    fn a_page_can_end_in_context_but_never_in_an_unlisted_hit() {
+        let g = q("hit", |o| o.context = 2);
+        let mut remaining = 1;
+        let (lines, more) = g.scan_text("a\nhit\nb\nhit", &mut remaining);
+        assert!(more);
+        assert_eq!(lines.iter().map(|l| l.row).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(remaining, 0);
+        let (lines, more) = g.scan_text("a\nhit", &mut remaining);
+        assert!(lines.is_empty());
+        assert!(more);
+        remaining = 2;
+        let (lines, more) = g.scan_text("hit hit\nb\nc\nd", &mut remaining);
+        assert!(!more);
+        assert_eq!(lines.last().unwrap().text, "c");
+        assert_eq!(remaining, 0);
     }
 
     #[test]
