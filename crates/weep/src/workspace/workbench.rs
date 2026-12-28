@@ -138,9 +138,13 @@ impl Workspace {
     }
 
     /// The Search tool in the panel (`search/jump-to-tool`).
-    pub(super) fn make_search_tool(root: PathBuf, cx: &mut Context<Self>) -> Entity<SearchTool> {
+    pub(super) fn make_search_tool(
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SearchTool> {
         let overrides = Self::overrides(cx);
-        cx.new(|cx| SearchTool::new(root, overrides, cx))
+        cx.new(|cx| SearchTool::new(root, overrides, window, cx))
     }
 
     fn wire_search(&self, instance: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2877,7 +2881,7 @@ impl Workspace {
             sources.pack_groups = self.pack_goto_groups(cx);
         }
         let open_document = self.open_document_fn(cx);
-        let goto = cx.new(|cx| GotoPanel::new(mode, sources, &initial, open_document, cx));
+        let goto = cx.new(|cx| GotoPanel::new(mode, sources, &initial, open_document, window, cx));
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
         self.goto_return = window.focused(cx);
         goto.read(cx).focus_handle(cx).focus(window, cx);
@@ -3272,7 +3276,7 @@ impl Workspace {
     }
 
     fn new_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<SearchTool> {
-        let view = Self::make_search_tool(self.root.clone(), cx);
+        let view = Self::make_search_tool(self.root.clone(), window, cx);
         let instance = view.entity_id().as_u64() as usize;
         self.searches.insert(instance, view.clone());
         self.wire_search(instance, window, cx);

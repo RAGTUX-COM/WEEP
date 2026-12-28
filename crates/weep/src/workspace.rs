@@ -1571,7 +1571,7 @@ impl Workspace {
             Panel::new(layout.bottom, Vec::new(), cx),
             Panel::new(layout.right, Vec::new(), cx),
         ];
-        let search_tool = Self::make_search_tool(root.clone(), cx);
+        let search_tool = Self::make_search_tool(root.clone(), window, cx);
         let repo = weep_git::Repo::discover(&root);
         let git_tool = cx.new(|cx| GitTool::new(repo.clone(), cx));
         let history_tool = cx.new(|cx| HistoryTool::new(repo.clone(), cx));

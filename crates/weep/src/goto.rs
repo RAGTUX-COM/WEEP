@@ -574,6 +574,7 @@ impl GotoPanel {
         sources: GotoSources,
         initial: &str,
         open_document: OpenDocument,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
@@ -590,7 +591,7 @@ impl GotoPanel {
                 i.select_all(cx);
             });
         }
-        cx.subscribe(&input, Self::on_input).detach();
+        cx.subscribe_in(&input, window, Self::on_input).detach();
         let replace = cx.new(|cx| {
             let mut input = TextInput::new("Replace", cx);
             // The popup draws its own prompt cell in the tui skin.
@@ -610,7 +611,7 @@ impl GotoPanel {
             input.pass_tab = true;
             input
         });
-        cx.subscribe(&replace, Self::on_replace_input).detach();
+        cx.subscribe_in(&replace, window, Self::on_input).detach();
         cx.subscribe(&folder, Self::on_scope_input).detach();
         cx.subscribe(&mask, Self::on_scope_input).detach();
         let mut panel = GotoPanel {
@@ -717,16 +718,17 @@ impl GotoPanel {
         cx.notify();
     }
 
-    fn on_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
+    fn on_input(
+        &mut self,
+        field: &Entity<TextInput>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
+            InputEvent::Changed if field == &self.search.replace => self.search.run.cancel_open(),
             InputEvent::Changed => self.refilter(cx),
-            InputEvent::Submit { shift } => {
-                if self.mode == GotoMode::TextSearch && self.rows.is_empty() {
-                    self.search(false, cx);
-                } else {
-                    self.open_selected(*shift, cx);
-                }
-            }
+            InputEvent::Submit { shift } => self.submit(field, *shift, window, cx),
             InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
             // The field passes Tab on (`pass_tab`): `popup_tab` walks.
             InputEvent::Tab { .. } => {}
@@ -794,16 +796,23 @@ impl GotoPanel {
         self.focus_handle(cx).focus(window, cx);
     }
 
-    fn on_replace_input(
+    fn submit(
         &mut self,
-        _: Entity<TextInput>,
-        event: &InputEvent,
+        field: &Entity<TextInput>,
+        split: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event {
-            InputEvent::Submit { shift } => self.open_selected(*shift, cx),
-            InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
-            InputEvent::Tab { .. } | InputEvent::Changed => {}
+        if self.search.run.searching() {
+            self.search
+                .run
+                .open_when_ready(split, field.focus_handle(cx), window, cx, |this| {
+                    &mut this.search.run
+                });
+        } else if self.mode == GotoMode::TextSearch && self.rows.is_empty() {
+            self.search(false, cx);
+        } else {
+            self.open_selected(split, cx);
         }
     }
 
@@ -1359,7 +1368,7 @@ impl GotoPanel {
             debounce,
             cx,
             |this, run, cx| {
-                this.search.run = run;
+                let open = this.search.run.finish(run, cx);
                 this.rows = this.match_rows();
                 if let Some(Location::Hit { path, row, start }) = this.search.resume.take() {
                     this.selected = this
@@ -1372,7 +1381,11 @@ impl GotoPanel {
                 this.scroll.scroll_to_item(this.selected);
                 this.popup_scroll.scroll_to_bottom();
                 this.tui_scroll.reset();
-                this.update_preview(cx);
+                if let Some(split) = open {
+                    this.open_selected(split, cx);
+                } else {
+                    this.update_preview(cx);
+                }
             },
         );
     }

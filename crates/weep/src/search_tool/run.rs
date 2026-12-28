@@ -1,5 +1,5 @@
 use super::Overrides;
-use gpui::{AppContext, Context, Task};
+use gpui::{AnyWindowHandle, App, AppContext, Context, FocusHandle, Subscription, Task, Window};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,11 +12,52 @@ pub(crate) struct SearchRun {
     pub results: Results,
     pub error: Option<String>,
     pending: Option<(Task<()>, Arc<()>)>,
+    open: Option<PendingOpen>,
+}
+
+struct PendingOpen {
+    split: bool,
+    window: AnyWindowHandle,
+    field: FocusHandle,
+    _blur: Subscription,
 }
 
 impl SearchRun {
     pub fn searching(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub fn open_when_ready<T: 'static>(
+        &mut self,
+        split: bool,
+        field: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<T>,
+        run: fn(&mut T) -> &mut Self,
+    ) {
+        let blur = cx.on_blur(&field, window, move |this, _, _| run(this).cancel_open());
+        self.open = Some(PendingOpen {
+            split,
+            window: window.window_handle(),
+            field,
+            _blur: blur,
+        });
+    }
+
+    pub fn cancel_open(&mut self) {
+        self.open = None;
+    }
+
+    pub fn finish(&mut self, result: Self, cx: &mut App) -> Option<bool> {
+        let request = self.open.take();
+        *self = result;
+        let request = request?;
+        // A background window can change its focused field without emitting a blur.
+        let focused = request
+            .window
+            .update(cx, |_, window, _| request.field.is_focused(window))
+            .ok()?;
+        focused.then_some(request.split)
     }
 
     pub fn start<T: 'static>(

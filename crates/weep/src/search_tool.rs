@@ -152,7 +152,12 @@ impl Focusable for SearchTool {
 }
 
 impl SearchTool {
-    pub fn new(root: PathBuf, overrides: Overrides, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        overrides: Overrides,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut field = |placeholder| {
             cx.new(|cx| {
                 let mut field = TextInput::new(placeholder, cx);
@@ -168,7 +173,8 @@ impl SearchTool {
             field.pass_tab = true;
             field
         });
-        cx.subscribe(&query, Self::on_query_input).detach();
+        cx.subscribe_in(&query, window, Self::on_query_input)
+            .detach();
         cx.subscribe(&scope, Self::on_filter_input).detach();
         cx.subscribe(&mask, Self::on_filter_input).detach();
         SearchTool {
@@ -292,40 +298,50 @@ impl SearchTool {
                 if run.error.is_none() && this.history.shown() != Some(text.as_str()) {
                     this.history.record(&text);
                 }
-                this.run = run;
+                let open = this.run.finish(run, cx);
                 let location = this.resume.take();
                 this.tree
                     .rebuild(this.run.results.files(), &this.root, location);
                 this.reveal(cx);
+                if let Some(split) = open {
+                    this.open_hit(split, cx);
+                }
             },
         );
     }
 
-    fn on_query_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
+    fn open_hit(&mut self, split: bool, cx: &mut Context<Self>) {
+        if self.tree.hit_number().is_none() {
+            if !self.tree.advance(self.run.results.files(), true) {
+                return;
+            }
+            self.reveal(cx);
+        }
+        self.open_row(split, false, cx);
+    }
+
+    fn on_query_input(
+        &mut self,
+        field: &Entity<TextInput>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             InputEvent::Changed => {
                 self.history.stop();
                 self.search(true, cx);
             }
-            InputEvent::Submit { shift } => {
-                if self.run.results.is_empty() {
-                    self.search(false, cx);
-                } else {
-                    if self
-                        .tree
-                        .selected()
-                        .and_then(|row| row.position(0))
-                        .is_none()
-                    {
-                        if !self.tree.advance(self.run.results.files(), true) {
-                            return;
-                        }
-                        self.reveal(cx);
-                    }
-                    self.open_row(*shift, false, cx);
-                }
+            InputEvent::Submit { shift } if self.run.searching() => {
+                self.run
+                    .open_when_ready(*shift, field.focus_handle(cx), window, cx, |this| {
+                        &mut this.run
+                    });
             }
-            InputEvent::Tab { .. } | InputEvent::Cancel => {}
+            InputEvent::Submit { .. } if self.run.results.is_empty() => self.search(false, cx),
+            InputEvent::Submit { shift } => self.open_hit(*shift, cx),
+            InputEvent::Cancel => self.run.cancel_open(),
+            InputEvent::Tab { .. } => {}
         }
     }
 
@@ -658,18 +674,14 @@ impl SearchTool {
         if let Some(err) = &self.run.error {
             return (err.clone().into(), theme.text_dangerous);
         }
-        if self.query_text(cx).is_empty() {
+        if self.query.read(cx).is_empty() {
             return ("".into(), theme.line_number);
         }
         if self.run.searching() {
             return ("Searching…".into(), theme.line_number);
         }
         let total = self.run.results.counter();
-        let text = match self
-            .tree
-            .selected()
-            .and_then(|row| row.number(self.tree.occurrence))
-        {
+        let text = match self.tree.hit_number() {
             Some(n) => format!("{n}/{total}"),
             None => total,
         };
@@ -683,7 +695,7 @@ impl SearchTool {
         if self.run.error.is_some() || !self.run.results.is_empty() {
             return None;
         }
-        if self.query_text(cx).is_empty() {
+        if self.query.read(cx).is_empty() {
             Some(EMPTY_QUERY)
         } else if self.run.searching() {
             None

@@ -32,6 +32,10 @@ impl Tree {
         self.selected().map(|_| self.cursor)
     }
 
+    pub fn hit_number(&self) -> Option<usize> {
+        self.selected()?.number(self.occurrence)
+    }
+
     pub fn select(&mut self, index: usize) {
         self.cursor = index.min(self.rows.len().saturating_sub(1));
         self.occurrence = 0;
@@ -209,15 +213,20 @@ mod tests {
         let mut tree = Tree::default();
         tree.layout.context = true;
         tree.rebuild(&files, root, None);
+        assert_eq!(tree.hit_number(), None);
+        tree.select(1);
+        assert_eq!(tree.hit_number(), None);
         for expected in [(2, 0), (2, 1), (5, 0), (5, 1), (2, 0)] {
             assert!(tree.advance(&files, true));
             assert_eq!((tree.cursor, tree.occurrence), expected);
         }
+        assert_eq!(tree.hit_number(), Some(1));
         for expected in [(5, 1), (5, 0), (2, 1)] {
             assert!(tree.advance(&files, false));
             assert_eq!((tree.cursor, tree.occurrence), expected);
         }
         let at = tree.location(&files);
+        assert_eq!(tree.hit_number(), Some(2));
         tree.layout.context = false;
         tree.rebuild(&files, root, at);
         assert!(matches!(
