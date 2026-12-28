@@ -3319,6 +3319,10 @@ scaled_metrics!(
 
 impl Global for Metrics {}
 
+fn snap_at(scale: f32) -> impl Fn(f32) -> f32 {
+    move |length: f32| (length * scale).round() / scale
+}
+
 impl Metrics {
     pub fn set_ui_scale(&self, window: &mut Window) {
         let size = if cfg!(target_os = "windows") {
@@ -3410,14 +3414,14 @@ impl Metrics {
     }
 
     fn windows_panel_field(&mut self, scale: f32) {
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         self.icon_size = snap(self.icon_size);
         self.panel_pad_x = snap(self.panel_pad_x);
         self.find_bar_pad_left = (snap(self.find_bar_pad_left) - self.control_border).max(0.);
     }
 
     fn windows_git(mut self, scale: f32) -> Self {
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         self.windows_panel_field(scale);
         let row_left = snap(self.island_margin) + self.panel_pad_x;
         let column = |offset| {
@@ -3433,7 +3437,7 @@ impl Metrics {
     }
 
     fn windows_search(mut self, scale: f32) -> Self {
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         let inset = snap(metrics::SEARCH_TOOL_BUTTON_INSET * self.zoom);
         let icon_pitch = snap(self.search_tool_button_width);
         let left = self.island_margin + self.panel_pad_x;
@@ -3484,7 +3488,7 @@ impl Metrics {
     }
 
     fn windows_selector(mut self, scale: f32) -> Self {
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         let gap = snap(self.goto_row_pitch - self.goto_row_height);
         self.goto_row_height = snap(self.goto_row_height);
         self.goto_row_pitch = self.goto_row_height + gap;
@@ -3494,7 +3498,7 @@ impl Metrics {
     }
 
     fn windows_file_tree(mut self, scale: f32) -> Self {
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         // A 3 px gap has a different leading inset at 130% and 150%.
         self.tree_row_wash = snap(self.tree_row_wash);
         self.tree_row_height = self.tree_row_wash + snap(2. * self.tree_row_inset);
@@ -3513,7 +3517,7 @@ impl Metrics {
 
     fn windows_menu(mut self, scale: f32) -> Self {
         // GPUI rounds each pad individually when laying out the rows.
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         self.popup_pad = snap(self.popup_pad);
         self.icon_size = snap(self.icon_size);
         self.menu_row_pad_x = snap(self.menu_row_pad_x);
@@ -3542,7 +3546,7 @@ impl Metrics {
     }
 
     fn windows_controls(mut self, scale: f32) -> Self {
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         let space = snap(self.git_row - self.checkbox);
         self.checkbox = snap(self.checkbox);
         self.git_row = self.checkbox + space;
@@ -3601,7 +3605,7 @@ impl Metrics {
     }
 
     pub(crate) fn windows_field_dialog(mut self, scale: f32) -> Self {
-        let snap = |value: f32| (value * scale).round() / scale;
+        let snap = snap_at(scale);
         let inset = snap(metrics::DIALOG_FORM_INSET * self.zoom);
         self.dialog_pad = (inset - 1.).max(0.); // The frame sits inside the inset.
         self.dialog_title_gap = inset;
@@ -3630,7 +3634,7 @@ impl Metrics {
     }
 
     fn windows_settings(mut self, scale: f32) -> Self {
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         let edge = self.control_border - metrics::CONTROL_BORDER;
         if scale == 1. {
             let pad = (snap(8. * self.zoom) - self.control_border).max(0.);
@@ -3673,7 +3677,7 @@ impl Metrics {
     // The 40 px header includes the gap above the field. The tab is an
     // icon with two independently rounded insets. An odd pixel goes above it.
     fn windows_tabs(mut self, scale: f32) -> Self {
-        let snap = |length: f32| (length * scale).round() / scale;
+        let snap = snap_at(scale);
         let bar = snap(self.editor_tab_bar_height);
         let height = snap(self.icon_size) + 2. * snap(self.panel_tab_pad_x);
         let top = (((bar - height) * scale).round() / 2.).ceil() / scale;

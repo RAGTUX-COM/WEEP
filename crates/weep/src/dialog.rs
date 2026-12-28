@@ -293,16 +293,7 @@ impl ConfirmDialog {
     }
 }
 
-/// Fleet's disabled secondary button (the Git tool's Continue while a
-/// conflict is left, "Merge Simple Changes" with none): no fill, a 1 px
-/// `button.secondary.border.disabled` border, the label in
-/// `button.secondary.text.disabled`; it takes no click.
-pub(crate) fn disabled_button(
-    id: impl Into<ElementId>,
-    label: SharedString,
-    theme: &Theme,
-    m: &Metrics,
-) -> gpui::Stateful<gpui::Div> {
+fn button_base(id: impl Into<ElementId>, m: &Metrics) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .h(px(m.button_height))
@@ -314,9 +305,22 @@ pub(crate) fn disabled_button(
         .justify_center()
         .rounded(px(m.button_radius))
         .border(px(m.control_border))
+        .whitespace_nowrap()
+}
+
+/// Fleet's disabled secondary button (the Git tool's Continue while a
+/// conflict is left, "Merge Simple Changes" with none): no fill, a 1 px
+/// `button.secondary.border.disabled` border, the label in
+/// `button.secondary.text.disabled`; it takes no click.
+pub(crate) fn disabled_button(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<gpui::Div> {
+    button_base(id, m)
         .border_color(theme.button_secondary_border_disabled)
         .text_color(theme.button_secondary_text_disabled)
-        .whitespace_nowrap()
         .child(label)
 }
 
@@ -370,20 +374,10 @@ pub(crate) fn button_frame(
             theme.button_dangerous_focus_outline,
         ),
     };
-    div()
-        .id(id)
-        .h(px(m.button_height))
-        .px(px(m.text_button_pad_x + m.button_pad_x))
-        .font_weight(crate::theme::UI_LABEL_WEIGHT)
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(m.button_radius))
+    button_base(id, m)
         .cursor_pointer()
         .bg(bg)
         .text_color(text)
-        .border(px(m.control_border))
         .border_color(if focused { focus_border } else { border })
         .when(focused, |d| {
             d.relative().child(focus_ring(
@@ -394,7 +388,6 @@ pub(crate) fn button_frame(
             ))
         })
         .hover(move |s| s.bg(bg_hovered))
-        .whitespace_nowrap()
 }
 
 pub fn check_box(on: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
