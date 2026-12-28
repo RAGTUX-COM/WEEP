@@ -29,7 +29,7 @@ use crate::tooltip::Tooltip;
 use gpui::{
     deferred, div, point, prelude::*, px, uniform_list, AnyElement, App, BoxShadow, Context, Div,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    PathPromptOptions, SharedString, Stateful, UniformListScrollHandle, Window,
+    PathPromptOptions, ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -128,9 +128,9 @@ pub struct SearchTool {
     /// The open documents' current text, searched instead of the disk's.
     overrides: Overrides,
     focus_handle: FocusHandle,
+    fields_scroll: ScrollHandle,
     scroll: UniformListScrollHandle,
-    /// The tui skin's body in whole cells, as last laid out.
-    tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
+    size: Rc<std::cell::Cell<gpui::Size<gpui::Pixels>>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
     tui_bars: crate::skin::FrameBars,
     /// The tui skin's first shown result: the results scroll by whole rows (rule 6).
@@ -192,8 +192,9 @@ impl SearchTool {
             replace_all_focus: cx.focus_handle(),
             sliders_focus: cx.focus_handle(),
             more_focus: cx.focus_handle(),
+            fields_scroll: ScrollHandle::new(),
             scroll: UniformListScrollHandle::new(),
-            tui_grid: Rc::default(),
+            size: Rc::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             tui_reveal: None,
@@ -595,7 +596,22 @@ impl SearchTool {
     }
 
     fn body(&self, cx: &mut Context<Self>) -> Div {
+        let size = self.size.clone();
+        let measure = gpui::canvas(
+            move |bounds, window, _| {
+                if size.replace(bounds.size) != bounds.size {
+                    skin::redraw(window);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         crate::list::keys(div(), cx)
+            .relative()
+            .child(measure)
             .key_context(crate::list::context("SearchTool"))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::focus_next))
@@ -894,13 +910,12 @@ impl Render for SearchTool {
         let theme = cx.global::<Theme>().clone();
         let m = Metrics::for_search(window, cx);
         let entity = cx.entity();
-        let focused = |input: &Entity<TextInput>| input.read(cx).is_focused(window);
-        let (query_focused, replace_focused, scope_focused, mask_focused) = (
-            focused(&self.query),
-            focused(&self.replace),
-            focused(&self.scope),
-            focused(&self.mask),
-        );
+        let input_frame = |input: &Entity<TextInput>| {
+            let input = input.read(cx);
+            frame(input.is_focused(window), window, &theme, &m)
+                .relative()
+                .child(crate::focus_cycle::reveal(&input.focus_handle(cx)))
+        };
         let toggle_focus = self.toggle_focus.clone();
         let toggle = |id, label, on, which: Toggle| {
             let entity = entity.clone();
@@ -976,49 +991,51 @@ impl Render for SearchTool {
                     .children(lead),
             )
         };
-        let query_row = field_row(Some(chevron.into_any_element())).child(
-            frame(query_focused, window, &theme, &m)
-                .h(px(m.search_query_height))
-                .pr(px(m.search_query_pad_right))
-                .child(div().flex_1().min_w_0().h_full().child(self.query.clone()))
-                .child(div().w(px(m.find_bar_separator_gap_left)).flex_shrink_0())
-                .child(toggle(
-                    "search-case",
-                    "weep/match-case",
-                    self.case_sensitive,
-                    Toggle::Case,
-                ))
-                .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                .child(toggle(
-                    "search-word",
-                    "weep/whole-word",
-                    self.whole_word,
-                    Toggle::Word,
-                ))
-                .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                .child(toggle(
-                    "search-regex",
-                    "weep/regex",
-                    self.regex,
-                    Toggle::Regex,
-                )),
-        );
+        let query_row = field_row(Some(chevron.into_any_element()))
+            .flex_shrink_0()
+            .child(
+                input_frame(&self.query)
+                    .h(px(m.search_query_height))
+                    .pr(px(m.search_query_pad_right))
+                    .child(div().flex_1().min_w_0().h_full().child(self.query.clone()))
+                    .child(div().w(px(m.find_bar_separator_gap_left)).flex_shrink_0())
+                    .child(toggle(
+                        "search-case",
+                        "weep/match-case",
+                        self.case_sensitive,
+                        Toggle::Case,
+                    ))
+                    .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
+                    .child(toggle(
+                        "search-word",
+                        "weep/whole-word",
+                        self.whole_word,
+                        Toggle::Word,
+                    ))
+                    .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
+                    .child(toggle(
+                        "search-regex",
+                        "weep/regex",
+                        self.regex,
+                        Toggle::Regex,
+                    )),
+            );
         let replace_row = self.replace_mode.then(|| {
             let all = entity.clone();
             let extra = self.replace.read(cx).visible_lines() - 1;
             let height =
                 m.search_query_height + extra as f32 * crate::input::multiline_line_height(&m);
             field_row(None)
+                .h(px(height))
+                .min_h(px(m.search_query_height))
                 .child(
-                    frame(replace_focused, window, &theme, &m)
-                        .h(px(height))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .child(self.replace.clone()),
-                        ),
+                    input_frame(&self.replace).h_full().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.replace.clone()),
+                    ),
                 )
                 .child(div().w(px(m.search_replace_all_gap)).flex_shrink_0())
                 .child({
@@ -1056,8 +1073,8 @@ impl Render for SearchTool {
         });
         let scope_row = self.scope_on.then(|| {
             let pick = entity.clone();
-            field_row(None).child(
-                frame(scope_focused, window, &theme, &m)
+            field_row(None).flex_shrink_0().child(
+                input_frame(&self.scope)
                     .h(px(m.search_filter_height))
                     .child(div().flex_1().min_w_0().h_full().child(self.scope.clone()))
                     .child(
@@ -1079,8 +1096,8 @@ impl Render for SearchTool {
             )
         });
         let mask_row = self.mask_on.then(|| {
-            field_row(None).child(
-                frame(mask_focused, window, &theme, &m)
+            field_row(None).flex_shrink_0().child(
+                input_frame(&self.mask)
                     .h(px(m.search_filter_height))
                     .child(div().flex_1().min_w_0().h_full().child(self.mask.clone())),
             )
@@ -1137,7 +1154,8 @@ impl Render for SearchTool {
                 })
         };
         let counter_row = div()
-            .mt(px(m.search_counter_top))
+            .mt(px(m.search_counter_top - m.search_field_gap))
+            .flex_shrink_0()
             .h(px(m.search_counter_row))
             .pl(px(m.panel_pad_x - m.search_tool_chevron_x))
             .flex()
@@ -1192,31 +1210,42 @@ impl Render for SearchTool {
         .track_scroll(&self.scroll)
         .size_full();
         let empty = self.empty_text(cx);
+        // Keep a file name and its first hit visible as the replacement
+        // grows. Even a shallow panel leaves room for one focused field.
+        let field =
+            m.search_filter_height.max(m.search_query_height) + m.search_tool_top + m.focus_outline;
+        let space = f32::from(self.size.get().height) - field - m.search_results_top;
+        let results = space.clamp(m.search_result_row, 2. * m.search_result_row);
+        let fields = div()
+            .id("search-fields")
+            .pl(px(m.search_tool_chevron_x))
+            .pr(px(m.panel_pad_x))
+            .pt(px(m.search_tool_top))
+            .flex()
+            .flex_col()
+            .gap(px(m.search_field_gap))
+            .child(query_row)
+            .children(replace_row)
+            .children(scope_row)
+            .children(mask_row)
+            .child(counter_row);
         self.body(cx)
             .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .flex()
             .flex_col()
+            .child(crate::focus_cycle::scrolls(&self.fields_scroll))
             .child(
-                div()
-                    .flex_shrink_0()
-                    .pl(px(m.search_tool_chevron_x))
-                    .pr(px(m.panel_pad_x))
-                    .pt(px(m.search_tool_top))
-                    .flex()
-                    .flex_col()
-                    .gap(px(m.search_field_gap))
-                    .child(query_row)
-                    .children(replace_row)
-                    .children(scope_row)
-                    .children(mask_row),
+                crate::scrollbar::scrolling_list(fields, &self.fields_scroll)
+                    .min_h(px(field))
+                    .child(crate::scrollbar::scrollbar(
+                        "search-fields-scrollbar",
+                        &self.fields_scroll,
+                        m.scrollbar_thumb,
+                        &theme,
+                        &m,
+                    )),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .pl(px(m.search_tool_chevron_x))
-                    .pr(px(m.panel_pad_x))
-                    .child(counter_row),
-            )
+            .child(crate::focus_cycle::scrolls_end())
             .child(
                 div()
                     .when(cfg!(windows), |d| {
@@ -1228,7 +1257,7 @@ impl Render for SearchTool {
                     })
                     .relative()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(px(results))
                     .mt(px(m.search_results_top))
                     .px(px(m.panel_pad_x))
                     .overflow_hidden()
@@ -1273,26 +1302,26 @@ const TUI_MENU_LABEL: usize = 10;
 const TUI_SLIDERS: &str = "[≡]";
 
 impl SearchTool {
-    /// The tool in the tui skin: the find and replace fields, and the folder
-    /// and mask fields its filters turn on, as rows with their labels in a
-    /// fixed column and the toggles after the query; a rule with the count
-    /// set in and `[≡]` (the sliders menu) at its right end, the menu's
-    /// two groups of checks as rows under it while open; then the results
-    /// as a tree with
-    /// the Files tool's guides. Everything is whole cells.
     /// The scroll bars this view's lists set on its island's frame.
     pub fn tui_bars(&self) -> crate::skin::FrameBars {
         self.tui_bars.clone()
     }
 
-    fn tui_heading_rows(&self, cx: &App) -> usize {
-        2 + if self.replace_mode {
-            self.replace.read(cx).visible_lines()
-        } else {
-            0
-        } + self.scope_on as usize
-            + self.mask_on as usize
-            + 2 * self.menu_open as usize
+    fn tui_fixed_rows(&self) -> usize {
+        2 + self.scope_on as usize + self.mask_on as usize + 2 * self.menu_open as usize
+    }
+
+    fn tui_replace_rows(&self, fit: usize, cx: &App) -> usize {
+        if !self.replace_mode {
+            return 0;
+        }
+        let room = fit.saturating_sub(self.tui_fixed_rows() + 2);
+        self.replace.read(cx).visible_lines().min(room.max(1))
+    }
+
+    fn tui_page_rows(&self, fit: usize, cx: &App) -> usize {
+        fit.saturating_sub(self.tui_fixed_rows() + self.tui_replace_rows(fit, cx))
+            .max(1)
     }
 
     fn render_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1300,14 +1329,16 @@ impl SearchTool {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let cell = Cell::current(cx);
-        let cols = self.tui_grid.get().0;
+        let cols = Cell::fit(self.size.get().width, cell.w);
+        let fit = Cell::fit(self.size.get().height, cell.h);
+        let replace_rows = self.tui_replace_rows(fit, cx);
         let entity = cx.entity();
         let field = |label: &'static str,
                      chevron: Option<gpui::AnyElement>,
                      input: Entity<TextInput>,
                      focused: bool| {
             div()
-                .h(cell.rows(input.read(cx).visible_lines()))
+                .h(px(cell.h))
                 .w_full()
                 .flex()
                 .flex_shrink_0()
@@ -1323,6 +1354,15 @@ impl SearchTool {
                         })
                         .child(SharedString::from(format!(" {label}"))),
                 )
+                .when(input.read(cx).is_multiline(), |d| {
+                    d.child(
+                        div()
+                            .w(px(cell.w))
+                            .flex_shrink_0()
+                            .text_color(theme.input_focus_border)
+                            .when(focused, |d| d.child("›")),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
@@ -1332,9 +1372,6 @@ impl SearchTool {
                         .child(input),
                 )
         };
-        // Tab's stops (`focus_stops`) are tracked here as in the Fleet
-        // branch, the focused one filled; untracked, Tab from the field put
-        // the focus on a handle no element held and the keys went nowhere.
         let toggle_focus = self.toggle_focus.clone();
         let toggle = |id: &'static str, label: &'static str, on: bool, which: Toggle| {
             let entity = entity.clone();
@@ -1411,6 +1448,7 @@ impl SearchTool {
                 self.replace.clone(),
                 self.replace.read(cx).is_focused(window),
             )
+            .h(cell.rows(replace_rows))
             .child(gap())
             .child({
                 if !self.run.results.can_replace_all() {
@@ -1566,15 +1604,9 @@ impl SearchTool {
                 )),
             ]
         });
-        let above = self.tui_heading_rows(cx);
         let all_rows = &self.tree.rows;
         let total = all_rows.len();
-        let fit = self.tui_grid.get().1;
-        let visible = if fit == 0 {
-            total
-        } else {
-            fit.saturating_sub(above).max(1)
-        };
+        let visible = self.tui_page_rows(fit, cx);
         let reveal = self.tui_reveal.take();
         if let Some(ix) = reveal {
             let top = self.tui_scroll.top;
@@ -1609,13 +1641,11 @@ impl SearchTool {
             .collect();
         let empty = self.empty_text(cx);
         self.body(cx)
-            .relative()
             .flex()
             .flex_col()
             .font_family(theme.mono_font.clone())
             .text_size(px(cell.font_size))
             .line_height(px(cell.h))
-            .child(skin::measure(cell, &self.tui_grid))
             .child(query_row)
             .children(replace_row)
             .children(scope_row)
@@ -1666,12 +1696,8 @@ impl crate::list::ListKeys for SearchTool {
     }
     fn list_page(&self, window: &Window, cx: &App) -> usize {
         if Skin::current(cx) == Skin::Tui {
-            return self
-                .tui_grid
-                .get()
-                .1
-                .saturating_sub(self.tui_heading_rows(cx))
-                .max(1);
+            let fit = Cell::fit(self.size.get().height, Cell::current(cx).h);
+            return self.tui_page_rows(fit, cx);
         }
         let height = self.scroll.0.borrow().base_handle.bounds().size.height;
         (f32::from(height) / Metrics::for_search(window, cx).search_result_row)
