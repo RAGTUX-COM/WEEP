@@ -388,8 +388,7 @@ impl Tool {
     }
 }
 
-/// A tool's tab in a panel. Most tools are one of a kind; terminals are
-/// many, told apart by `instance` (M5).
+/// A tool's tab in a panel. Searches, terminals and runs have one `instance` per tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolTab {
     pub tool: Tool,
@@ -399,6 +398,14 @@ pub struct ToolTab {
 impl ToolTab {
     fn single(tool: Tool) -> ToolTab {
         ToolTab { tool, instance: 0 }
+    }
+
+    fn extra_search(&self) -> bool {
+        self.tool == Tool::Search && self.instance != 0
+    }
+
+    fn matches_jump(&self, tool: Tool) -> bool {
+        self.tool == tool && !self.extra_search()
     }
 }
 
@@ -1310,7 +1317,7 @@ pub struct Workspace {
     /// The docked tab holding the keyboard focus: the active tab then.
     docked_active: Option<usize>,
     /// M3: the Search tool, the notifications, the popups and their state.
-    search_tool: Entity<SearchTool>,
+    searches: std::collections::HashMap<usize, Entity<SearchTool>>,
     git_tool: Entity<GitTool>,
     history_tool: Entity<HistoryTool>,
     revision_request: u64,
@@ -1669,7 +1676,7 @@ impl Workspace {
             docked: Vec::new(),
             next_docked: 0,
             docked_active: None,
-            search_tool,
+            searches: [(0, search_tool)].into(),
             git_tool,
             history_tool,
             revision_request: 0,
@@ -2231,7 +2238,10 @@ impl Workspace {
     fn active_focus_handle(&self, cx: &App) -> FocusHandle {
         let pane = self.panes.get(self.active_pane);
         let tab = pane.and_then(Pane::active_tab);
-        match focus_rest(tab.is_some(), self.panel_showing(Tool::Files).is_some()) {
+        match focus_rest(
+            tab.is_some(),
+            self.panel_showing(ToolTab::single(Tool::Files)).is_some(),
+        ) {
             FocusRest::Tab => tab.map(|tab| match &tab.view {
                 TabView::Diff(diff) => diff.read(cx).tab_focus(cx),
                 _ => tab.focus_handle(cx),
@@ -2242,12 +2252,12 @@ impl Workspace {
         .unwrap_or_else(|| self.file_tree.read(cx).focus_handle(cx))
     }
 
-    fn panel_showing(&self, tool: Tool) -> Option<&Half> {
+    fn panel_showing(&self, tab: ToolTab) -> Option<&Half> {
         self.panels
             .iter()
             .filter(|panel| panel.open)
             .flat_map(|panel| &panel.halves)
-            .find(|half| half.tools.get(half.active).is_some_and(|t| t.tool == tool))
+            .find(|half| half.tools.get(half.active) == Some(&tab))
     }
 
     fn focus_editor_now(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3740,16 +3750,15 @@ impl Workspace {
             return;
         }
         // A tool dragged among the editor's tabs is shown there.
-        if let Some((p, ix)) = self.hosted_tool(|t| t.tool == tool) {
+        if let Some((p, ix)) = self.hosted_tool(|t| t.matches_jump(tool)) {
             self.chooser = None;
             self.activate_tab(p, ix, window, cx);
             return;
         }
-        // A tool already open stays in the panel (and the half) the user
-        // put it in: there is one view of each.
+        // An open tool stays in the panel and half the user picked.
         let side = self.side_showing(tool).unwrap_or(side);
         let panel = self.panel_mut(side);
-        let ix = match panel.seek(|t| t.tool == tool) {
+        let ix = match panel.seek(|t| t.matches_jump(tool)) {
             Some(ix) => ix,
             None => {
                 panel.tools.push(ToolTab::single(tool));
@@ -3764,11 +3773,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The panel with a tab of `tool`, if any.
+    /// The panel with the main tab of `tool`, if any.
     fn side_showing(&self, tool: Tool) -> Option<Side> {
         self.panels
             .iter()
-            .position(|p| p.all_tools().any(|t| t.tool == tool))
+            .position(|p| p.all_tools().any(|t| t.matches_jump(tool)))
             .map(|ix| Side::ALL[ix])
     }
 
@@ -5190,7 +5199,7 @@ impl Workspace {
     ) -> gpui::AnyElement {
         match tab.tool {
             Tool::Files => self.file_tree.clone().into_any_element(),
-            Tool::Search => self.search_tool.clone().into_any_element(),
+            Tool::Search => self.searches[&tab.instance].clone().into_any_element(),
             Tool::Git => self.git_tool.clone().into_any_element(),
             Tool::History => self.history_tool.clone().into_any_element(),
             // M10: the history lane.
@@ -5759,7 +5768,7 @@ impl Workspace {
         // beside their rows, the thumb in whole rows.
         let bars = match tab.map(|t| t.tool) {
             Some(Tool::Files) => Some(self.file_tree.read(cx).tui_bars()),
-            Some(Tool::Search) => Some(self.search_tool.read(cx).tui_bars()),
+            Some(Tool::Search) => tab.map(|tab| self.searches[&tab.instance].read(cx).tui_bars()),
             Some(Tool::Git) => Some(self.git_tool.read(cx).tui_bars()),
             Some(Tool::History) => Some(self.history_tool.read(cx).tui_bars()),
             Some(Tool::Snapshots) => Some(self.history.snapshots.read(cx).shell().tui_bars()),
@@ -7609,6 +7618,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::find_in_path))
             .on_action(cx.listener(Self::replace_in_path))
             .on_action(cx.listener(Self::search_jump_to_tool))
+            .on_action(cx.listener(Self::search_new_tool))
             .on_action(cx.listener(Self::files_jump_to_tool))
             .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::toggle_hidden_files))
@@ -7950,7 +7960,21 @@ fn one_per_document<View, Id: PartialEq>(views: impl Iterator<Item = (View, Id)>
 
 #[cfg(test)]
 mod chooser_order_tests {
-    use super::{by_title, Tool, ToolTitles};
+    use super::{by_title, Tool, ToolTab, ToolTitles};
+
+    #[test]
+    fn search_jump_finds_the_main_tab_even_after_reordering() {
+        let extra = ToolTab {
+            tool: Tool::Search,
+            instance: 1,
+        };
+        let primary = ToolTab::single(Tool::Search);
+        let mut tabs = vec![extra, ToolTab::single(Tool::Files), primary];
+        let search = |t: &ToolTab| t.matches_jump(Tool::Search);
+        assert_eq!(tabs.iter().position(search), Some(2));
+        tabs.pop();
+        assert_eq!(tabs.iter().position(search), None);
+    }
 
     #[test]
     fn the_build_tools_tool_stands_where_its_name_sorts() {

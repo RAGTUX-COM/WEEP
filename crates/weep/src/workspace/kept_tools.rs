@@ -31,10 +31,11 @@ impl Workspace {
         })
     }
 
-    /// The tab's name in `layout.json`; none for a debuggee's terminal,
-    /// which ran one command.
+    /// Extra searches and one-shot debug terminals only live in this window.
     fn kept_name(&self, tab: ToolTab) -> Option<&'static str> {
-        if tab.tool == Tool::Terminal && self.debuggee_terminals.contains(&tab.instance) {
+        if tab.extra_search()
+            || (tab.tool == Tool::Terminal && self.debuggee_terminals.contains(&tab.instance))
+        {
             return None;
         }
         tab.tool.saved_name()

@@ -165,6 +165,7 @@ actions!(
         FindInPath,
         ReplaceInPath,
         SearchJumpToTool,
+        SearchNewTool,
         FilesJumpToTool,
         NewFolder,
         ToggleHiddenFiles,

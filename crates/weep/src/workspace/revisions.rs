@@ -28,8 +28,12 @@ struct Preview {
     history: bool,
 }
 
-fn preview_source(pin: bool, history: bool) -> Option<Tool> {
-    (!pin).then_some(if history { Tool::History } else { Tool::Git })
+fn preview_source(pin: bool, history: bool) -> Option<ToolTab> {
+    (!pin).then_some(ToolTab::single(if history {
+        Tool::History
+    } else {
+        Tool::Git
+    }))
 }
 
 fn initial_commit_path(path: Option<PathBuf>, diff: &RevisionDiff) -> Option<PathBuf> {

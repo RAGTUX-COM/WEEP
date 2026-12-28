@@ -1513,7 +1513,7 @@ impl Workspace {
     pub(super) fn show_docked(
         &mut self,
         id: EntityId,
-        preview_from: Option<Tool>,
+        preview_from: Option<ToolTab>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some((side, h, ix)) = self.docked_place(id) else {

@@ -56,9 +56,9 @@ impl Workspace {
                 .unwrap_or_else(|| Tool::Run.label().into()),
             // M10: Fleet's Search tab takes the query for its title.
             Tool::Search => self
-                .search_tool
-                .read(cx)
-                .tab_title(cx)
+                .searches
+                .get(&tab.instance)
+                .and_then(|view| view.read(cx).tab_title(cx))
                 .unwrap_or_else(|| Tool::Search.label().into()),
             // An editor tab dropped on a panel: the file's name.
             Tool::Docked => self
@@ -76,7 +76,7 @@ impl Workspace {
         Some(match tab.tool {
             Tool::Files => self.file_tree.read(cx).focus_handle(cx),
             // M10: the Search tool's field, as Fleet's on opening.
-            Tool::Search => self.search_tool.read(cx).query.read(cx).focus_handle(cx),
+            Tool::Search => self.searches.get(&tab.instance)?.read(cx).focus_handle(cx),
             Tool::Terminal => self.terminal_view(tab.instance)?.read(cx).focus_handle(cx),
             Tool::Run => self.run_view(tab.instance)?.read(cx).focus_handle(cx),
             // M8: the debugger tools take the keys themselves.
@@ -142,6 +142,9 @@ impl Workspace {
         }
         if tab.tool == Tool::Run {
             self.drop_run(tab.instance, cx);
+        }
+        if tab.extra_search() {
+            self.searches.remove(&tab.instance);
         }
         // The Python pack: a console's process goes with its tab (F#
         // Interactive's too).

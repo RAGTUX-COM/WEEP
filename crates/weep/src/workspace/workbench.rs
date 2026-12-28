@@ -143,6 +143,19 @@ impl Workspace {
         cx.new(|cx| SearchTool::new(root, overrides, cx))
     }
 
+    fn wire_search(&self, instance: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &self.searches[&instance];
+        let tab = ToolTab {
+            tool: Tool::Search,
+            instance,
+        };
+        cx.subscribe_in(view, window, move |this, _, event, window, cx| {
+            this.on_search_tool_event(tab, event, window, cx)
+        })
+        .detach();
+        cx.observe(view, |_, _, cx| cx.notify()).detach();
+    }
+
     /// Wires the M3 entities once the workspace exists.
     pub(super) fn init_workbench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // M10: the Notifications popup closes when the focus leaves it.
@@ -150,11 +163,7 @@ impl Workspace {
             this.notifications_blurred(window, cx)
         })
         .detach();
-        let search_tool = self.search_tool.clone();
-        cx.subscribe_in(&search_tool, window, Self::on_search_tool_event)
-            .detach();
-        // The Search tab's title is the query (M10).
-        cx.observe(&search_tool, |_, _, cx| cx.notify()).detach();
+        self.wire_search(0, window, cx);
         let git_tool = self.git_tool.clone();
         cx.subscribe_in(
             &git_tool,
@@ -315,18 +324,12 @@ impl Workspace {
         self.file_tree.update(cx, |tree, cx| tree.reload(cx));
         self.refresh_git(cx);
         self.reindex(cx);
-        // A search reads the open documents' unsaved text through the
-        // workspace (`Workspace::overrides`), which cannot be read while it
-        // is being updated, as it is here: both searches run again once
-        // this update is over.
-        let search_tool = self.search_tool.clone();
-        let goto = self.goto.clone();
-        cx.defer(move |cx| {
-            search_tool.update(cx, |tool, cx| tool.refresh(cx));
-            if let Some(goto) = goto {
-                goto.update(cx, |g, cx| g.refresh(cx));
-            }
-        });
+        for view in self.searches.values() {
+            view.update(cx, |tool, cx| tool.invalidate(cx));
+        }
+        if let Some(goto) = &self.goto {
+            goto.update(cx, |g, cx| g.refresh(cx));
+        }
         self.todo_files_changed(cx); // M12
     }
 
@@ -988,7 +991,7 @@ impl Workspace {
 
     fn show_changed_files(&mut self, file: Option<PathBuf>, preview: bool, cx: &mut Context<Self>) {
         self.begin_revision(cx);
-        let preview_from = preview.then_some(Tool::Git);
+        let preview_from = preview.then_some(ToolTab::single(Tool::Git));
         // The tab dropped on a panel is shown there: there is one.
         if let Some((id, view)) = self.docked_changed_files(cx) {
             if self.show_docked(id, preview_from, cx) {
@@ -1011,14 +1014,14 @@ impl Workspace {
     }
 
     // A preview must leave its list visible. Enter can replace the list.
-    pub(super) fn can_show_from(&self, preview_from: Option<Tool>, target: usize) -> bool {
-        let Some(tool) = preview_from else {
+    pub(super) fn can_show_from(&self, preview_from: Option<ToolTab>, target: usize) -> bool {
+        let Some(tab) = preview_from else {
             return true;
         };
-        if let Some(half) = self.panel_showing(tool) {
+        if let Some(half) = self.panel_showing(tab) {
             return half.id != target;
         }
-        self.hosted_tool(|t| t.tool == tool)
+        self.hosted_tool(|t| *t == tab)
             .is_some_and(|(p, ix)| self.panes[p].active == Some(ix) && self.panes[p].id != target)
     }
 
@@ -1044,7 +1047,7 @@ impl Workspace {
         p: usize,
         ix: usize,
         view: &Entity<DiffView>,
-        preview_from: Option<Tool>,
+        preview_from: Option<ToolTab>,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.can_show_from(preview_from, self.panes[p].id) {
@@ -3255,9 +3258,47 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.choose_tool(Side::Left, Tool::Search, window, cx);
-        self.search_tool
-            .update(cx, |tool, cx| tool.show(false, None, window, cx));
+        self.searches[&0].update(cx, |tool, cx| tool.select_query(cx));
     }
+
+    pub(super) fn search_new_tool(
+        &mut self,
+        _: &SearchNewTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_search(window, cx);
+    }
+
+    fn new_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<SearchTool> {
+        let view = Self::make_search_tool(self.root.clone(), cx);
+        let instance = view.entity_id().as_u64() as usize;
+        self.searches.insert(instance, view.clone());
+        self.wire_search(instance, window, cx);
+        let side = self.side_showing(Tool::Search).unwrap_or(Side::Left);
+        let panel = self.panel_mut(side);
+        panel.seek(|t| t.matches_jump(Tool::Search));
+        let ix = panel
+            .tools
+            .iter()
+            .rposition(|t| t.tool == Tool::Search)
+            .map_or(panel.tools.len(), |i| i + 1);
+        panel.tools.insert(
+            ix,
+            ToolTab {
+                tool: Tool::Search,
+                instance,
+            },
+        );
+        panel.active = ix;
+        panel.open = true;
+        self.chooser = None;
+        self.focus_tool_tab(side, ix, window, cx);
+        self.save_layout();
+        cx.notify();
+        view
+    }
+
     pub(super) fn files_jump_to_tool(
         &mut self,
         _: &FilesJumpToTool,
@@ -3835,7 +3876,7 @@ impl Workspace {
 
     fn on_search_tool_event(
         &mut self,
-        _: &Entity<SearchTool>,
+        tab: ToolTab,
         event: &SearchToolEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3858,13 +3899,13 @@ impl Workspace {
                     .find(|(_, tab)| tab.path(cx).as_deref() == Some(path.as_path()))
                     .and_then(|(_, tab)| tab.editor().cloned());
                 if let Some(editor) = docked {
-                    if self.show_docked(editor.entity_id(), Some(Tool::Search), cx) {
+                    if self.show_docked(editor.entity_id(), Some(tab), cx) {
                         editor.update(cx, select);
                     }
                     return;
                 }
                 let pane = self.find_tab(path, cx).map_or(self.active_pane, |(p, _)| p);
-                if self.can_show_from(Some(Tool::Search), self.panes[pane].id) {
+                if self.can_show_from(Some(tab), self.panes[pane].id) {
                     self.open_at(path, Self::settings(cx).editor_preview_tab(), cx, select);
                 }
             }

@@ -98,13 +98,13 @@ pub struct SearchTool {
     sliders_focus: FocusHandle,
     more_focus: FocusHandle,
     root: PathBuf,
-    pub query: Entity<TextInput>,
-    pub replace: Entity<TextInput>,
+    query: Entity<TextInput>,
+    replace: Entity<TextInput>,
     /// "In folder": the path scope (Filter: Scope).
     scope: Entity<TextInput>,
     /// "File mask: *.*" (Filter: File Mask).
     mask: Entity<TextInput>,
-    pub replace_mode: bool,
+    replace_mode: bool,
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
@@ -113,6 +113,7 @@ pub struct SearchTool {
     menu_open: bool,
     history: QueryHistory,
     run: SearchRun,
+    stale: bool,
     limit: usize,
     tree: Tree,
     resume: Option<Location>,
@@ -170,6 +171,7 @@ impl SearchTool {
             menu_open: false,
             history: QueryHistory::default(),
             run: SearchRun::default(),
+            stale: false,
             limit: FIRST_PAGE,
             tree: Tree::default(),
             resume: None,
@@ -187,29 +189,11 @@ impl SearchTool {
         }
     }
 
-    /// `find-in-path` / `replace-in-path`: seeds the query with `seed` (the
-    /// editor's one-line selection) and focuses the field.
-    pub fn show(
-        &mut self,
-        with_replace: bool,
-        seed: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.replace_mode = self.replace_mode || with_replace;
-        match seed.filter(|s| !s.is_empty() && !s.contains('\n')) {
-            Some(text) => self.query.update(cx, |q, cx| {
-                q.set_text(&text, cx);
-                q.select_all(cx);
-            }),
-            None => self.query.update(cx, |q, cx| q.select_all(cx)),
-        }
-        self.query.read(cx).focus_handle(cx).focus(window, cx);
-        self.search(true, cx);
-        cx.notify();
+    pub fn select_query(&self, cx: &mut Context<Self>) {
+        self.query.update(cx, |input, cx| input.select_all(cx));
     }
 
-    pub fn query_text(&self, cx: &App) -> String {
+    fn query_text(&self, cx: &App) -> String {
         self.query.read(cx).text().to_string()
     }
 
@@ -250,6 +234,7 @@ impl SearchTool {
     }
 
     fn start_search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        self.stale = false;
         self.tree.rows.clear();
         self.tui_reveal = None;
         self.run = SearchRun::start(
@@ -387,7 +372,7 @@ impl SearchTool {
             Toggle::Regex => self.regex = !self.regex,
             Toggle::Context => {
                 self.tree.layout.context = !self.tree.layout.context;
-                self.refresh(cx);
+                self.invalidate(cx);
                 cx.notify();
                 return;
             }
@@ -457,7 +442,7 @@ impl SearchTool {
                 .replace('\\', "/");
             let _ = this.update(cx, |this, cx| {
                 this.scope.update(cx, |s, cx| s.set_text_at_end(&text, cx));
-                this.refresh(cx);
+                this.search(false, cx);
             });
         })
         .detach();
@@ -502,14 +487,18 @@ impl SearchTool {
         });
     }
 
-    /// After a replacement or a disk change: the same query again.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.query_text(cx).is_empty() {
-            if !self.run.searching() {
-                self.resume = self.tree.location(self.run.results.files());
-            }
-            self.start_search(false, cx);
+    /// Inactive tabs should not scan the workspace on every file change.
+    pub fn invalidate(&mut self, cx: &mut Context<Self>) {
+        if self.stale || self.query.read(cx).text().is_empty() {
+            return;
         }
+        if !self.run.searching() {
+            self.resume = self.tree.location(self.run.results.files());
+        }
+        self.run = SearchRun::default();
+        self.tree.rows.clear();
+        self.stale = true;
+        cx.notify();
     }
 
     fn show_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -518,7 +507,7 @@ impl SearchTool {
             if self.more_focus.is_focused(window) {
                 self.focus_handle.focus(window, cx);
             }
-            self.refresh(cx);
+            self.invalidate(cx);
         }
     }
 
@@ -869,6 +858,9 @@ pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div 
 
 impl Render for SearchTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.stale {
+            self.start_search(false, cx);
+        }
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(window, cx);
         }

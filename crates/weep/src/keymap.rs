@@ -291,7 +291,8 @@ action_table! {
     "prev-occurrence" => PrevOccurrence, WORKSPACE;
     "find-in-path" => FindInPath, WORKSPACE;
     "replace-in-path" | "search/replace" => ReplaceInPath, WORKSPACE;
-    "search/jump-to-tool" | "search/new-tool" => SearchJumpToTool, WORKSPACE;
+    "search/jump-to-tool" => SearchJumpToTool, WORKSPACE;
+    "search/new-tool" => SearchNewTool, WORKSPACE;
     "go-to-prev-history-item" => GoToPrevHistoryItem, SEARCH_TOOL;
     "go-to-next-history-item" => GoToNextHistoryItem, SEARCH_TOOL;
     "files/jump-to-tool" | "files/new-tool" => FilesJumpToTool, WORKSPACE;
@@ -821,6 +822,7 @@ pub fn action_title(id: &str) -> String {
         "find-in-path" => Some("Find in Files"),
         "replace-in-path" => Some("Replace in Files"),
         "search/jump-to-tool" => Some("Search"),
+        "search/new-tool" => Some("New Search"),
         "files/jump-to-tool" => Some("Files"),
         "files/new-folder" => Some("New Folder"),
         "files/rename" => Some("Rename"),
