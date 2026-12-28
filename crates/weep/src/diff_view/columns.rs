@@ -6,6 +6,7 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::Rc,
 };
 
@@ -20,7 +21,7 @@ pub(super) struct Viewport {
     widths: [Cell<Pixels>; 2],
     pub advance: Cell<f32>,
     pub screen: RefCell<Screen>,
-    pub reveal: Cell<Option<usize>>,
+    pub reveal: Cell<Option<Range<usize>>>,
 }
 
 impl Viewport {

@@ -342,19 +342,17 @@ impl Viewport {
         for line in column.iter_mut() {
             line.select(s, space, window);
         }
-        let Some(row) = self.reveal.take() else {
+        let Some(rows) = self.reveal.take() else {
             return;
         };
-        let y = bounds.top() + *height * row as f32;
+        let top = bounds.top() + *height * rows.start as f32 - px(m.diff_card_header);
+        let bottom = bounds.top() + *height * rows.end as f32;
+        let strip = px(m.diff_strip);
+        let room = (scroll.bounds().size.height - strip * 2.).max(px(0.));
         let before = scroll.offset();
-        editor::follow_in(
-            scroll,
-            y - px(m.diff_card_header),
-            y + *height,
-            px(m.diff_strip),
-        );
+        editor::follow_in(scroll, top, bottom.min(top + room), strip);
         if scroll.offset() != before {
-            self.reveal.set(Some(row));
+            self.reveal.set(Some(rows));
             window.request_animation_frame();
         }
         if let Some((line, caret)) = column.iter().find_map(|l| Some((l, l.caret?))) {

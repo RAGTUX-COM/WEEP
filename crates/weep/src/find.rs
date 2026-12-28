@@ -89,7 +89,6 @@ pub struct FindBar {
     matches: SearchMatches,
     current: Option<usize>,
     error: Option<String>,
-    /// The selection when the bar opened, or the caret after a replacement.
     origin: Range<usize>,
     /// Held while one of the bar's buttons has the keyboard focus; `button`
     /// says which one.
@@ -706,8 +705,6 @@ pub(crate) fn search_buffer(
     }
 }
 
-/// At a shared boundary count the match on the left unless the
-/// selection is exactly the match on the right.
 pub(crate) fn match_at(
     matches: &[Range<usize>],
     selection: &Range<usize>,

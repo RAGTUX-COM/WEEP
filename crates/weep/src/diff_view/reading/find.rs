@@ -1,4 +1,4 @@
-use super::{CardRows, DiffRow, DiffView, Pane, Reader, SplitRows};
+use super::{CardRows, DiffView, Pane, Reader, SplitRows};
 use crate::{
     actions::{Cancel, Find, NextOccurrence, PrevOccurrence, Replace, ReplaceAll, ReplaceOne},
     editor::{EditorView, SearchMatches},
@@ -93,6 +93,14 @@ impl Matches {
     fn selected(&self) -> Option<Range<usize>> {
         self.current.map(|i| self.ranges[i].clone())
     }
+
+    fn selected_lines(&self, selection: Range<usize>) -> Option<Range<usize>> {
+        if selection.is_empty() || self.selected()? != selection {
+            return None;
+        }
+        let line = |offset| self.buffer.offset_to_point(offset).row;
+        Some(line(selection.start)..line(selection.end - 1) + 1)
+    }
 }
 
 impl SplitRows {
@@ -103,19 +111,20 @@ impl SplitRows {
             self.panes.first().copied()
         }
     }
+}
 
-    fn unfold_match(&mut self, pane: Pane, buffer: &Buffer, hit: &Range<usize>) {
-        let first = buffer.offset_to_point(hit.start).row;
-        let last = buffer.offset_to_point(hit.end).row;
-        if first == last || !pane.in_file() {
-            return;
-        }
-        for row in &mut self.paired {
-            if let DiffRow::Fold(fold) = row {
-                let start = if pane.right() { fold.new } else { fold.old };
-                fold.open |= fold.len != 0 && start <= last && first < start + fold.len;
+impl Reader {
+    pub(super) fn lines_to_reveal(&self, find: &Finder) -> Range<usize> {
+        let matched = find.session.as_ref().and_then(|s| match &s.source {
+            Source::Reader(focus) if *focus == self.focus => {
+                s.hits.selected_lines(self.text.selection().range())
             }
-        }
+            _ => None,
+        });
+        matched.unwrap_or_else(|| {
+            let line = self.row().line;
+            line..line + 1
+        })
     }
 }
 
@@ -407,9 +416,7 @@ impl DiffView {
     fn select_match(&mut self, hit: Range<usize>, cx: &mut Context<Self>) {
         let Some(key) = self.cursor_key() else { return };
         match self.rows.get_mut(&key) {
-            Some(CardRows::Split(rows)) => {
-                let Some(reader) = &self.reading else { return };
-                rows.unfold_match(reader.pane, &reader.text.buffer, &hit);
+            Some(CardRows::Split(_)) => {
                 self.move_reader(|text, _| text.select(hit.start, hit.end), cx);
             }
             Some(CardRows::File(file)) => {
@@ -484,7 +491,7 @@ impl DiffView {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::rows;
+    use super::super::{tests::rows, DiffRow};
     use super::*;
     use weep_text::search::SearchOptions;
 
@@ -600,6 +607,39 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_keeps_the_matched_text_visible_across_new_folds() {
+        let text = (0..100).map(|i| format!("line {i}\n")).collect::<String>();
+        let mut prior = rows(&text, &text.replace("line 36\n", "other\n"));
+        let buffer = Buffer::new(&text);
+        let mut hits = Matches::new(&buffer, 0..0);
+        hits.search(query(""));
+        hits.search(Query::new(
+            r"(?s)line 38\n.*?line 50\n",
+            SearchOptions {
+                regex: true,
+                ..Default::default()
+            },
+        ));
+        let selection = buffer.line_to_char(38)..buffer.line_to_char(51);
+        assert_eq!(
+            hits.selected_lines(selection.start..selection.end - 1),
+            None
+        );
+        let lines = hits.selected_lines(selection).unwrap();
+        assert_eq!(lines, 38..51);
+        prior.reveal_rows(Pane::Old, lines.clone());
+        assert_eq!(prior.viewport.reveal.take().unwrap().len(), 13);
+
+        let mut next = rows(&text, &text.replace("line 45\n", "other\n"));
+        next.keep_view(&prior, Some((Pane::Old, lines.clone())), true, false);
+        assert_eq!(next.viewport.reveal.take(), Some(38..51));
+
+        let mut inserted = rows(&text, &text.replace("line 45\n", "extra\nline 45\n"));
+        inserted.keep_view(&next, Some((Pane::Old, lines)), true, false);
+        assert_eq!(inserted.viewport.reveal.take(), Some(38..52));
+    }
+
+    #[test]
     fn hidden_lines_open_for_the_entire_match_and_bad_patterns_clear_it() {
         let old = (0..100).map(|i| format!("line {i}\n")).collect::<String>();
         let mut rows = rows(&old, &old.replace("line 36\n", "other\n"));
@@ -617,8 +657,10 @@ mod tests {
         };
         hits.search(query("line 0"));
         hits.search(regex(r"(?s)line 8\n.*?line 70\n"));
-        let hit = &hits.ranges[hits.current.unwrap()];
-        rows.unfold_match(Pane::Old, &buffer, hit);
+        let lines = hits
+            .selected_lines(buffer.line_to_char(8)..buffer.line_to_char(71))
+            .unwrap();
+        rows.reveal_rows(Pane::Old, lines);
         assert!(rows
             .paired
             .iter()

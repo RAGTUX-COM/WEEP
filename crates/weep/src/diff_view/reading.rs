@@ -58,11 +58,11 @@ impl SplitRows {
     pub(super) fn keep_view(
         &mut self,
         prior: &Self,
-        cursor: Option<Row>,
+        target: Option<(Pane, Range<usize>)>,
         same_old: bool,
         same_new: bool,
     ) {
-        let keep = match cursor.map(|r| r.pane) {
+        let keep = match target.as_ref().map(|(pane, _)| *pane) {
             Some(Pane::Old) => same_old,
             Some(Pane::New) => same_new,
             Some(Pane::Index(_)) => false,
@@ -74,9 +74,8 @@ impl SplitRows {
         self.keep_open(prior);
         self.viewport = prior.viewport.clone();
         self.viewport.reset_widths();
-        if let Some(row) = cursor.filter(|_| !same_old || !same_new) {
-            let line = self.reveal_line(row).map(|(line, _)| line);
-            self.viewport.reveal.set(line);
+        if let Some((pane, lines)) = target.filter(|_| !same_old || !same_new) {
+            self.reveal_rows(pane, lines);
         }
     }
 
@@ -99,6 +98,27 @@ impl SplitRows {
             }))
             .into(),
         )
+    }
+
+    fn reveal_rows(&mut self, pane: Pane, lines: Range<usize>) -> Option<usize> {
+        if lines.len() > 1 && pane.in_file() {
+            for row in &mut self.paired {
+                if let DiffRow::Fold(fold) = row {
+                    let start = if pane.right() { fold.new } else { fold.old };
+                    fold.open |=
+                        fold.len != 0 && start < lines.end && lines.start < start + fold.len;
+                }
+            }
+        }
+        let row = |line| Row { pane, line };
+        let (first, change) = self.reveal_line(row(lines.start))?;
+        let last = if lines.len() == 1 {
+            first
+        } else {
+            self.reveal_line(row(lines.end - 1))?.0
+        };
+        self.viewport.reveal.set(Some(first..last + 1));
+        change
     }
 
     fn reveal_line(&mut self, row: Row) -> Option<(usize, Option<usize>)> {
@@ -184,12 +204,16 @@ impl Reader {
             }
     }
 
-    pub(super) fn row_for_refresh(&mut self, prior: &SplitRows) -> Option<Row> {
+    pub(super) fn target_for_refresh(
+        &mut self,
+        prior: &SplitRows,
+        find: &Finder,
+    ) -> Option<(Pane, Range<usize>)> {
         if !self.owns(prior) {
             return None;
         }
         self.drag = None;
-        Some(self.row())
+        Some((self.pane, self.lines_to_reveal(find)))
     }
 
     fn row(&self) -> Row {
@@ -325,13 +349,11 @@ impl DiffView {
         reader.drag = None;
         let page = reader.viewport.screen.borrow().page();
         command(&mut reader.text, page);
-        if let Some((line, change)) = rows.reveal_line(reader.row()) {
-            self.docs.current = self
-                .cursor
-                .filter(|&i| self.sources.get(i).is_some_and(|s| s.key == reader.key))
-                .zip(change.filter(|_| reader.text.selection().is_empty()));
-            reader.viewport.reveal.set(Some(line));
-        }
+        let change = rows.reveal_rows(reader.pane, reader.lines_to_reveal(&self.find));
+        self.docs.current = self
+            .cursor
+            .filter(|&i| self.sources.get(i).is_some_and(|s| s.key == reader.key))
+            .zip(change.filter(|_| reader.text.selection().is_empty()));
         cx.notify();
     }
 
@@ -408,13 +430,13 @@ mod tests {
             };
             let prior = pair(&before);
             prior.viewport.offset.set(px(120.));
-            prior.viewport.reveal.set(Some(4));
-            let cursor = Some(Row { pane, line: 47 });
+            prior.viewport.reveal.set(Some(4..5));
+            let cursor = Some((pane, 47..48));
             let mut next = pair(&after);
             next.keep_view(&prior, cursor, pane == Pane::Old, pane == Pane::New);
             assert!(Rc::ptr_eq(&next.viewport, &prior.viewport));
             assert_eq!(next.viewport.offset.get(), px(120.));
-            assert_eq!(next.viewport.reveal.get(), Some(48));
+            assert_eq!(next.viewport.reveal.take(), Some(48..49));
             assert_eq!(super::super::fold::height(&next.paired), 62);
         }
     }
@@ -428,12 +450,7 @@ mod tests {
             (Pane::Index(0), "old", "new"),
         ] {
             let mut next = rows(old, new);
-            next.keep_view(
-                &prior,
-                Some(Row { pane, line: 0 }),
-                old == "old",
-                new == "new",
-            );
+            next.keep_view(&prior, Some((pane, 0..1)), old == "old", new == "new");
             assert!(!Rc::ptr_eq(&next.viewport, &prior.viewport));
         }
     }

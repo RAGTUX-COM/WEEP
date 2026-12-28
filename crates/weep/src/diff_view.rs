@@ -1175,10 +1175,13 @@ impl DiffView {
             if let (Some((a, b)), Some(CardRows::Split(prior))) =
                 (self.docs.shown.get(&key), self.rows.get(&key))
             {
-                let cursor = self.reading.as_mut().and_then(|r| r.row_for_refresh(prior));
+                let target = self
+                    .reading
+                    .as_mut()
+                    .and_then(|r| r.target_for_refresh(prior, &self.find));
                 current.keep_view(
                     prior,
-                    cursor,
+                    target,
                     old.as_ref() == Some(a),
                     new.as_ref() == Some(b),
                 );
