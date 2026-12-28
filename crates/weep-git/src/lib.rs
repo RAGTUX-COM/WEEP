@@ -1237,8 +1237,8 @@ impl Repo {
         })
     }
 
-    /// Toggle only the hunks shown in the card. Both texts and the index
-    /// diff are read separately and must still match.
+    /// Reject a stale card if either side or the index changed. For an
+    /// untracked file, check its status in place of the missing index diff.
     pub fn toggle_hunk(
         &self,
         entry: &StatusEntry,

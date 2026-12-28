@@ -9082,3 +9082,16 @@ For `let x = bar();` compared with `let x=bar();`, Fleet marks two spaces
 and two separate points. WEEP groups the spacing around the operator as in
 VS Code. The two fragments are ` = ` and `=`. A zero-length mark uses the
 same fill as an edit on that side and stays on the edited line.
+
+### Long lines in Changed Files (2026-12-28)
+
+Fleet 1.48.261 on Windows at 100%, dark theme, 110% zoom, 1264 × 791 px.
+Change a price, insert a fee and edit the last item in a long array on the
+next line. Select to the end of the array with Shift+End. Both columns
+scroll together. The line numbers and checkboxes stay put. The right
+thumb spans y=494…500 (7 px), with `#363739` in the middle.
+
+Fleet puts the old array opposite the fee. WEEP leaves a gap for the fee
+and pairs the arrays, as observed in VS Code. Copy across the gap to check
+that it adds no blank line. Ctrl+F searches the selected side, including
+collapsed lines. Open the staged preview and repeat on its text.
