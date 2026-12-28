@@ -26,23 +26,23 @@ use crate::tooltip::Tooltip;
 use gpui::{
     canvas, deferred, div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, Div,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    PathPromptOptions, ScrollHandle, SharedString, Stateful, StyledText, Task, Window,
+    PathPromptOptions, ScrollHandle, SharedString, Stateful, StyledText, Window,
 };
 use std::cell::Cell as Shared;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
 use weep_search::{
     counter, match_window, result_rows, FileMatches, GrepOptions, GrepQuery, QueryHistory,
-    ResultRow, Results,
+    ResultRow,
 };
 
 /// Fleet's stored result limit.
 const RESULT_LIMIT: usize = 100;
-/// How long after the last keystroke the search starts (estimate).
-const DEBOUNCE_MS: u64 = 150;
+
+mod run;
+pub(crate) use run::SearchRun;
 
 /// Fleet's words (`search-tool-fleet-*`).
 const PLACEHOLDER: &str = "Search (Alt+Up for history)";
@@ -109,15 +109,11 @@ pub struct SearchTool {
     group_by_folder: bool,
     menu_open: bool,
     history: QueryHistory,
-    results: Results,
+    run: SearchRun,
     /// Folded rows: a file's full path, a folder's path relative to the root
     /// (empty for the root's row).
     collapsed: HashSet<PathBuf>,
     selected: Option<ResultRow>,
-    error: Option<String>,
-    searching: bool,
-    generation: u64,
-    pending: Option<Task<()>>,
     /// The open documents' current text, searched instead of the disk's.
     overrides: Overrides,
     focus_handle: FocusHandle,
@@ -167,13 +163,9 @@ impl SearchTool {
             group_by_folder: false,
             menu_open: false,
             history: QueryHistory::default(),
-            results: Results::default(),
+            run: SearchRun::default(),
             collapsed: HashSet::new(),
             selected: None,
-            error: None,
-            searching: false,
-            generation: 0,
-            pending: None,
             overrides,
             focus_handle: cx.focus_handle(),
             toggle_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
@@ -206,7 +198,7 @@ impl SearchTool {
             None => self.query.update(cx, |q, cx| q.select_all(cx)),
         }
         self.query.read(cx).focus_handle(cx).focus(window, cx);
-        self.schedule_search(cx);
+        self.search(true, cx);
         cx.notify();
     }
 
@@ -243,83 +235,37 @@ impl SearchTool {
         }
     }
 
-    fn current_query(&self, cx: &App) -> Result<GrepQuery, String> {
-        GrepQuery::new(&self.query_text(cx), self.options(cx))
-    }
-
-    /// Searches once the field has been quiet for `DEBOUNCE_MS`.
-    fn schedule_search(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
-        let generation = self.generation;
-        self.pending = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(DEBOUNCE_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
-                    this.search_now(cx);
-                }
-            });
-        }));
-    }
-
-    /// Runs the search on the background executor; the results land here.
-    pub fn search_now(&mut self, cx: &mut Context<Self>) {
-        // A search of its own: one still running (or a debounced one still
-        // waiting) no longer lands.
-        self.generation += 1;
-        let query = match self.current_query(cx) {
-            Ok(q) => q,
-            Err(message) => {
-                self.results = Results::default();
-                self.error = (!message.is_empty()).then_some(message);
-                self.searching = false;
-                self.selected = None;
-                cx.notify();
-                return;
-            }
-        };
-        self.error = None;
-        self.searching = true;
-        let root = self.root.clone();
-        let overrides = (self.overrides)(cx);
-        let generation = self.generation;
-        let text = self.query_text(cx);
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move { Results::search(query, &root, &overrides) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                // A query searched goes into the history, unless Alt+Up put
-                // it in the field.
-                if this.history.shown() != Some(text.as_str()) {
+    fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.run = SearchRun::start(
+            &self.root,
+            &self.overrides,
+            self.query_text(cx),
+            self.options(cx),
+            debounce,
+            cx,
+            |this, run, cx| {
+                let text = this.query_text(cx);
+                if run.error.is_none() && this.history.shown() != Some(text.as_str()) {
                     this.history.record(&text);
                 }
-                this.results = found;
-                this.searching = false;
+                this.run = run;
                 this.selected = this.rows().first().cloned();
                 this.scroll.scroll_to_item(0);
                 this.tui_scroll.reset();
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+            },
+        );
     }
 
     fn on_query_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
             InputEvent::Changed => {
                 self.history.stop();
-                self.schedule_search(cx);
+                self.search(true, cx);
             }
             InputEvent::Submit { shift } => {
-                if self.results.is_empty() {
-                    self.generation += 1;
-                    self.search_now(cx);
+                if self.run.results.is_empty() {
+                    self.search(false, cx);
                 } else {
                     self.open_selected(*shift, cx);
                 }
@@ -349,10 +295,9 @@ impl SearchTool {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Changed => self.schedule_search(cx),
+            InputEvent::Changed => self.search(true, cx),
             InputEvent::Submit { .. } => {
-                self.generation += 1;
-                self.search_now(cx);
+                self.search(false, cx);
             }
             InputEvent::Tab { shift } => {
                 let _ = input;
@@ -371,7 +316,9 @@ impl SearchTool {
         out.extend(self.toggle_focus.iter().cloned());
         if self.replace_mode {
             out.push(field(&self.replace));
-            out.push(self.replace_all_focus.clone());
+            if !self.run.results.is_empty() {
+                out.push(self.replace_all_focus.clone());
+            }
         }
         if self.scope_on {
             out.push(field(&self.scope));
@@ -438,7 +385,7 @@ impl SearchTool {
             (true, true, true) => "Match case, words, and regex",
         };
         self.query.update(cx, |q, cx| q.set_placeholder(hint, cx));
-        self.search_now(cx);
+        self.search(false, cx);
     }
 
     /// A check row of the sliders menu: the menu stays open, as Fleet's.
@@ -512,7 +459,7 @@ impl SearchTool {
 
     fn set_query(&mut self, text: &str, cx: &mut Context<Self>) {
         self.query.update(cx, |q, cx| q.set_text_at_end(text, cx));
-        self.schedule_search(cx);
+        self.search(true, cx);
         cx.notify();
     }
 
@@ -524,7 +471,7 @@ impl SearchTool {
     }
 
     fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let Some((query, files)) = self.results.to_replace() else {
+        let Some((query, files)) = self.run.results.to_replace() else {
             return;
         };
         cx.emit(SearchToolEvent::ReplaceAll {
@@ -537,14 +484,13 @@ impl SearchTool {
     /// After a replacement or a disk change: the same query again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.query_text(cx).is_empty() {
-            self.generation += 1;
-            self.search_now(cx);
+            self.search(false, cx);
         }
     }
 
     fn rows(&self) -> Vec<ResultRow> {
         result_rows(
-            self.results.files(),
+            self.run.results.files(),
             &self.root,
             self.group_by_folder,
             &|p| self.collapsed.contains(p),
@@ -552,7 +498,12 @@ impl SearchTool {
     }
 
     fn total_matches(&self) -> usize {
-        self.results.files().iter().map(FileMatches::count).sum()
+        self.run
+            .results
+            .files()
+            .iter()
+            .map(FileMatches::count)
+            .sum()
     }
 
     /// The selected row's place among `rows`.
@@ -603,7 +554,7 @@ impl SearchTool {
         ResultList {
             id: "search-row",
             root: &self.root,
-            files: self.results.files(),
+            files: self.run.results.files(),
             collapsed: &self.collapsed,
             selected: self.selected.as_ref(),
             focused,
@@ -628,7 +579,7 @@ impl SearchTool {
             ResultRow::Match {
                 file, line, range, ..
             } => {
-                let file = &self.results.files()[file];
+                let file = &self.run.results.files()[file];
                 let line = &file.lines[line];
                 cx.emit(SearchToolEvent::OpenMatch {
                     path: file.path.clone(),
@@ -639,7 +590,7 @@ impl SearchTool {
                 });
             }
             header => {
-                if let Some(key) = fold_key(self.results.files(), &header) {
+                if let Some(key) = fold_key(self.run.results.files(), &header) {
                     if !self.collapsed.remove(&key) {
                         self.collapsed.insert(key);
                     }
@@ -651,13 +602,16 @@ impl SearchTool {
 
     /// The counter: an error, or Fleet's count once a query is typed.
     fn counter(&self, theme: &Theme, cx: &App) -> (SharedString, gpui::Hsla) {
-        if let Some(err) = &self.error {
+        if let Some(err) = &self.run.error {
             return (err.clone().into(), theme.text_dangerous);
         }
         if self.query_text(cx).is_empty() {
             return ("".into(), theme.line_number);
         }
-        let text = counter(self.total_matches(), self.results.files().len());
+        if self.run.searching() {
+            return ("Searching…".into(), theme.line_number);
+        }
+        let text = counter(self.total_matches(), self.run.results.files().len());
         // The counter's ink is `#7C7D7F` on the island: the alpha of
         // `editor.lineNumber.default` (M10 forms).
         (text.into(), theme.line_number)
@@ -665,12 +619,12 @@ impl SearchTool {
 
     /// The empty state's words, when there is no result to list.
     fn empty_text(&self, cx: &App) -> Option<&'static str> {
-        if self.error.is_some() || !self.results.is_empty() {
+        if self.run.error.is_some() || !self.run.results.is_empty() {
             return None;
         }
         if self.query_text(cx).is_empty() {
             Some(EMPTY_QUERY)
-        } else if self.searching {
+        } else if self.run.searching() {
             None
         } else {
             Some(NOTHING_FOUND)
@@ -993,21 +947,33 @@ impl Render for SearchTool {
                 )
                 .child(div().w(px(m.search_replace_all_gap)).flex_shrink_0())
                 .child({
-                    let press = all.clone();
-                    crate::focus_cycle::stop(
-                        crate::dialog::button(
+                    if self.run.results.is_empty() {
+                        crate::dialog::disabled_button(
                             "search-replace-all",
                             "Replace All".into(),
-                            crate::dialog::ButtonKind::Secondary,
-                            self.replace_all_focus.is_focused(window),
                             &theme,
                             &m,
                         )
                         .px(px(m.search_replace_all_pad_x))
-                        .on_click(move |_, _, cx| all.update(cx, |this, cx| this.replace_all(cx))),
-                        &self.replace_all_focus,
-                        move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
-                    )
+                    } else {
+                        let press = all.clone();
+                        crate::focus_cycle::stop(
+                            crate::dialog::button(
+                                "search-replace-all",
+                                "Replace All".into(),
+                                crate::dialog::ButtonKind::Secondary,
+                                self.replace_all_focus.is_focused(window),
+                                &theme,
+                                &m,
+                            )
+                            .px(px(m.search_replace_all_pad_x))
+                            .on_click(move |_, _, cx| {
+                                all.update(cx, |this, cx| this.replace_all(cx))
+                            }),
+                            &self.replace_all_focus,
+                            move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
+                        )
+                    }
                 })
         });
         let scope_row = self.scope_on.then(|| {
@@ -1346,19 +1312,23 @@ impl SearchTool {
             )
             .child(gap())
             .child({
-                let press = all.clone();
-                crate::focus_cycle::tui_fill(
-                    crate::focus_cycle::stop(
-                        skin::button("search-replace-all", "Replace All", false, &theme, cell)
-                            .on_click(move |_, _, cx| {
-                                all.update(cx, |this, cx| this.replace_all(cx))
-                            }),
-                        &self.replace_all_focus,
-                        move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
-                    ),
-                    self.replace_all_focus.is_focused(window),
-                    &theme,
-                )
+                if self.run.results.is_empty() {
+                    skin::disabled_button("search-replace-all", "Replace All", &theme, cell)
+                } else {
+                    let press = all.clone();
+                    crate::focus_cycle::tui_fill(
+                        crate::focus_cycle::stop(
+                            skin::button("search-replace-all", "Replace All", false, &theme, cell)
+                                .on_click(move |_, _, cx| {
+                                    all.update(cx, |this, cx| this.replace_all(cx))
+                                }),
+                            &self.replace_all_focus,
+                            move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
+                        ),
+                        self.replace_all_focus.is_focused(window),
+                        &theme,
+                    )
+                }
             })
         });
         let scope_row = self.scope_on.then(|| {

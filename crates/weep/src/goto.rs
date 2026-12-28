@@ -27,7 +27,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::keymap::{action_title, hint_for, is_plain_key, ACTION_IDS};
 use crate::list_popup::{icon_glyph, tui_row, tui_scrollbar, TuiRow};
 use crate::scrollbar::popup_scrollbar;
-use crate::search_tool::{frame, toggle_button, Overrides};
+use crate::search_tool::{frame, toggle_button, Overrides, SearchRun};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics::GOTO_PREVIEW_SHARE, Metrics, Theme};
 use crate::tooltip::Tooltip;
@@ -35,17 +35,16 @@ use crate::workspace::Tool;
 use gpui::{
     deferred, div, point, prelude::*, px, App, BoxShadow, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, HighlightStyle, Pixels, ScrollHandle, SharedString,
-    StyledText, Task, Window,
+    StyledText, Window,
 };
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 use weep_search::position::line_suffix;
 use weep_search::{
-    fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery, Results,
+    fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery,
 };
 use weep_syntax::{Symbol, SymbolKind};
 
@@ -60,8 +59,6 @@ pub use locations::LocationRow;
 
 /// Fleet's result limit (its Search tool stores 100).
 const MAX_ROWS: usize = 100;
-/// How long after the last keystroke a text search starts (estimate).
-const DEBOUNCE_MS: u64 = 150;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GotoMode {
@@ -503,11 +500,7 @@ struct TextSearch {
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
-    results: Results,
-    error: Option<String>,
-    searching: bool,
-    generation: u64,
-    pending: Option<Task<()>>,
+    run: SearchRun,
 }
 
 pub struct GotoPanel {
@@ -644,11 +637,7 @@ impl GotoPanel {
                 case_sensitive: false,
                 whole_word: false,
                 regex: false,
-                results: Results::default(),
-                error: None,
-                searching: false,
-                generation: 0,
-                pending: None,
+                run: SearchRun::default(),
             },
         };
         panel.refilter(cx);
@@ -663,6 +652,7 @@ impl GotoPanel {
     /// chord while open).
     pub fn set_mode(&mut self, mode: GotoMode, cx: &mut Context<Self>) {
         if self.mode != mode {
+            self.search.run = SearchRun::default();
             self.mode = mode;
             if mode == GotoMode::Actions && self.sources.pack_actions.is_none() {
                 cx.emit(GotoEvent::WantPackActions);
@@ -708,7 +698,7 @@ impl GotoPanel {
             self.search
                 .folder
                 .update(cx, |f, cx| f.set_text_at_end(&text, cx));
-            self.schedule_search(cx);
+            self.search(true, cx);
         }
     }
 
@@ -730,7 +720,7 @@ impl GotoPanel {
             InputEvent::Changed => self.refilter(cx),
             InputEvent::Submit { shift } => {
                 if self.mode == GotoMode::TextSearch && self.rows.is_empty() {
-                    self.search_now(cx);
+                    self.search(false, cx);
                 } else {
                     self.open_selected(*shift, cx);
                 }
@@ -809,8 +799,8 @@ impl GotoPanel {
 
     fn on_scope_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
-            InputEvent::Changed => self.schedule_search(cx),
-            InputEvent::Submit { .. } => self.search_now(cx),
+            InputEvent::Changed => self.search(true, cx),
+            InputEvent::Submit { .. } => self.search(false, cx),
             InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
             InputEvent::Tab { .. } => {}
         }
@@ -1281,10 +1271,7 @@ impl GotoPanel {
             }
             GotoMode::Git => rows.extend(self.git_rows(q, cx)),
             GotoMode::TextSearch => {
-                self.rows.clear();
-                self.selected = 0;
-                self.schedule_search(cx);
-                cx.notify();
+                self.search(true, cx);
                 return;
             }
             GotoMode::RecentLocations => {
@@ -1306,89 +1293,46 @@ impl GotoPanel {
 
     // ---- text search ------------------------------------------------------------------
 
-    fn grep_query(&self, cx: &App) -> Result<GrepQuery, String> {
-        let s = &self.search;
-        GrepQuery::new(
-            &self.query(cx),
-            GrepOptions {
-                case_sensitive: s.case_sensitive,
-                whole_word: s.whole_word,
-                regex: s.regex,
-                mask: s.mask.read(cx).text().to_string(),
-                path: s.folder.read(cx).text().to_string(),
-                exclude: self.sources.exclude.clone(),
-                search_big_files: self.sources.search_big_files,
-                limit: MAX_ROWS,
-            },
-        )
-    }
-
-    fn schedule_search(&mut self, cx: &mut Context<Self>) {
+    fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
         if self.mode != GotoMode::TextSearch {
             return;
         }
-        self.search.generation += 1;
-        let generation = self.search.generation;
-        self.search.pending = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(DEBOUNCE_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.search.generation == generation {
-                    this.search_now(cx);
-                }
-            });
-        }));
-    }
-
-    fn search_now(&mut self, cx: &mut Context<Self>) {
-        // A search of its own: one still running (or a debounced one still
-        // waiting) no longer lands.
-        self.search.generation += 1;
-        let query = match self.grep_query(cx) {
-            Ok(q) => q,
-            Err(message) => {
-                self.search.results = Results::default();
-                self.search.error = (!message.is_empty()).then_some(message);
-                self.search.searching = false;
-                self.rows.clear();
-                self.drop_preview();
-                cx.notify();
-                return;
-            }
+        self.rows.clear();
+        self.selected = 0;
+        self.drop_preview();
+        let s = &self.search;
+        let options = GrepOptions {
+            case_sensitive: s.case_sensitive,
+            whole_word: s.whole_word,
+            regex: s.regex,
+            mask: s.mask.read(cx).text().to_string(),
+            path: s.folder.read(cx).text().to_string(),
+            exclude: self.sources.exclude.clone(),
+            search_big_files: self.sources.search_big_files,
+            limit: MAX_ROWS,
         };
-        self.search.error = None;
-        self.search.searching = true;
-        let root = self.sources.root.clone();
-        let overrides = (self.sources.overrides)(cx);
-        let generation = self.search.generation;
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move { Results::search(query, &root, &overrides) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.search.generation != generation {
-                    return;
-                }
-                this.search.results = found;
-                this.search.searching = false;
+        self.search.run = SearchRun::start(
+            &self.sources.root,
+            &self.sources.overrides,
+            self.query(cx),
+            options,
+            debounce,
+            cx,
+            |this, run, cx| {
+                this.search.run = run;
                 this.rows = this.match_rows();
-                this.selected = 0;
                 this.scroll.scroll_to_item(0);
                 this.tui_scroll.reset();
                 this.update_preview(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+            },
+        );
     }
 
     /// One row per match, as Fleet lists them: the line without its indent,
     /// the match highlighted, `file:line` at the right.
     fn match_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        for file in self.search.results.files() {
+        for file in self.search.run.results.files() {
             let name = file_name(&file.path);
             for line in &file.lines {
                 let trimmed_start = line.text.len() - line.text.trim_start().len();
@@ -1437,11 +1381,11 @@ impl GotoPanel {
                 return;
             }
         }
-        self.search_now(cx);
+        self.search(false, cx);
     }
 
     fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let Some((query, files)) = self.search.results.to_replace() else {
+        let Some((query, files)) = self.search.run.results.to_replace() else {
             return;
         };
         cx.emit(GotoEvent::ReplaceAll {
@@ -1457,7 +1401,7 @@ impl GotoPanel {
             ..
         })) = self.rows.get(self.selected)
         {
-            let Some(query) = self.search.results.query().cloned() else {
+            let Some(query) = self.search.run.results.query().cloned() else {
                 return;
             };
             cx.emit(GotoEvent::ReplaceOne {
@@ -1473,28 +1417,29 @@ impl GotoPanel {
     /// After a replacement the same query runs again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.mode == GotoMode::TextSearch {
-            self.schedule_search(cx);
+            self.search(true, cx);
         }
     }
 
     fn count_text(&self, cx: &App) -> SharedString {
-        if let Some(err) = &self.search.error {
+        if let Some(err) = &self.search.run.error {
             return err.clone().into();
         }
-        if self.search.searching {
+        if self.search.run.searching() {
             return "Searching…".into();
         }
-        if self.query(cx).trim().is_empty() {
+        if self.query(cx).is_empty() {
             return "".into();
         }
         let results: usize = self
             .search
+            .run
             .results
             .files()
             .iter()
             .map(FileMatches::count)
             .sum();
-        let files = self.search.results.files().len();
+        let files = self.search.run.results.files().len();
         if results == 0 {
             "No results".into()
         } else {
@@ -2061,7 +2006,7 @@ impl GotoPanel {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .text_color(if s.error.is_some() {
+                .text_color(if s.run.error.is_some() {
                     theme.text_dangerous
                 } else {
                     theme.text_secondary
@@ -2078,8 +2023,8 @@ impl GotoPanel {
     /// just its fields (ninth pass): no count row, list or preview.
     fn search_idle(&self, cx: &App) -> bool {
         self.mode == GotoMode::TextSearch
-            && self.search.results.is_empty()
-            && self.input.read(cx).text().trim().is_empty()
+            && self.search.run.results.is_empty()
+            && self.input.read(cx).is_empty()
     }
 
     /// Text Search with a query and no match (or none yet while the next
@@ -2087,9 +2032,9 @@ impl GotoPanel {
     /// fields, with no count row (start-gaps lane).
     fn search_nothing(&self, cx: &App) -> bool {
         self.mode == GotoMode::TextSearch
-            && self.search.results.is_empty()
-            && self.search.error.is_none()
-            && !self.input.read(cx).text().trim().is_empty()
+            && self.search.run.results.is_empty()
+            && self.search.run.error.is_none()
+            && !self.input.read(cx).is_empty()
     }
 
     /// The link under "Nothing found" when a filter is set.
@@ -2113,7 +2058,7 @@ impl GotoPanel {
                 .mask
                 .update(cx, |f, cx| f.set_text_at_end("", cx));
         }
-        self.search_now(cx);
+        self.search(false, cx);
     }
 
     fn list_top(&self, m: &Metrics, idle: bool) -> f32 {
@@ -2246,7 +2191,7 @@ impl Render for GotoPanel {
         // Text Search that found nothing: the words, and with a filter set
         // Fleet's link that drops it (`link.text.default`); blank while the
         // next search runs.
-        let nothing_lines: Vec<gpui::AnyElement> = if nothing && !self.search.searching {
+        let nothing_lines: Vec<gpui::AnyElement> = if nothing && !self.search.run.searching() {
             let line = || {
                 div()
                     .h(px(m.search_nothing_line))
@@ -2516,7 +2461,14 @@ impl Render for GotoPanel {
                             .flex()
                             .justify_end()
                             .gap(px(m.goto_button_gap))
-                            .child(
+                            .child(if self.search.run.results.is_empty() {
+                                crate::dialog::disabled_button(
+                                    "goto-replace-one",
+                                    "Replace".into(),
+                                    &theme,
+                                    &m,
+                                )
+                            } else {
                                 button(
                                     "goto-replace-one",
                                     "Replace".into(),
@@ -2527,9 +2479,16 @@ impl Render for GotoPanel {
                                 )
                                 .on_click(move |_, _, cx| {
                                     one.update(cx, |this, cx| this.replace_one(cx))
-                                }),
-                            )
-                            .child(
+                                })
+                            })
+                            .child(if self.search.run.results.is_empty() {
+                                crate::dialog::disabled_button(
+                                    "goto-replace-all",
+                                    "Replace All".into(),
+                                    &theme,
+                                    &m,
+                                )
+                            } else {
                                 button(
                                     "goto-replace-all",
                                     "Replace All".into(),
@@ -2540,8 +2499,8 @@ impl Render for GotoPanel {
                                 )
                                 .on_click(move |_, _, cx| {
                                     all.update(cx, |this, cx| this.replace_all(cx))
-                                }),
-                            ),
+                                })
+                            }),
                     )
                 }),
         )
@@ -2743,17 +2702,25 @@ impl GotoPanel {
                         s.replace.clone(),
                         vec![
                             tui_gap(cell, 1),
-                            skin::button("goto-replace-one", "Replace", false, theme, cell)
-                                .on_click(move |_, _, cx| {
-                                    one.update(cx, |this, cx| this.replace_one(cx))
-                                })
-                                .into_any_element(),
+                            if s.run.results.is_empty() {
+                                skin::disabled_button("goto-replace-one", "Replace", theme, cell)
+                            } else {
+                                skin::button("goto-replace-one", "Replace", false, theme, cell)
+                                    .on_click(move |_, _, cx| {
+                                        one.update(cx, |this, cx| this.replace_one(cx))
+                                    })
+                            }
+                            .into_any_element(),
                             tui_gap(cell, 1),
-                            skin::button("goto-replace-all", "All", false, theme, cell)
-                                .on_click(move |_, _, cx| {
-                                    all.update(cx, |this, cx| this.replace_all(cx))
-                                })
-                                .into_any_element(),
+                            if s.run.results.is_empty() {
+                                skin::disabled_button("goto-replace-all", "All", theme, cell)
+                            } else {
+                                skin::button("goto-replace-all", "All", false, theme, cell)
+                                    .on_click(move |_, _, cx| {
+                                        all.update(cx, |this, cx| this.replace_all(cx))
+                                    })
+                            }
+                            .into_any_element(),
                         ],
                         theme,
                         cell,
@@ -2941,7 +2908,7 @@ impl GotoPanel {
             .map(|d| {
                 if nothing {
                     let click = entity.clone();
-                    let searching = self.search.searching;
+                    let searching = self.search.run.searching();
                     d.items_center()
                         .when(!searching, |d| {
                             d.child(
@@ -3100,7 +3067,7 @@ impl GotoPanel {
                 list_cols.saturating_sub(2),
                 vec![skin::title(
                     skin::fit_text(&t, list_cols.saturating_sub(4)),
-                    if self.search.error.is_some() {
+                    if self.search.run.error.is_some() {
                         theme.text_dangerous
                     } else {
                         theme.text_tertiary

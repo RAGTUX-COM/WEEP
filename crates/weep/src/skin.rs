@@ -337,6 +337,15 @@ pub fn button(
     }
 }
 
+pub fn disabled_button(
+    id: impl Into<ElementId>,
+    label: &str,
+    theme: &Theme,
+    cell: Cell,
+) -> Stateful<Div> {
+    button_cells(id, label, cell).text_color(theme.text_disabled)
+}
+
 /// [`button`]'s cells with only its fill under the pointer: gpui takes one
 /// hover style an element.
 pub fn button_hovered(
@@ -345,6 +354,12 @@ pub fn button_hovered(
     hovered: Hsla,
     cell: Cell,
 ) -> Stateful<Div> {
+    button_cells(id, label, cell)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hovered))
+}
+
+fn button_cells(id: impl Into<ElementId>, label: &str, cell: Cell) -> Stateful<Div> {
     let text = format!("[ {label} ]");
     let cols = Cell::text_cols(&text);
     div()
@@ -353,9 +368,7 @@ pub fn button_hovered(
         .w(cell.cols(cols))
         .h(px(cell.h))
         .whitespace_nowrap()
-        .cursor_pointer()
         .child(gpui::SharedString::from(text))
-        .hover(move |s| s.bg(hovered))
 }
 
 /// A check box's three cells: `[x]` or `[ ]`.
