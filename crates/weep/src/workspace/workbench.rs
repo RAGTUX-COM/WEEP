@@ -3895,7 +3895,8 @@ impl Workspace {
                 }
                 Err(reason) => {
                     if skipped == 0 {
-                        first_error = format!("{}: {reason}", file.path.display());
+                        let name = file.path.strip_prefix(&self.root).unwrap_or(&file.path);
+                        first_error = format!("{}: {reason}", name.display());
                     }
                     skipped += 1;
                 }
@@ -3908,7 +3909,8 @@ impl Workspace {
             if files_changed == 1 { "" } else { "s" }
         );
         let level = if skipped > 0 {
-            message.push_str(&format!(". Skipped {skipped}. {first_error}"));
+            let noun = if skipped == 1 { "file" } else { "files" };
+            message.push_str(&format!(". Skipped {skipped} {noun}. {first_error}"));
             Level::Warning
         } else {
             Level::Info
