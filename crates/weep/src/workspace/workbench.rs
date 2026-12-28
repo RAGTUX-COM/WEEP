@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use weep_git::StatusEntry;
 use weep_search::watch::{renamed, FileId};
-use weep_search::{match_chars, FileIndex, FileMatches, GrepQuery, Replacement};
+use weep_search::{FileIndex, FileMatches, GrepQuery, Replacement};
 
 /// What runs when a confirm dialog's button is pressed: the button's index.
 pub(super) type DialogCallback = Box<dyn FnOnce(&mut Workspace, usize, &mut Context<Workspace>)>;
@@ -3042,8 +3042,8 @@ impl Workspace {
             }
             GotoTarget::TextMatch { path, row, range } => {
                 self.goto_editor(&path, split, window, cx, |e, cx| {
-                    let text = e.document.read(cx).buffer.text();
-                    e.select_range(match_chars(&text, row, &range), cx);
+                    let chars = e.document.read(cx).buffer.search_range(row, range);
+                    e.select_range(chars, cx);
                 });
             }
             GotoTarget::Action(id) if crate::pack_host::is_pack_action(&id) => {
@@ -3891,8 +3891,8 @@ impl Workspace {
                 preview: true,
             } => {
                 let select = |e: &mut EditorView, cx: &mut Context<EditorView>| {
-                    let text = e.document.read(cx).buffer.text();
-                    e.select_range(match_chars(&text, *row, range), cx);
+                    let chars = e.document.read(cx).buffer.search_range(*row, range.clone());
+                    e.select_range(chars, cx);
                 };
                 let docked = self
                     .docked

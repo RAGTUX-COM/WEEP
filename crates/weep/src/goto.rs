@@ -46,8 +46,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use weep_search::position::line_suffix;
 use weep_search::{
-    fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery,
-    Replacement,
+    fuzzy_match, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery, Replacement,
 };
 use weep_syntax::{Symbol, SymbolKind};
 
@@ -1536,8 +1535,7 @@ impl GotoPanel {
             }
             PreviewLocation::Symbol(range) => e.select_bytes(range, cx),
             PreviewLocation::TextMatch(row, range) => {
-                let text = e.document.read(cx).buffer.text();
-                let chars = match_chars(&text, row, &range);
+                let chars = e.document.read(cx).buffer.search_range(row, range);
                 e.select_range(chars, cx);
             }
         });

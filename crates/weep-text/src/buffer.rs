@@ -413,6 +413,39 @@ impl Buffer {
         self.rope.byte_to_char(byte)
     }
 
+    /// Project search counts only LF breaks. A result can outlive an edit,
+    /// so both its row and its byte columns may now be past the text.
+    pub fn search_range(&self, row: usize, bytes: Range<usize>) -> Range<usize> {
+        let line = self.lf_line_bytes(row);
+        let at = |col: usize| self.byte_to_char(line.start + col.min(line.len()));
+        at(bytes.start)..at(bytes.end.max(bytes.start))
+    }
+
+    fn lf_line_bytes(&self, mut row: usize) -> Range<usize> {
+        if !self.odd_breaks {
+            let last = self.line_count() - 1;
+            let end = if row < last {
+                self.line_to_byte(row + 1) - 1
+            } else {
+                self.rope.len_bytes()
+            };
+            return self.line_to_byte(row.min(last))..end;
+        }
+        let mut start = 0;
+        let mut base = 0;
+        for chunk in self.rope.chunks() {
+            for (ix, _) in chunk.match_indices('\n') {
+                if row == 0 {
+                    return start..base + ix;
+                }
+                row -= 1;
+                start = base + ix + 1;
+            }
+            base += chunk.len();
+        }
+        start..base
+    }
+
     pub fn char_at(&self, offset: usize) -> Option<char> {
         (offset < self.rope.len_chars()).then(|| self.rope.char(offset))
     }
@@ -712,6 +745,19 @@ mod tests {
         assert_eq!(Buffer::new("ab\ncdef\n").longest_line(), 4);
         assert_eq!(Buffer::new("ab\nc").longest_line(), 2);
         assert_eq!(Buffer::new("a\r\nlonger").longest_line(), 6);
+    }
+
+    #[test]
+    fn search_ranges_follow_lf_rows_and_clamp_stale_bytes() {
+        let b = Buffer::new("x\r\n👋чай\r\nlast");
+        assert_eq!(b.search_range(1, 2..6), 2..4);
+        assert_eq!(b.slice(b.search_range(1, 4..usize::MAX)), "чай");
+        assert_eq!(b.slice(b.search_range(200, 1..8)), "ast");
+        assert_eq!(Buffer::new("").search_range(1, 2..4), 0..0);
+        let b = Buffer::new("x\u{2028}b\nx\ry\nz\n");
+        assert_eq!(b.slice(b.search_range(1, 2..3)), "y");
+        assert_eq!(b.slice(b.search_range(2, 0..1)), "z");
+        assert_eq!(b.search_range(3, 0..1), b.len_chars()..b.len_chars());
     }
 
     #[test]
