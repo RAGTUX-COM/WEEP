@@ -999,7 +999,7 @@ impl Workspace {
             if self.activate_diff(p, ix, &view, preview_from, cx) {
                 view.update(cx, |v, cx| v.show_changes(file, cx));
             }
-        } else if self.can_show_diff(preview_from, self.panes[self.active_pane].id) {
+        } else if self.can_show_from(preview_from, self.panes[self.active_pane].id) {
             let repo = self.repo.clone();
             let view = cx.new(|cx| DiffView::changed_files(repo, file, cx));
             self.show_diff_tab(view, preview, cx);
@@ -1012,7 +1012,7 @@ impl Workspace {
     }
 
     // A preview must leave its list visible. Enter can replace the list.
-    pub(super) fn can_show_diff(&self, preview_from: Option<Tool>, target: usize) -> bool {
+    pub(super) fn can_show_from(&self, preview_from: Option<Tool>, target: usize) -> bool {
         let Some(tool) = preview_from else {
             return true;
         };
@@ -1048,7 +1048,7 @@ impl Workspace {
         preview_from: Option<Tool>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_show_diff(preview_from, self.panes[p].id) {
+        if !self.can_show_from(preview_from, self.panes[p].id) {
             return false;
         }
         self.active_pane = p;
@@ -3841,11 +3841,25 @@ impl Workspace {
                 split: _,
                 preview: true,
             } => {
-                // In the preview tab; the results keep the focus.
-                self.open_at(path, true, cx, |e, cx| {
+                let select = |e: &mut EditorView, cx: &mut Context<EditorView>| {
                     let text = e.document.read(cx).buffer.text();
                     e.select_range(match_chars(&text, *row, range), cx);
-                });
+                };
+                let docked = self
+                    .docked
+                    .iter()
+                    .find(|(_, tab)| tab.path(cx).as_deref() == Some(path.as_path()))
+                    .and_then(|(_, tab)| tab.editor().cloned());
+                if let Some(editor) = docked {
+                    if self.show_docked(editor.entity_id(), Some(Tool::Search), cx) {
+                        editor.update(cx, select);
+                    }
+                    return;
+                }
+                let pane = self.find_tab(path, cx).map_or(self.active_pane, |(p, _)| p);
+                if self.can_show_from(Some(Tool::Search), self.panes[pane].id) {
+                    self.open_at(path, Self::settings(cx).editor_preview_tab(), cx, select);
+                }
             }
             SearchToolEvent::OpenMatch {
                 path,

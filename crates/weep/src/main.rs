@@ -741,6 +741,7 @@ fn main() {
                 KeyBinding::new("ctrl-backspace", actions::PopupDelete, Some("Switcher")),
                 KeyBinding::new("up", actions::PopupUp, Some("SearchTool")),
                 KeyBinding::new("down", actions::PopupDown, Some("SearchTool")),
+                KeyBinding::new("escape", actions::PopupCancel, Some("SearchTool")),
                 // M10: the empty pane's recent files.
                 KeyBinding::new("up", actions::PopupUp, Some("EmptyPane")),
                 KeyBinding::new("down", actions::PopupDown, Some("EmptyPane")),

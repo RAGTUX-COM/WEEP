@@ -220,7 +220,7 @@ impl Workspace {
                             )
                         });
                         this.reveal_revision(&view, &key, diff, path, history, cx);
-                        if this.can_show_diff(
+                        if this.can_show_from(
                             preview_source(pin, history),
                             this.panes[this.active_pane].id,
                         ) {

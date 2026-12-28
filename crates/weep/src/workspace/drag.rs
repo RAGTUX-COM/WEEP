@@ -1509,7 +1509,7 @@ impl Workspace {
         self.show_docked(id, None, cx)
     }
 
-    /// Previewing a diff from a list keeps the arrows in that list.
+    /// A preview keeps the arrows in the originating list.
     pub(super) fn show_docked(
         &mut self,
         id: EntityId,
@@ -1519,7 +1519,7 @@ impl Workspace {
         let Some((side, h, ix)) = self.docked_place(id) else {
             return false;
         };
-        if !self.can_show_diff(preview_from, self.panel(side).halves[h].id) {
+        if !self.can_show_from(preview_from, self.panel(side).halves[h].id) {
             return false;
         }
         let panel = self.panel_mut(side);

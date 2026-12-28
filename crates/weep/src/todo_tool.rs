@@ -348,8 +348,10 @@ impl TodoTool {
             collapsed: &self.collapsed,
             selected: self.selected.as_ref(),
             focused,
-            on_click: Rc::new(move |row, split, cx| {
-                entity.update(cx, |this, cx| this.activate(row, split, cx))
+            on_click: Rc::new(move |row, event, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.activate(row, event.modifiers().shift, cx)
+                })
             }),
         }
     }
