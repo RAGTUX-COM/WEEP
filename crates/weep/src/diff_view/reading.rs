@@ -3,8 +3,8 @@ use super::{
 };
 use crate::{actions::*, editor::DisplayLine};
 use gpui::{
-    prelude::*, px, App, ClipboardItem, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
-    Pixels, Point, Window,
+    prelude::*, px, App, ClipboardItem, Context, Div, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, Pixels, Point, Window,
 };
 use std::{borrow::Cow, ops::Range, rc::Rc};
 use weep_text::TextEditor;
@@ -217,24 +217,39 @@ impl DiffView {
         Reader::new(&self.sources[self.cursor?].key, pane, rows, cx)
     }
 
+    fn text_focus(&self, cx: &App) -> Option<FocusHandle> {
+        let key = &self.sources.get(self.cursor?)?.key;
+        if super::Skin::current(cx) == super::Skin::Tui || !self.expanded.contains(key) {
+            return None;
+        }
+        match self.rows.get(key)? {
+            CardRows::File(file) => Some(file.editor.focus_handle(cx)),
+            CardRows::Split(rows) => self
+                .reading
+                .as_ref()
+                .filter(|r| &r.key == key && r.owns(rows))
+                .map(|r| r.focus.clone()),
+        }
+    }
+
+    pub(crate) fn tab_focus(&self, cx: &App) -> FocusHandle {
+        self.text_focus(cx)
+            .filter(|focus| Some(focus.downgrade()) == self.last_text_focus)
+            .unwrap_or_else(|| self.focus_handle.clone())
+    }
+
     pub(super) fn check_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reader) = self.reading.as_ref() else {
-            return;
-        };
-        if self
-            .cursor
-            .and_then(|i| self.sources.get(i))
-            .is_some_and(|s| s.key == reader.key)
-            && self.expanded.contains(&reader.key)
-            && matches!(self.rows.get(&reader.key), Some(CardRows::Split(rows)) if reader.owns(rows))
-            && super::Skin::current(cx) != super::Skin::Tui
-        {
-            return;
+        let text = self.text_focus(cx);
+        if let Some(reader) = self.reading.take_if(|r| Some(&r.focus) != text.as_ref()) {
+            if reader.focus.is_focused(window) {
+                self.focus_handle.focus(window, cx);
+            }
         }
-        if reader.focus.is_focused(window) {
-            self.focus_handle.focus(window, cx);
+        if let Some(focus) = text.as_ref().filter(|focus| focus.is_focused(window)) {
+            self.last_text_focus = Some(focus.downgrade());
+        } else if text.is_none() || self.focus_handle.contains_focused(window, cx) {
+            self.last_text_focus = None;
         }
-        self.reading = None;
     }
 
     pub(super) fn read_row(

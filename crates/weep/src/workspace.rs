@@ -2232,7 +2232,10 @@ impl Workspace {
         let pane = self.panes.get(self.active_pane);
         let tab = pane.and_then(Pane::active_tab);
         match focus_rest(tab.is_some(), self.panel_showing(Tool::Files).is_some()) {
-            FocusRest::Tab => tab.map(|tab| tab.focus_handle(cx)),
+            FocusRest::Tab => tab.map(|tab| match &tab.view {
+                TabView::Diff(diff) => diff.read(cx).tab_focus(cx),
+                _ => tab.focus_handle(cx),
+            }),
             FocusRest::Tree => None,
             FocusRest::Pane => pane.map(|pane| pane.focus_handle.clone()),
         }
