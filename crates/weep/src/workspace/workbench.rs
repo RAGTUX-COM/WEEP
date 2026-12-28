@@ -1144,13 +1144,7 @@ impl Workspace {
                 let edit = view.read(cx).git_edit(path);
                 this.edit_git_file(edit, cx);
             }
-            DiffViewEvent::Open(path) => {
-                // The pencil had the focus in the diff's tab, which is now
-                // behind the editor's: the keys go to the editor (seen on a
-                // screen: nothing typed arrived, nor any chord).
-                this.open_path(path.clone(), false, cx);
-                this.focus_active_editor(cx);
-            }
+            DiffViewEvent::Open(path) => this.edit_path(path, cx),
             DiffViewEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
             DiffViewEvent::RevertChange { path, shown, text } => {
                 this.revert_change_in_document(&view, path, shown, text, cx)

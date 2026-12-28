@@ -250,6 +250,12 @@ impl Workspace {
         }
     }
 
+    pub(super) fn edit_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(handle) = self.open_at(path, false, cx, |_, _| {}) {
+            self.focus_later(handle, cx);
+        }
+    }
+
     /// Opens `path` and lets `place` set the caret in the editor that shows
     /// it, whose focus it hands back. `None`, and no caret moved, when the
     /// file has no editor then: it cannot be read, a big one asks first, or

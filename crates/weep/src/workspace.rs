@@ -2119,6 +2119,7 @@ impl Workspace {
             .find(|(_, tab)| tab.path(cx).as_deref() == Some(path.as_path()))
             .and_then(|(_, tab)| self.docked_place(tab.id()));
         if let Some((side, h, ix)) = docked {
+            self.begin_revision(cx);
             let panel = self.panel_mut(side);
             panel.open = true;
             panel.current = h;

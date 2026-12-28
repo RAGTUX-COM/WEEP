@@ -120,10 +120,7 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(path) => {
-                        this.open_path(path, false, cx);
-                        this.focus_active_editor(cx);
-                    }
+                    Ok(path) => this.edit_path(&path, cx),
                     Err(e) => this.notify_error(
                         "Cannot open file in the working tree",
                         format!("{e:#}"),
