@@ -39,9 +39,6 @@ fn initial_commit_path(path: Option<PathBuf>, diff: &RevisionDiff) -> Option<Pat
     })
 }
 
-/// Holding Down in a large history should not start a git process per row.
-/// There is one read in flight. Its answer can serve another click on the
-/// same commit, including a different file or a double click to pin it.
 #[derive(Default)]
 pub(super) struct PreviewQueue {
     running: bool,
@@ -103,8 +100,6 @@ impl Workspace {
         }
     }
 
-    /// The file on disk may have disappeared or become a link since the
-    /// commit was selected. Check both keyboard and pencil requests here.
     pub(super) fn edit_git_file(&mut self, edit: GitEdit, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;

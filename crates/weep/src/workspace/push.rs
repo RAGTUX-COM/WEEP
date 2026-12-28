@@ -1,6 +1,3 @@
-//! Resolve the actual destination before displaying a confirmation. Sync
-//! can change the tip, so only ask after the pull has completed.
-
 use super::*;
 use weep_git::{BranchRow, PullTarget, PushPlan};
 

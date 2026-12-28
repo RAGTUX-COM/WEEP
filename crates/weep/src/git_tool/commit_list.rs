@@ -19,8 +19,6 @@ impl From<&Commit> for CommitKey {
     }
 }
 
-/// Keep the name in the commit and the name selected in File History
-/// together until the worker has checked the current checkout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GitEdit {
     Working(PathBuf),

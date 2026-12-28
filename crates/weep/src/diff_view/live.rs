@@ -1,7 +1,3 @@
-//! One background read at a time. A status poll can re-order the list
-//! while an expensive file is loading. Keep its place in the queue and
-//! publish each result as soon as it arrives.
-
 use super::*;
 use std::collections::VecDeque;
 
@@ -144,8 +140,6 @@ impl DiffView {
                 } else {
                     this.sources.iter().position(|s| s.key == key)
                 };
-                // An unchanged status still needs a disk read, but not another
-                // syntax pass, merge editor reconstruction or row layout.
                 if let Some(ix) = here.filter(|_| {
                     this.expanded.contains(&key) && this.loaded.get(&key) != Some(&loaded)
                 }) {

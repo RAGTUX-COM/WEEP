@@ -1087,8 +1087,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Git tool, docked diffs and editor tabs share the same documents.
-    /// A single dirty target stops a bulk edit before any file is staged.
     fn stage_git_edit(&mut self, edit: &IndexEdit, cx: &mut Context<Self>) {
         let dirty = self.documents.iter().find_map(|doc| {
             let d = doc.read(cx);
@@ -1191,7 +1189,6 @@ impl Workspace {
             Some(doc) => doc,
             None => {
                 let Some(repo) = &self.repo else { return };
-                // A closed file could have been replaced since the preview.
                 let text = match repo.working_text(path) {
                     Ok(text) => text,
                     Err(err) => {
@@ -1362,8 +1359,6 @@ impl Workspace {
         self.open_diff_tab(view, cx);
     }
 
-    /// Files targets the clicked path even if opening it fails or focus is
-    /// still moving to a docked tab.
     fn toggle_file_blame(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.open_path(path.to_owned(), false, cx);
         let Some(editor) = self.editor_for_path(path, cx) else {
@@ -1636,8 +1631,6 @@ impl Workspace {
             .flat_map(|e| std::iter::once(&e.path).chain(&e.old_path))
             .cloned()
             .collect();
-        // The confirmation describes disk and index versions only. It
-        // cannot authorize overwriting newer edits in an editor.
         if let Some(path) = self.documents.iter().find_map(|doc| {
             let d = doc.read(cx);
             let path = d.path.as_ref()?;
@@ -1809,8 +1802,6 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // Escape, another menu or even a second click on this tag
-                // retires the request. Never reopen it or take focus again.
                 let Some(menu) = this.menu.as_ref().filter(|m| m.entity_id() == id) else {
                     return;
                 };

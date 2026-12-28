@@ -1,5 +1,3 @@
-//! Align the editor's last empty line without changing the Git ranges.
-
 use super::{DiffRow, Line, LineOp, RowLook, Tone};
 use LineOp::*;
 

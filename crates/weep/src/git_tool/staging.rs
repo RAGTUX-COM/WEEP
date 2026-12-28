@@ -1,7 +1,3 @@
-//! Both Git panels and the diff editor write to the same index. Serialize
-//! the user's requests off the UI thread, without spawning a Git process
-//! for every background refresh while several files are being checked.
-
 use super::*;
 use std::collections::VecDeque;
 use std::sync::Arc;

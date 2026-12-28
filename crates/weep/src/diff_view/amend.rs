@@ -1,6 +1,3 @@
-//! The last commit contributes a read-only tail to Changed Files.
-//! A working file always keeps its normal key, checkbox and live document.
-
 use super::*;
 use crate::git_tool::{amend_only, GitTool};
 

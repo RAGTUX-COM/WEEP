@@ -480,8 +480,6 @@ impl RevisionCards {
     }
 }
 
-/// The Git pane previews one file at a time. Opening cards in the tab
-/// keeps them open across both preview switches and status reordering.
 #[derive(Default)]
 struct OpenCards {
     manual: HashSet<String>,
@@ -511,8 +509,6 @@ impl OpenCards {
         }
     }
 
-    /// Returns the card to close, if any. Revealing a manually opened
-    /// card does not convert it to a temporary preview.
     fn reveal(&mut self, key: &str) -> Option<String> {
         if self.preview.as_deref() == Some(key) {
             return None;
@@ -1330,8 +1326,6 @@ impl DiffView {
     /// repository on both sides, outside a merge.
     fn revertable(&self, ix: usize) -> bool {
         let source = &self.sources[ix];
-        // Reverting a hunk edits the document and can be undone. It does
-        // not discard a distinct staged version like whole-file Revert.
         source.entry.as_ref().is_some_and(|e| {
             matches!(
                 e.status,
@@ -1378,7 +1372,7 @@ impl DiffView {
     }
 
     /// The two texts of a source and git's hunks: its own texts, or what
-    /// the last completed read of HEAD and the disk (None while loading).
+    /// was read from HEAD and disk. Unsaved edits replace the disk text.
     #[allow(clippy::type_complexity)]
     fn texts(
         &self,
@@ -1454,8 +1448,6 @@ impl DiffView {
         ) else {
             return;
         };
-        // A checkbox never writes the editor buffer to disk. A pending
-        // unsaved revert and the Git patch may describe different changes.
         if self.unsaved_text(ix).is_some() {
             cx.emit(DiffViewEvent::Failed {
                 title: "Unsaved changes".into(),

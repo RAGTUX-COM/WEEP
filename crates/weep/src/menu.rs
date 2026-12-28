@@ -360,8 +360,6 @@ pub enum MenuEvent {
     Activated,
 }
 
-/// Count arrows while the rows are loading. From no selection the first
-/// Down means the first row (0), the first Up means the last (-1).
 #[derive(Default)]
 struct PendingSelection(Option<isize>);
 
@@ -861,8 +859,7 @@ impl ContextMenu {
     }
 
     /// The pointer on row `ix`: the row is selected and its submenu opens
-    /// at once, or another row's closes. Never leave actions for one branch
-    /// visible while another branch is selected.
+    /// at once, or another row's closes.
     fn hover_row(&mut self, ix: usize, submenu: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected != Some(ix) {
             self.selected = Some(ix);
@@ -951,8 +948,6 @@ impl ContextMenu {
                 }
                 cx.emit(MenuEvent::Activated);
             }
-            // Hover only previews a submenu. An explicit click or Enter
-            // hands it the next keystroke, including an initial search.
             Some(MenuEntry::Submenu { .. }) => self.open_into(ix, window, cx),
             _ => {}
         }

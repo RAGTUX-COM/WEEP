@@ -1,7 +1,3 @@
-//! Resolve a single push before asking the user. A confirmation belongs to
-//! this worktree, branch, exact commit and destination, never to "whatever
-//! HEAD means when the dialog closes".
-
 use crate::{git, git_command, git_report, BranchRow, PendingPull, Repo};
 use anyhow::Result;
 use std::path::PathBuf;
@@ -137,7 +133,7 @@ impl Repo {
         Ok(plan)
     }
 
-    /// For a branch without an upstream the prompt supplies a new remote name.
+    /// Without an upstream, `destination` is the remote branch name.
     pub fn prepare_push_branch(&self, row: &BranchRow, destination: &str) -> Result<PushPlan> {
         self.plan_push(Some(BranchPush {
             row: row.clone(),

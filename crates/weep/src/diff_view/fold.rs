@@ -174,7 +174,6 @@ impl DiffView {
             }))
     }
 
-    // An opened run can cover nearly the entire file. Lay out only its visible rows.
     pub(super) fn fold_lines(
         &self,
         id: ElementId,

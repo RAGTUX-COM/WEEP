@@ -1,6 +1,3 @@
-//! Keep the action bound to the row that was clicked, even if a refresh
-//! reorders the list while the menu is open.
-
 use super::*;
 use crate::menu::MenuEntry;
 use gpui::{Pixels, Point};
