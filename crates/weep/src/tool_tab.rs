@@ -32,8 +32,16 @@ pub fn panel_label(
     tab_text(text, selected, Some(window.rem_size())).min_w(width.ceil())
 }
 
+pub fn search_label(text: SharedString, selected: bool, window: &gpui::Window) -> Div {
+    flexible_label(crate::label::single_line(text), selected, window.rem_size())
+}
+
 pub fn scope_label(text: SharedString, selected: bool, m: &crate::theme::Metrics) -> Div {
-    tab_text(text, selected, Some(gpui::px(m.settings_scope_label_size)))
+    flexible_label(text, selected, gpui::px(m.settings_scope_label_size))
+}
+
+fn flexible_label(text: SharedString, selected: bool, size: gpui::Pixels) -> Div {
+    tab_text(text, selected, Some(size))
         .min_w_0()
         .flex_shrink(1.)
         .overflow_hidden()

@@ -59,6 +59,7 @@ impl Workspace {
                 .searches
                 .get(&tab.instance)
                 .and_then(|view| view.read(cx).tab_title(cx))
+                .map(|s| s.to_owned().into())
                 .unwrap_or_else(|| Tool::Search.label().into()),
             // An editor tab dropped on a panel: the file's name.
             Tool::Docked => self
@@ -511,11 +512,16 @@ impl Workspace {
         }
         let tab = panel.tools.remove(ix);
         let place = TabPlace::Half(side, panel.id, ix);
-        if panel.active >= panel.tools.len() {
-            panel.active = panel.tools.len().saturating_sub(1);
-        } else if panel.active > ix {
-            panel.active -= 1;
-        }
+        let previous_search = tab.extra_search()
+            && panel.active == ix
+            && panel.tools[..ix]
+                .last()
+                .is_some_and(|t| t.tool == Tool::Search);
+        panel.active = if previous_search {
+            ix - 1
+        } else {
+            active_after_removal(panel.active, ix, panel.tools.len())
+        };
         self.tool_tab_gone(tab, place, cx);
         if had_focus {
             if self.panel(side).tools.is_empty() {
@@ -542,29 +548,6 @@ impl Workspace {
             entity.update(cx, |this, cx| this.close_tool_tab(side, ix, window, cx));
         })];
         self.open_menu(entries, position, None, cx);
-    }
-
-    /// `close-tab` while a terminal has the focus closes that terminal.
-    pub(super) fn close_focused_terminal(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        for side in Side::ALL {
-            let panel = self.panel(side);
-            // The half holding the focus is the current one (`sync_islands`).
-            if !panel.open || !panel.focus_handle.contains_focused(window, cx) {
-                continue;
-            }
-            if let Some(tab) = panel.tools.get(panel.active).copied() {
-                if matches!(tab.tool, Tool::Terminal | Tool::Run) {
-                    let ix = panel.active;
-                    self.close_tool_tab(side, ix, window, cx);
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     /// `terminal/new-tool`: a new shell with the default profile.

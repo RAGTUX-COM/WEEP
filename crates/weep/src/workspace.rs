@@ -404,6 +404,10 @@ impl ToolTab {
         self.tool == Tool::Search && self.instance != 0
     }
 
+    fn has_close_button(&self) -> bool {
+        matches!(self.tool, Tool::Terminal | Tool::Run | Tool::Docked) || self.extra_search()
+    }
+
     fn matches_jump(&self, tool: Tool) -> bool {
         self.tool == tool && !self.extra_search()
     }
@@ -2499,8 +2503,16 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_focused_terminal(window, cx) {
-            return;
+        if let Some(side) = self.focused_panel(window, cx) {
+            let panel = self.panel(side);
+            if panel
+                .tools
+                .get(panel.active)
+                .is_some_and(ToolTab::has_close_button)
+            {
+                self.close_tool_tab(side, panel.active, window, cx);
+                return;
+            }
         }
         let p = self.active_pane;
         if let Some(ix) = self.panes[p].active {
@@ -4675,7 +4687,13 @@ impl Workspace {
             let entity = entity.clone();
             let menu_entity = cx.entity();
             let close_entity = cx.entity();
+            let closable = tab.has_close_button();
             let label = self.tool_tab_label(*tab, cx);
+            let query = tab.tool == Tool::Search
+                && self.searches[&tab.instance]
+                    .read(cx)
+                    .tab_title(cx)
+                    .is_some();
             let is_run = tab.tool == Tool::Run;
             // An editor tab dropped here keeps its icon and its close cross.
             let docked = (tab.tool == Tool::Docked).then(|| self.docked_tab(tab.instance));
@@ -4719,7 +4737,7 @@ impl Workspace {
             // a text tab's measured padding is taken less its width.
             let border = f32::from(crate::theme::device_line(window, m.editor_tab_border));
             // A text tab keeps its box whether selected or not (Fleet's do).
-            let (pad_left, pad_right) = if is_terminal {
+            let (pad_left, pad_right) = if closable {
                 (m.panel_tab_icon_pad - border, 0.)
             } else {
                 (m.panel_tab_pad_x - border, m.panel_tab_pad_x - border)
@@ -4780,8 +4798,8 @@ impl Workspace {
                 .h(px(m.panel_tab_height))
                 .pl(px(pad_left))
                 .pr(px(pad_right))
-                .when(is_terminal, |d| d.mr(px(m.panel_tab_close_margin)))
-                .when(!is_terminal, |d| {
+                .when(closable, |d| d.mr(px(m.panel_tab_close_margin)))
+                .when(!closable, |d| {
                     d.mr(px(m.panel_tab_margin_right))
                         .min_w(px(m.panel_tab_min_width))
                         .justify_center()
@@ -4796,6 +4814,9 @@ impl Workspace {
                 .text_color(text)
                 .cursor_pointer()
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
+                .when(query, |d| {
+                    d.max_w_full().tooltip(Tooltip::text(label.clone()))
+                })
                 .when_some(tooltip, |d, (title, detail)| {
                     // The terminal's on one line, as Fleet's (M10 editor forms).
                     if is_terminal {
@@ -4847,21 +4868,20 @@ impl Workspace {
                 })
                 // M10: a Search tab titled by its query has a magnifier
                 // before it (`search-tool-fleet-typed`).
-                .when(
-                    tab.tool == Tool::Search && label.as_ref() != Tool::Search.label(),
-                    |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .mr(px(m.panel_tab_icon_gap))
-                                .child(icon("expui/general/search", m.icon_size, text)),
-                        )
-                    },
-                )
+                .when(query, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .mr(px(m.panel_tab_icon_gap))
+                            .child(icon("expui/general/search", m.icon_size, text)),
+                    )
+                })
                 // Semibold when selected, at the same width either way.
-                .child(crate::tool_tab::panel_label(
-                    label, selected, theme, m, window,
-                ))
+                .child(if query {
+                    crate::tool_tab::search_label(label, selected, window)
+                } else {
+                    crate::tool_tab::panel_label(label, selected, theme, m, window)
+                })
                 // A docked editor tab with unsaved edits keeps its dot, as
                 // in the editor's row (`tab_body`).
                 .when(docked_dirty, |d| {
@@ -4877,7 +4897,7 @@ impl Workspace {
                             .child(div().size(px(m.editor_tab_dot)).rounded_full().bg(text)),
                     )
                 })
-                .when(is_terminal, |d| {
+                .when(closable, |d| {
                     d.child(
                         div()
                             .id("panel-tab-close")
@@ -5538,7 +5558,7 @@ impl Workspace {
             let dragged = *tab;
             let active = ix == panel.active;
             let focused = active && panel_focused;
-            let closable = matches!(tab.tool, Tool::Terminal | Tool::Run | Tool::Docked);
+            let closable = tab.has_close_button();
             // A docked editor tab with unsaved edits shows `●` in its close
             // cell until hovered, as in the editor's strip.
             let dirty = tab.tool == Tool::Docked
@@ -7932,10 +7952,8 @@ fn tab_insert_index(same_pane: bool, from: usize, to: Option<usize>, len: usize)
     .min(len)
 }
 
-/// The active split once split `removed` is gone and `len` are left: the
-/// same split when it stays (one place further left when the removed one
-/// lay before it), the next one (or the one before, at the end) when it was
-/// the removed one.
+/// Keep the current split or tab when another closes. Replace a closed
+/// one with its next neighbour, or the previous one at the end.
 fn active_after_removal(active: usize, removed: usize, len: usize) -> usize {
     let last = len.saturating_sub(1);
     if active > removed {
@@ -7969,6 +7987,8 @@ mod chooser_order_tests {
             instance: 1,
         };
         let primary = ToolTab::single(Tool::Search);
+        assert!(extra.has_close_button());
+        assert!(!primary.has_close_button());
         let mut tabs = vec![extra, ToolTab::single(Tool::Files), primary];
         let search = |t: &ToolTab| t.matches_jump(Tool::Search);
         assert_eq!(tabs.iter().position(search), Some(2));

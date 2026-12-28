@@ -139,6 +139,8 @@ pub(super) struct Revealed {
     tab: Option<ToolTab>,
     /// The width its tabs showed in.
     width: f32,
+    /// A search tab can grow under the pointer as the query is typed.
+    tab_width: f32,
 }
 
 /// Where a row's selected tab lies, for [`row_follow`].
@@ -178,10 +180,20 @@ fn row_follow(
                 let start = f32::from(tab.left() - first.left()) + follow.lead;
                 let end = start + f32::from(tab.size.width);
                 let was = revealed.get();
-                to = row.follow(was.width, was.tab != active, to, (start, end), follow.pad);
+                let tab_width = f32::from(tab.size.width);
+                let resized = active.is_some_and(|tab| tab.tool == Tool::Search)
+                    && was.tab_width != tab_width;
+                to = row.follow(
+                    was.width,
+                    was.tab != active || resized,
+                    to,
+                    (start, end),
+                    follow.pad,
+                );
                 revealed.set(Revealed {
                     tab: active,
                     width: row.view,
+                    tab_width,
                 });
             }
             if let Some(step) = follow.step {

@@ -248,11 +248,9 @@ impl SearchTool {
         self.query.read(cx).text().to_string()
     }
 
-    /// The panel tab's title: the query once one is typed (Fleet's tab
-    /// shows it after a magnifier), else none.
-    pub fn tab_title(&self, cx: &App) -> Option<SharedString> {
-        let text = self.query_text(cx);
-        (!text.is_empty()).then(|| text.into())
+    pub fn tab_title<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        let text = self.query.read(cx).text();
+        (!text.is_empty()).then_some(text)
     }
 
     fn options(&self, cx: &App) -> GrepOptions {
