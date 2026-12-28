@@ -344,13 +344,7 @@ struct TuiBar {
 /// What the find marks' rows were placed for: the result and the layout.
 type SearchMarksKey = (u64, u64);
 
-/// What a find bar has found in this view's document, for painting: every
-/// match and the one the bar is on.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Search {
-    pub matches: Vec<Range<usize>>,
-    pub current: Option<usize>,
-}
+pub type SearchMatches = Rc<[Range<usize>]>;
 
 /// The `editor.*` settings the view paints by, read once per frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -1366,7 +1360,7 @@ pub struct EditorView {
     text_drag: Option<text_drag::TextDrag>,
     marked: Option<Range<usize>>,
     /// The find bar's matches, when one is open on this view.
-    pub search: Option<Search>,
+    search: Option<SearchMatches>,
     /// Counts the find bar's results set here, and the display rows of
     /// their scrollbar marks for a result and a layout of the rows (a
     /// one-letter query has tens of thousands of matches in a long file:
@@ -3996,7 +3990,7 @@ impl EditorView {
         -self.top_inset
     }
 
-    pub fn set_search(&mut self, search: Option<Search>, cx: &mut Context<Self>) {
+    pub fn set_search(&mut self, search: Option<SearchMatches>, cx: &mut Context<Self>) {
         if self.search != search {
             self.search = search;
             self.search_generation += 1;
@@ -4017,7 +4011,6 @@ impl EditorView {
         }
         let buffer = &self.document.read(cx).buffer;
         let mut rows: Vec<usize> = search
-            .matches
             .iter()
             .map(|m| {
                 let p = buffer.offset_to_point(m.start);
@@ -4100,7 +4093,11 @@ impl EditorView {
     pub fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.select(b, range.start, range.end));
         self.reveal_carets(cx);
-        self.center_cursor(cx);
+        if self.embed.is_some() {
+            self.scroll_to_cursor(cx);
+        } else {
+            self.center_cursor(cx);
+        }
         self.restart_blink(cx);
         cx.notify();
     }
@@ -7592,7 +7589,7 @@ impl Element for EditorElement {
                 first..last.max(first)
             };
             if let Some(search) = &search {
-                for m in &search.matches[in_view(&search.matches)] {
+                for m in &search[in_view(search)] {
                     boxes.push((m.clone(), BoxKind::SearchMatch));
                 }
             }

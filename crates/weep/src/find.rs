@@ -12,7 +12,7 @@
 //! [`FindBarEvent`]s and reports the counter back ([`FindBar::set_tally`]).
 
 use crate::assets::icon;
-use crate::editor::{EditorEvent, EditorView, Search};
+use crate::editor::{EditorEvent, EditorView, SearchMatches};
 use crate::input::{InputEvent, TextInput};
 use crate::list_popup::{tui_gap, tui_input_row, tui_toggle};
 use crate::settings::AppSettings;
@@ -86,7 +86,7 @@ pub struct FindBar {
     /// The query the bar just put in from the selection (its change event is
     /// not a typed query).
     seeded: Option<String>,
-    matches: Vec<Range<usize>>,
+    matches: SearchMatches,
     current: Option<usize>,
     error: Option<String>,
     /// The caret when the bar opened: the first match at or after it is current.
@@ -95,11 +95,17 @@ pub struct FindBar {
     /// says which one.
     focus_handle: FocusHandle,
     button: Stop,
-    /// M5: the host searches (a terminal); the bar has no replace row.
-    detached: bool,
+    host: Host,
     /// A detached bar's counter as the host reported it: the current match
     /// and the count.
     tally: (Option<usize>, usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    Editor,
+    Terminal,
+    Diff,
 }
 
 impl EventEmitter<FindBarEvent> for FindBar {}
@@ -142,13 +148,13 @@ impl FindBar {
             regex: false,
             in_selection: None,
             seeded: None,
-            matches: Vec::new(),
+            matches: SearchMatches::default(),
             current: None,
             error: None,
             origin: 0,
             focus_handle: cx.focus_handle(),
             button: Stop::Prev,
-            detached: false,
+            host: Host::Editor,
             tally: (None, 0),
         }
     }
@@ -156,7 +162,14 @@ impl FindBar {
     /// A bar whose host does the searching (M5: a terminal's).
     pub fn detached(cx: &mut Context<Self>) -> Self {
         FindBar {
-            detached: true,
+            host: Host::Terminal,
+            ..Self::new(cx)
+        }
+    }
+
+    pub(crate) fn inline(cx: &mut Context<Self>) -> Self {
+        FindBar {
+            host: Host::Diff,
             ..Self::new(cx)
         }
     }
@@ -172,7 +185,10 @@ impl FindBar {
         self.open = true;
         cx.emit(FindBarEvent::Changed);
         match seed.filter(|s| !s.is_empty()) {
-            Some(seed) => self.find.update(cx, |f, cx| f.set_text(&seed, cx)),
+            Some(seed) => {
+                self.find.update(cx, |f, cx| f.set_text(&seed, cx));
+                self.seeded = Some(seed);
+            }
             None => self.find.update(cx, |f, cx| f.select_all(cx)),
         }
         let handle = self.find.read(cx).focus_handle(cx);
@@ -314,7 +330,7 @@ impl FindBar {
             return;
         }
         self.open = false;
-        if self.detached {
+        if self.host != Host::Editor {
             self.tally = (None, 0);
             self.error = None;
             cx.emit(FindBarEvent::Changed);
@@ -332,7 +348,7 @@ impl FindBar {
         cx.notify();
     }
 
-    fn options(&self) -> SearchOptions {
+    pub(crate) fn options(&self) -> SearchOptions {
         SearchOptions {
             case_sensitive: self.case_sensitive,
             whole_word: self.whole_word,
@@ -356,7 +372,7 @@ impl FindBar {
     }
 
     fn search_with(&mut self, reseat: bool, on_open: bool, cx: &mut Context<Self>) {
-        if self.detached {
+        if self.host != Host::Editor {
             cx.emit(FindBarEvent::Query {
                 text: self.query(cx),
                 case_sensitive: self.case_sensitive,
@@ -373,7 +389,6 @@ impl FindBar {
             .current
             .and_then(|i| self.matches.get(i))
             .map(|m| m.start);
-        self.error = None;
         if let Some((range, version)) = &mut self.in_selection {
             // The selection moves with edits inside it; keep it on the same text.
             let (adjusted, now) = editor.update(cx, |e, cx| {
@@ -382,37 +397,20 @@ impl FindBar {
             *range = adjusted;
             *version = now;
         }
-        self.matches = match Query::new(&query_text, self.options()) {
-            Ok(query) => {
-                let buffer_matches = editor.update(cx, |e, cx| {
-                    let doc = e.document.read(cx);
-                    query.find_in(&doc.buffer)
-                });
-                buffer_matches
-            }
-            Err(message) => {
-                if !message.is_empty() {
-                    self.error = Some(message);
-                }
-                Vec::new()
-            }
-        };
-        self.current = if self.matches.is_empty() {
-            None
+        (self.matches, self.error) = search_buffer(
+            &editor.read(cx).document.read(cx).buffer,
+            Query::new(&query_text, self.options()),
+        );
+        // Fleet keeps a match touching the caret, including at the end (find-tab, 1/8).
+        self.current = if reseat {
+            at_or_after(&self.matches, self.origin)
         } else {
-            // On opening (or a new query) the first match touching or after
-            // the caret is current: Fleet keeps the match the caret sits at
-            // the end of (the `find-tab` scene, 1/8 after Escape put the
-            // caret after the selected match). Otherwise the current match
-            // stays where it was.
-            let at = if reseat {
-                let origin = self.origin;
-                self.matches.iter().position(|m| m.end >= origin)
-            } else {
-                let anchor = previous_start.unwrap_or(self.origin);
-                self.matches.iter().position(|m| m.start >= anchor)
-            };
-            Some(at.unwrap_or(0))
+            next_match(
+                &self.matches,
+                None,
+                previous_start.unwrap_or(self.origin),
+                true,
+            )
         };
         if on_open {
             // The caret and the selection stay as they are.
@@ -429,13 +427,9 @@ impl FindBar {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        let search = Search {
-            matches: self.matches.clone(),
-            current: self.current,
-        };
         let current = self.current.and_then(|i| self.matches.get(i).cloned());
         editor.update(cx, |e, cx| {
-            e.set_search(Some(search), cx);
+            e.set_search(Some(self.matches.clone()), cx);
             if select {
                 if let Some(range) = current {
                     e.select_range(range, cx);
@@ -445,19 +439,14 @@ impl FindBar {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.detached {
+        if self.host != Host::Editor {
             cx.emit(FindBarEvent::Step { forward });
             return;
         }
-        if self.matches.is_empty() {
+        let Some(next) = next_match(&self.matches, self.current, self.origin, forward) else {
             return;
-        }
-        let n = self.matches.len();
-        self.current = Some(match self.current {
-            Some(i) if forward => (i + 1) % n,
-            Some(i) => (i + n - 1) % n,
-            None => step_from(&self.matches, self.origin, forward),
-        });
+        };
+        self.current = Some(next);
         self.push_to_editor(true, cx);
         cx.notify();
     }
@@ -546,7 +535,7 @@ impl FindBar {
     }
 
     fn toggle_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.detached {
+        if self.host != Host::Editor {
             return;
         }
         self.replace_shown = !self.replace_shown;
@@ -607,11 +596,15 @@ impl FindBar {
                 Stop::Regex,
                 Stop::Close,
             ]);
-            if !self.detached {
+            if self.host == Host::Editor {
                 stops.push(Stop::Chevron);
             }
         }
         stops
+    }
+
+    pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focused_stop(window, cx).is_some()
     }
 
     fn focused_stop(&self, window: &Window, cx: &App) -> Option<Stop> {
@@ -701,7 +694,7 @@ impl FindBar {
         if let Some(error) = &self.error {
             return Some(error.clone().into());
         }
-        let tally = if self.detached {
+        let tally = if self.host != Host::Editor {
             self.tally
         } else {
             (self.current, self.matches.len())
@@ -714,12 +707,40 @@ impl FindBar {
     }
 }
 
+pub(crate) fn search_buffer(
+    buffer: &weep_text::Buffer,
+    query: Result<Query, String>,
+) -> (SearchMatches, Option<String>) {
+    match query {
+        Ok(query) => (query.find_in(buffer).into(), None),
+        Err(msg) => (SearchMatches::default(), (!msg.is_empty()).then_some(msg)),
+    }
+}
+
 /// The match the caret at `origin` touches (it sits in it or at one of its
 /// ends), if any.
-fn first_touching(matches: &[Range<usize>], origin: usize) -> Option<usize> {
-    matches
-        .iter()
-        .position(|m| m.start <= origin && origin <= m.end)
+pub(crate) fn first_touching(matches: &[Range<usize>], origin: usize) -> Option<usize> {
+    let i = matches.partition_point(|m| m.end < origin);
+    matches.get(i).filter(|m| m.start <= origin).map(|_| i)
+}
+
+pub(crate) fn at_or_after(matches: &[Range<usize>], origin: usize) -> Option<usize> {
+    let i = matches.partition_point(|m| m.end < origin);
+    (!matches.is_empty()).then_some(if i == matches.len() { 0 } else { i })
+}
+
+pub(crate) fn next_match(
+    matches: &[Range<usize>],
+    current: Option<usize>,
+    origin: usize,
+    forward: bool,
+) -> Option<usize> {
+    let n = matches.len();
+    (n != 0).then(|| match current {
+        Some(i) if forward => (i + 1) % n,
+        Some(i) => (i + n - 1) % n,
+        None => step_from(matches, origin, forward),
+    })
 }
 
 /// The first step from no current match: the first match at or after the
@@ -727,11 +748,16 @@ fn first_touching(matches: &[Range<usize>], origin: usize) -> Option<usize> {
 /// (round to the last).
 fn step_from(matches: &[Range<usize>], origin: usize, forward: bool) -> usize {
     if forward {
-        matches.iter().position(|m| m.start >= origin).unwrap_or(0)
+        let i = matches.partition_point(|m| m.start < origin);
+        if i == matches.len() {
+            0
+        } else {
+            i
+        }
     } else {
         matches
-            .iter()
-            .rposition(|m| m.end <= origin)
+            .partition_point(|m| m.end <= origin)
+            .checked_sub(1)
             .unwrap_or(matches.len().saturating_sub(1))
     }
 }
@@ -833,33 +859,40 @@ fn separator(theme: &Theme, m: &Metrics) -> Div {
         .bg(theme.separator)
 }
 
+fn frame_border(focused: bool, window: &Window, m: &Metrics) -> gpui::Pixels {
+    if focused {
+        crate::theme::device_line(window, m.input_focus_border)
+    } else {
+        px(1.)
+    }
+}
+
 /// A field's frame: `inputField.border.default`, or when `focused` the 1.33
 /// focus border inside the 2 px focus outline (batch 5).
 fn frame(focused: bool, width: f32, window: &Window, theme: &Theme, m: &Metrics) -> Div {
+    let border = frame_border(focused, window, m);
     div()
-        .h(px(m.find_bar_height))
         .w(px(width))
         .flex_shrink_0()
         .flex()
         .items_center()
         .rounded(px(m.input_radius))
         .bg(theme.input_bg)
+        .border(border)
         .map(|d| {
             if focused {
                 // The ring as a border outside the field's (a 0-blur shadow
                 // paints nothing under wgpu, M10 pass); the field stays clear.
-                let border = crate::theme::device_line(window, m.input_focus_border);
-                d.relative()
-                    .border(border)
-                    .border_color(theme.input_focus_border)
-                    .child(crate::dialog::focus_ring(
+                d.relative().border_color(theme.input_focus_border).child(
+                    crate::dialog::focus_ring(
                         border,
                         m.focus_outline,
                         m.input_radius,
                         theme.input_focus_outline,
-                    ))
+                    ),
+                )
             } else {
-                d.border(px(1.)).border_color(theme.input_border)
+                d.border_color(theme.input_border)
             }
         })
 }
@@ -904,12 +937,12 @@ impl Render for FindBar {
             };
         // A detached bar has no replace row, so no chevron to open one; its
         // field takes the chevron's room.
-        let field_width = if self.detached {
+        let field_width = if self.host != Host::Editor {
             m.find_bar_detached_width
         } else {
             m.find_bar_width
         };
-        let chevron = (!self.detached).then(|| {
+        let chevron = (self.host == Host::Editor).then(|| {
             let entity = entity.clone();
             // `icon.secondary`, dimmer than the field's buttons (M10 pass, `find-tab`).
             ghost_icon_in(
@@ -964,11 +997,8 @@ impl Render for FindBar {
             )
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.close(cx)))
         };
-        let find_row = div().flex().items_center().children(chevron).child(
-            frame(find_frame_focused, field_width, window, &theme, &m)
-                .pl(px(m.find_bar_pad_left))
-                .pr(px(m.find_bar_pad_right))
-                .child(div().flex_1().min_w_0().h_full().child(self.find.clone()))
+        let query = |row: Div| {
+            row.child(div().flex_1().min_w_0().h_full().child(self.find.clone()))
                 .children(counter.map(|c| {
                     // Tabular figures, as Fleet's: its "1/8" has Inter's
                     // `one.tf` (6.5 of ink against the default 4; seventeenth
@@ -981,15 +1011,27 @@ impl Render for FindBar {
                             1,
                         )])))
                         .text_color(counter_color)
+                        .when(self.host == Host::Diff, |d| {
+                            d.max_w(gpui::relative(0.5))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                        })
                         .child(c)
                 }))
-                .child(div().w(px(m.find_bar_counter_gap)).flex_shrink_0())
+        };
+        let gap = |w| {
+            div()
+                .w(px(w))
+                .when(self.host != Host::Diff, |d| d.flex_shrink_0())
+        };
+        let buttons = |row: Div| {
+            row.child(gap(m.find_bar_counter_gap))
                 .child(up)
-                .child(div().w(px(m.find_bar_arrow_gap)).flex_shrink_0())
+                .child(gap(m.find_bar_arrow_gap))
                 .child(down)
-                .child(div().w(px(m.find_bar_close_gap)).flex_shrink_0())
+                .child(gap(m.find_bar_close_gap))
                 .child(separator(&theme, &m))
-                .child(div().w(px(m.find_bar_separator_gap_right)).flex_shrink_0())
+                .child(gap(m.find_bar_separator_gap_right))
                 .child(toggle(
                     "find-case",
                     "weep/match-case",
@@ -997,7 +1039,7 @@ impl Render for FindBar {
                     Toggle::Case,
                     Stop::Case,
                 ))
-                .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
+                .child(gap(m.find_bar_toggle_gap))
                 .child(toggle(
                     "find-word",
                     "weep/whole-word",
@@ -1005,7 +1047,7 @@ impl Render for FindBar {
                     Toggle::Word,
                     Stop::Word,
                 ))
-                .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
+                .child(gap(m.find_bar_toggle_gap))
                 .child(toggle(
                     "find-regex",
                     "weep/regex",
@@ -1013,11 +1055,50 @@ impl Render for FindBar {
                     Toggle::Regex,
                     Stop::Regex,
                 ))
-                .child(div().w(px(m.find_bar_separator_gap_left)).flex_shrink_0())
+                .child(gap(m.find_bar_separator_gap_left))
                 .child(separator(&theme, &m))
-                .child(div().w(px(m.find_bar_close_gap)).flex_shrink_0())
-                .child(close),
-        );
+                .child(gap(m.find_bar_close_gap))
+                .child(close)
+        };
+        let field = frame(find_frame_focused, field_width, window, &theme, &m)
+            .pl(px(m.find_bar_pad_left))
+            .pr(px(m.find_bar_pad_right));
+        if self.host == Host::Diff {
+            let border = frame_border(find_frame_focused, window, &m);
+            let height = px(m.find_bar_height) - border * 2.;
+            let row = || div().flex().items_center().min_w_0().h(height);
+            return div()
+                .id("find-bar")
+                .w_full()
+                .min_w_0()
+                .max_w(px(m.find_bar_cover_left
+                    + field_width
+                    + m.find_bar_detached_right))
+                .pl(px(m.find_bar_cover_left))
+                .pr(px(m.find_bar_detached_right))
+                .pt(px(m.find_bar_top))
+                .pb(px(m.find_bar_push - m.find_bar_top - m.find_bar_height))
+                .map(|d| theme.ui_text(d))
+                .text_color(theme.text_primary)
+                .when_some(self.error.clone(), |d, error| {
+                    d.tooltip(Tooltip::text(error))
+                })
+                .child(self.focus_node(cx))
+                .child(
+                    field
+                        .max_w_full()
+                        .flex_wrap()
+                        .justify_end()
+                        .child(query(row().flex_1().flex_basis(px(2. * m.find_bar_height))))
+                        .child(buttons(row().flex_shrink_0().max_w_full())),
+                )
+                .into_any_element();
+        }
+        let find_row = div()
+            .flex()
+            .items_center()
+            .children(chevron)
+            .child(field.h(px(m.find_bar_height)).map(query).map(buttons));
         let text_button =
             |id: &'static str, label: &'static str, on_click: Box<dyn Fn(&mut App)>| {
                 div()
@@ -1052,6 +1133,7 @@ impl Render for FindBar {
                 )
                 .child(
                     frame(replace_focused, m.find_bar_width, window, &theme, &m)
+                        .h(px(m.find_bar_height))
                         .pl(px(m.find_bar_pad_left))
                         .pr(px(m.find_bar_pad_right - m.find_bar_replace_button_pad_x))
                         .child(
@@ -1077,7 +1159,7 @@ impl Render for FindBar {
             .id("find-bar")
             .absolute()
             .top(px(m.find_bar_top - m.find_bar_cover_top))
-            .right(px(if self.detached {
+            .right(px(if self.host != Host::Editor {
                 m.find_bar_detached_right
             } else {
                 m.find_bar_right
@@ -1184,7 +1266,7 @@ impl FindBar {
             ]
             .into_iter()
             .chain(
-                (!self.detached)
+                (self.host == Host::Editor)
                     .then(|| [tui_gap(cell, 1), toggle("↪", self.replace_shown, None, 3)])
                     .into_iter()
                     .flatten(),

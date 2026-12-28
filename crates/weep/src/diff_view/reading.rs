@@ -9,9 +9,11 @@ use gpui::{
 use std::{borrow::Cow, ops::Range, rc::Rc};
 use weep_text::TextEditor;
 
+mod find;
 mod geometry;
 mod keyboard;
 mod pointer;
+pub(super) use find::Finder;
 pub(super) use geometry::Screen;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -166,11 +168,31 @@ impl Reader {
 }
 
 impl DiffView {
+    fn cursor_rows(&self) -> Option<&CardRows> {
+        self.rows.get(&self.sources.get(self.cursor?)?.key)
+    }
+
+    fn reader_for_pane(&mut self, pane: Pane, cx: &mut App) -> Option<Reader> {
+        if let Pane::Index(edit) = pane {
+            if matches!(self.cursor_rows(), Some(CardRows::Split(r)) if r.preview(edit).is_none()) {
+                self.toggle_index(self.cursor?, edit)?;
+            }
+        }
+        let CardRows::Split(rows) = self.cursor_rows()? else {
+            return None;
+        };
+        Reader::new(&self.sources[self.cursor?].key, pane, rows, cx)
+    }
+
     pub(super) fn check_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(reader) = self.reading.as_ref() else {
             return;
         };
-        if self.expanded.contains(&reader.key)
+        if self
+            .cursor
+            .and_then(|i| self.sources.get(i))
+            .is_some_and(|s| s.key == reader.key)
+            && self.expanded.contains(&reader.key)
             && matches!(self.rows.get(&reader.key), Some(CardRows::Split(rows)) if reader.owns(rows))
             && super::Skin::current(cx) != super::Skin::Tui
         {

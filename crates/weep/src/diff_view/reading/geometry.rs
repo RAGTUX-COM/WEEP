@@ -1,4 +1,6 @@
-use super::{DiffView, DisplayLine, Metrics, Pane, Reader, Row, TextEditor, Viewport};
+use super::{
+    find::Matches, DiffView, DisplayLine, Metrics, Pane, Reader, Row, TextEditor, Viewport,
+};
 use crate::{
     editor::{
         self,
@@ -35,10 +37,31 @@ struct Selection {
     anchor: Position,
     head: Position,
     focus: FocusHandle,
+    matches: Option<Matches>,
+}
+
+impl Matches {
+    pub(super) fn line(&self, row: usize, mut mark: impl FnMut(usize, usize, bool)) {
+        let start = self.buffer.line_to_char(row);
+        let end = start + self.buffer.line_len(row);
+        let first = self.ranges.partition_point(|r| r.end <= start);
+        let hits = &self.ranges[first..];
+        if hits.first().is_none_or(|r| r.start > end) {
+            return;
+        }
+        let line = DisplayLine::new(&self.buffer.line(row));
+        for hit in hits.iter().take_while(|r| r.start <= end) {
+            mark(
+                line.display_byte_for_char(hit.start.saturating_sub(start)),
+                line.display_byte_for_char(hit.end - start),
+                hit.end > end,
+            );
+        }
+    }
 }
 
 impl Reader {
-    fn selection(&self) -> Selection {
+    fn selection(&self, matches: Option<Matches>) -> Selection {
         let s = self.text.selection();
         let head = Position::new(&self.text, s.head);
         Selection {
@@ -50,6 +73,7 @@ impl Reader {
             },
             head,
             focus: self.focus.clone(),
+            matches,
         }
     }
 }
@@ -73,6 +97,7 @@ struct Line {
     origin: Pixels,
     layout: TextLayout,
     span: Option<Span>,
+    hits: Vec<Span>,
     caret: Option<Pixels>,
 }
 
@@ -93,7 +118,8 @@ impl Line {
         }
         let row = self.row.line;
         let (start, end) = (s.anchor.min(s.head), s.anchor.max(s.head));
-        if row < start.line || row > end.line {
+        let selected = start.line <= row && row <= end.line;
+        if !selected && s.matches.is_none() {
             return;
         }
         let line = self.layout.line_layout_for_index(0);
@@ -103,6 +129,18 @@ impl Line {
                     .as_ref()
                     .map_or(px(0.), |l| l.unwrapped_layout.x_for_index(byte))
         };
+        if let Some(matches) = &s.matches {
+            matches.line(row, |a, b, newline| {
+                let right = x(b) + if newline { space } else { px(0.) };
+                self.hits.push(Span {
+                    left: skin::snap(window, x(a).into()),
+                    right: skin::snap(window, right.into()),
+                });
+            });
+        }
+        if !selected {
+            return;
+        }
         if row == s.head.line {
             self.caret = Some(x(s.head.byte));
         }
@@ -171,6 +209,13 @@ impl Screen {
         let lines = &self.lines[column];
         let line = &lines[index];
         let y = line.bounds.top();
+        for hit in &line.hits {
+            let bounds = Bounds::new(
+                point(px(hit.left), y),
+                size(px(hit.right - hit.left), self.height),
+            );
+            window.paint_quad(fill(bounds, theme.search_result_bg));
+        }
         if let Some(span) = line.span {
             let neighbor = |i| -> Option<Span> {
                 let other: &Line = lines.get(i)?;
@@ -192,11 +237,12 @@ impl Screen {
                 self.radius,
                 self.height.into(),
             );
-            let color = if self.focused {
-                theme.selection_focused
-            } else {
-                theme.selection
-            };
+            let color =
+                if self.focused || self.selection.as_ref().is_some_and(|s| s.matches.is_some()) {
+                    theme.selection_focused
+                } else {
+                    theme.selection
+                };
             editor::paint_selection_piece(&piece, y, self.height, color, window);
         }
         if let Some(x) = line.caret.filter(|_| self.focused) {
@@ -212,13 +258,14 @@ impl DiffView {
         &self,
         view: &Rc<Viewport>,
         m: &Metrics,
+        cx: &gpui::App,
     ) -> impl IntoElement + use<> {
         let view = view.clone();
         let selection = self
             .reading
             .as_ref()
             .filter(|r| Rc::ptr_eq(&r.viewport, &view))
-            .map(Reader::selection);
+            .map(|r| r.selection(self.find.highlights(r, cx)));
         let height = px(m.diff_row);
         let radius = m.selection_radius;
         let caret_width = px(m.caret_width);
@@ -325,6 +372,7 @@ impl Viewport {
                     origin: bounds.left(),
                     layout,
                     span: None,
+                    hits: Vec::new(),
                     caret: None,
                 });
                 Some(index)

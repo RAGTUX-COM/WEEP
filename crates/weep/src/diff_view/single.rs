@@ -36,7 +36,7 @@ pub(super) struct File {
     pub tone: Tone,
     pub len: usize,
     pub frame: gpui::FocusHandle,
-    editor: Entity<EditorView>,
+    pub(super) editor: Entity<EditorView>,
     _subscription: Subscription,
 }
 

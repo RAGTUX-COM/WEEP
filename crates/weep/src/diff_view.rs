@@ -571,6 +571,7 @@ pub struct DiffView {
     options: ViewOptions,
     focus_handle: FocusHandle,
     reading: Option<reading::Reader>,
+    find: reading::Finder,
     scroll: ScrollHandle,
     zoom: f32,
     /// The tui skin's body in whole cells, as last laid out.
@@ -740,6 +741,7 @@ impl DiffView {
             options: ViewOptions::current(cx),
             focus_handle: cx.focus_handle(),
             reading: None,
+            find: Default::default(),
             scroll: ScrollHandle::new(),
             zoom: 0.,
             tui_grid: Rc::default(),
@@ -1095,15 +1097,18 @@ impl DiffView {
             .map_err(String::as_str)
     }
 
-    fn read_message(&self, ix: usize, theme: &Theme) -> gpui::Div {
-        let error = match &self.revision {
+    fn read_error(&self, ix: usize) -> Option<&String> {
+        match &self.revision {
             Some(cards) => cards.errors.get(&ix),
             None => self
                 .loaded
                 .get(&self.sources[ix].key)
                 .and_then(|r| r.as_ref().err()),
-        };
-        match error {
+        }
+    }
+
+    fn read_message(&self, ix: usize, theme: &Theme) -> gpui::Div {
+        match self.read_error(ix) {
             Some(error) => div().text_color(theme.text_dangerous).child(error.clone()),
             None => div().text_color(theme.text_tertiary).child("Loading…"),
         }
@@ -1367,7 +1372,10 @@ impl DiffView {
 
     /// A docked diff can sit beside an unrelated active editor. Never
     /// forward Revert there when this view has no editable hunk selected.
-    fn revert_current(&mut self, _: &GitRevert, _: &mut Window, cx: &mut Context<Self>) {
+    fn revert_current(&mut self, _: &GitRevert, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.focused(window, cx) {
+            return;
+        }
         if let Some((ix, change)) = self.docs.current {
             if self.cursor == Some(ix) && ix < self.sources.len() {
                 self.revert_change(ix, change, self.load_generation, cx);
@@ -1871,6 +1879,7 @@ impl Render for DiffView {
         if self.cursor.is_some_and(|ix| ix >= self.sources.len()) {
             self.cursor = self.sources.len().checked_sub(1);
         }
+        let find = self.check_find(window, cx);
         self.ring = self.stops.focused(window);
         self.list_focused = self.focus_handle.is_focused(window);
         if Skin::current(cx) == Skin::Tui {
@@ -1917,16 +1926,20 @@ impl Render for DiffView {
         };
         let all_entity = entity.clone();
         let merging = self.is_changed_files() && self.merging();
+        let count_visible = self.revision.is_none() || self.sources.is_empty();
+        let show_header = count_visible || find.is_some();
         let header = div()
             .flex_shrink_0()
-            .h(px(m.diff_card_header + 2. * m.diff_card_inset))
+            .min_h(px(m.diff_card_header + 2. * m.diff_card_inset))
             .font_weight(crate::theme::UI_LABEL_WEIGHT)
-            .pl(px(m.diff_card_inset + m.diff_card_check_x))
+            .when(count_visible, |d| {
+                d.pl(px(m.diff_card_inset + m.diff_card_check_x))
+            })
             .flex()
             .items_center()
-            .gap(px(m.diff_count_gap))
+            .justify_end()
             .when(self.is_changed_files() && !merging, |d| {
-                d.child(focus_cycle::check_ring(
+                d.gap(px(m.diff_count_gap)).child(focus_cycle::check_ring(
                     focus_cycle::stop(
                         checkbox("diff-check-all", all, &theme, &m).on_click(move |_, _, cx| {
                             all_entity.update(cx, |this, cx| this.stage_toggle_all(cx))
@@ -1943,7 +1956,16 @@ impl Render for DiffView {
                     &m,
                 ))
             })
-            .child(div().text_color(theme.text_primary).child(count));
+            .when(count_visible, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme.text_primary)
+                        .child(crate::label::fitted(count).hide_if_cut()),
+                )
+            })
+            .children(find);
 
         let cards: Vec<gpui::AnyElement> = self
             .sources
@@ -1954,13 +1976,12 @@ impl Render for DiffView {
             })
             .collect();
 
-        let history = self.revision.is_some();
         let refresh_error = self
             .revision
             .as_ref()
             .and_then(|r| r.refresh_error.clone())
             .or_else(|| self.reads.error.clone());
-        crate::list::keys(div(), cx)
+        crate::list::keys(self.find_actions(cx), cx)
             .key_context(crate::list::context("DiffView"))
             .on_action(cx.listener(Self::revert_current))
             .on_action(cx.listener(Self::focus_next))
@@ -1978,7 +1999,7 @@ impl Render for DiffView {
                         .child(error),
                 )
             })
-            .when(!history || cards.is_empty(), |d| d.child(header))
+            .when(show_header, |d| d.child(header))
             .child(focus_cycle::scrolls(&self.scroll))
             .child(
                 crate::scrollbar::scrolling_list(
@@ -2066,6 +2087,7 @@ impl DiffView {
         let key = source.key.clone();
         let toggle = entity.clone();
         let selected = self.cursor == Some(ix);
+        let search = if selected { self.search_hint(cx) } else { None };
         let mut header = div()
             .id(ElementId::NamedInteger(
                 "diff-card-header".into(),
@@ -2163,8 +2185,10 @@ impl DiffView {
                             .child(o)
                     }))
                     .children(folder.map(|f| div().text_color(theme.text_secondary).child(f)))
-                    .when(ring || inside, |d| {
-                        let hint = if ring {
+                    .when(ring || inside || search.is_some(), |d| {
+                        let hint = if let Some(side) = search {
+                            Some(side.to_owned())
+                        } else if ring {
                             hint_for(cx, "confirm").map(|key| format!("{key} to read"))
                         } else {
                             let next = rows.and_then(|rows| self.pane_hint(rows, cx));
@@ -2181,7 +2205,7 @@ impl DiffView {
                                     .mr(px(m.popup_row_pad_x))
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .text_color(if ring {
+                                    .text_color(if ring || !inside {
                                         theme.text_secondary
                                     } else {
                                         theme.list_text_focused
@@ -2370,7 +2394,7 @@ impl DiffView {
         let mut body = div()
             .flex()
             .flex_col()
-            .child(self.start_screen(&rows.viewport, m));
+            .child(self.start_screen(&rows.viewport, m, cx));
         rows.viewport.set_font(self.advance);
         let columns = CardColumns {
             viewport: rows.viewport.clone(),
@@ -2848,7 +2872,7 @@ impl DiffView {
             boxes.push(self.tui_box(ix, source, open, rows, box_cols, cell, &theme, &m, cx));
         }
         let shift = top - first.unwrap_or(top).min(top);
-        crate::list::keys(div(), cx)
+        crate::list::keys(self.find_actions(cx), cx)
             .key_context(crate::list::context("DiffView"))
             .on_action(cx.listener(Self::revert_current))
             .on_action(cx.listener(Self::focus_next))

@@ -1,4 +1,4 @@
-use super::{App, CardRows, Context, DiffRow, DiffView, Pane, Reader, Row, SplitRows, Window};
+use super::{App, CardRows, Context, DiffRow, DiffView, Pane, Row, SplitRows, Window};
 use crate::keymap::hint_for;
 use weep_text::Point;
 
@@ -91,8 +91,7 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> Option<()> {
         let card = self.cursor?;
-        let key = self.cursor_key()?;
-        let CardRows::Split(rows) = self.rows.get(&key)? else {
+        let CardRows::Split(rows) = self.cursor_rows()? else {
             return None;
         };
         let (pane, from) = if let Some(forward) = step {
@@ -107,15 +106,7 @@ impl DiffView {
         let column = from
             .filter(|(r, _)| r.pane.in_file() && pane.in_file())
             .map_or(0, |(_, c)| c);
-        if let Pane::Index(edit) = pane {
-            if rows.preview(edit).is_none() {
-                self.toggle_index(card, edit)?;
-            }
-        }
-        let CardRows::Split(rows) = self.rows.get(&key)? else {
-            return None;
-        };
-        let reader = Reader::new(&key, pane, rows, cx)?;
+        let reader = self.reader_for_pane(pane, cx)?;
         self.enter_card(card, None);
         reader.focus.focus(window, cx);
         self.reading = Some(reader);
