@@ -68,6 +68,7 @@ impl FileMatches {
 pub struct Results {
     query: Option<GrepQuery>,
     files: Arc<[FileMatches]>,
+    count: usize,
     truncated: bool,
 }
 
@@ -77,6 +78,7 @@ impl Results {
         let (files, truncated) = query.scan(root, overrides);
         Results {
             query: Some(query),
+            count: files.iter().map(FileMatches::count).sum(),
             files: files.into(),
             truncated,
         }
@@ -91,7 +93,7 @@ impl Results {
     }
 
     pub fn count(&self) -> usize {
-        self.files.iter().map(FileMatches::count).sum()
+        self.count
     }
 
     pub fn truncated(&self) -> bool {

@@ -58,6 +58,7 @@ pub enum ResultRow {
     File { file: usize, depth: usize },
     /// A source line in context view, with all its matches (possibly none).
     Source {
+        numbers: Range<usize>,
         file: usize,
         line: usize,
         depth: usize,
@@ -65,6 +66,7 @@ pub enum ResultRow {
     /// A match: the file's index, the line's index in it, the match's index
     /// in that line, and the depth of the row.
     Match {
+        number: usize,
         file: usize,
         line: usize,
         range: usize,
@@ -80,6 +82,15 @@ impl ResultRow {
                 file, line, range, ..
             } => Some((file, line, range)),
             Self::Source { file, line, .. } => Some((file, line, occurrence)),
+            _ => None,
+        }
+    }
+
+    /// One-based in display order. Folding a file leaves its hits in the count.
+    pub fn number(&self, occurrence: usize) -> Option<usize> {
+        match self {
+            Self::Source { numbers, .. } => numbers.clone().nth(occurrence),
+            Self::Match { number, .. } => Some(*number),
             _ => None,
         }
     }
@@ -106,33 +117,38 @@ pub fn result_rows(
     collapsed: &dyn Fn(&Path) -> bool,
 ) -> Vec<ResultRow> {
     let mut rows = Vec::new();
-    let push_file = |rows: &mut Vec<ResultRow>, f: usize, depth: usize| {
+    let mut next = 1;
+    let push_file = |rows: &mut Vec<ResultRow>, f: usize, depth: usize, next: &mut usize| {
         rows.push(ResultRow::File { file: f, depth });
         if collapsed(&files[f].path) {
+            *next += files[f].count();
             return;
         }
-        for (l, line) in files[f].lines.iter().enumerate() {
+        let depth = depth + 1;
+        for (line, matched) in files[f].lines.iter().enumerate() {
+            let numbers = *next..*next + matched.ranges.len();
+            *next = numbers.end;
             if layout.context {
                 rows.push(ResultRow::Source {
+                    numbers,
                     file: f,
-                    line: l,
-                    depth: depth + 1,
+                    line,
+                    depth,
                 });
-                continue;
-            }
-            for r in 0..line.ranges.len() {
-                rows.push(ResultRow::Match {
+            } else {
+                rows.extend(numbers.enumerate().map(|(range, number)| ResultRow::Match {
+                    number,
                     file: f,
-                    line: l,
-                    range: r,
-                    depth: depth + 1,
-                });
+                    line,
+                    range,
+                    depth,
+                }));
             }
         }
     };
     if !layout.grouped {
         for f in 0..files.len() {
-            push_file(&mut rows, f, 0);
+            push_file(&mut rows, f, 0, &mut next);
         }
         return rows;
     }
@@ -169,7 +185,7 @@ pub fn result_rows(
         let members = &dirs[&dir];
         if dir.as_os_str().is_empty() || members.len() == 1 {
             for &f in members {
-                push_file(&mut rows, f, 1);
+                push_file(&mut rows, f, 1, &mut next);
             }
             continue;
         }
@@ -180,10 +196,11 @@ pub fn result_rows(
             count,
         });
         if collapsed(&dir) {
+            next += count;
             continue;
         }
         for &f in members {
-            push_file(&mut rows, f, 2);
+            push_file(&mut rows, f, 2, &mut next);
         }
     }
     rows
@@ -411,6 +428,7 @@ mod tests {
         assert_eq!(
             rows[3],
             ResultRow::Match {
+                number: 3,
                 file: 0,
                 line: 1,
                 range: 1,
@@ -433,11 +451,37 @@ mod tests {
         let rows = result_rows(&files, Path::new("/w"), layout, &|_| false);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[2].position(1), Some((0, 1, 1)));
+        assert_eq!(rows[1].number(0), None);
+        assert_eq!(rows[2].number(0), Some(1));
+        assert_eq!(rows[2].number(1), Some(2));
+        assert_eq!(rows[3].number(0), Some(3));
         assert_eq!(files[0].count(), 3);
         assert_eq!(
             result_rows(&files, Path::new("/w"), layout, &|_| true).len(),
             1
         );
+    }
+
+    #[test]
+    fn folding_keeps_numbers_in_group_order_in_both_views() {
+        let files = [
+            file("/w/src/one", &[(1, 2)]),
+            file("/w/notes", &[(0, 1)]),
+            file("/w/src/two", &[(2, 1)]),
+            file("/w/tests", &[(0, 2)]),
+        ];
+        for context in [false, true] {
+            let rows = result_rows(
+                &files,
+                Path::new("/w"),
+                ResultLayout {
+                    grouped: true,
+                    context,
+                },
+                &|p| p == Path::new("src") || p == Path::new("/w/notes"),
+            );
+            assert_eq!(rows.iter().find_map(|r| r.number(0)), Some(5));
+        }
     }
 
     #[test]

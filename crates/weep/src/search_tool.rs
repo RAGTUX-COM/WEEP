@@ -656,7 +656,15 @@ impl SearchTool {
         if self.run.searching() {
             return ("Searching…".into(), theme.line_number);
         }
-        let text = self.run.results.counter();
+        let total = self.run.results.counter();
+        let text = match self
+            .tree
+            .selected()
+            .and_then(|row| row.number(self.tree.occurrence))
+        {
+            Some(n) => format!("{n}/{total}"),
+            None => total,
+        };
         // The counter's ink is `#7C7D7F` on the island: the alpha of
         // `editor.lineNumber.default` (M10 forms).
         (text.into(), theme.line_number)
