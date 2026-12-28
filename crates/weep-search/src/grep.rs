@@ -160,6 +160,10 @@ pub struct Replacement {
 }
 
 impl Replacement {
+    pub fn changes_text(&self) -> bool {
+        self.before[self.range.clone()] != self.with
+    }
+
     pub fn range_in(&self, text: &str) -> Option<Range<usize>> {
         let raw = text.split('\n').nth(self.row)?;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
@@ -474,30 +478,14 @@ impl GrepQuery {
         (out, false)
     }
 
-    /// Recheck the list against the current buffer, including matches added
-    /// since the search. An unrelated edit between matching rows is fine.
-    pub fn still_lists(&self, file: &FileMatches, text: &str) -> bool {
-        let mut listed = file
-            .lines
-            .iter()
-            .filter(|l| !l.ranges.is_empty())
-            .peekable();
-        for (row, raw) in text.split('\n').enumerate() {
-            let line = raw.strip_suffix('\r').unwrap_or(raw);
-            if let Some(hit) = listed.next_if(|l| l.row == row) {
-                if line != hit.text || self.find_up_to(line, hit.ranges.len() + 1) != hit.ranges {
-                    return false;
-                }
-            } else if !self.find_up_to(line, 1).is_empty() {
-                return false;
-            }
-        }
-        listed.next().is_none()
-    }
-
-    /// The text with every match replaced (regex groups expanded), or `None`
-    /// when nothing matched.
-    pub fn replace_in_text(&self, text: &str, replacement: &str) -> Option<String> {
+    /// Recheck the listed matches in the current text. An unrelated edit
+    /// between matching rows is fine, an extra or missing match is not.
+    pub fn checked_edits<'a>(
+        &self,
+        file: &FileMatches,
+        text: &'a str,
+        replacement: &str,
+    ) -> Option<FileEdits<'a>> {
         // The editor normalizes CRLF on load. A closed file is edited as is.
         let windows;
         let replacement = if replacement.contains('\n') && text.contains("\r\n") {
@@ -506,36 +494,71 @@ impl GrepQuery {
         } else {
             replacement
         };
-        let mut changed = false;
-        let mut out = String::with_capacity(text.len());
-        let mut first = true;
-        for raw in text.split('\n') {
-            if !first {
-                out.push('\n');
+        let mut listed = file
+            .lines
+            .iter()
+            .filter(|l| !l.ranges.is_empty())
+            .peekable();
+        let mut changes = Vec::new();
+        let mut start = 0;
+        for (row, raw) in text.split('\n').enumerate() {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            if let Some(hit) = listed.next_if(|l| l.row == row) {
+                if line != hit.text || self.find_up_to(line, hit.ranges.len() + 1) != hit.ranges {
+                    return None;
+                }
+                for range in &hit.ranges {
+                    let with = self.replacement_for(line, range.clone(), replacement);
+                    if line[range.clone()] != with {
+                        changes.push((start + range.start..start + range.end, with));
+                    }
+                }
+            } else if !self.find_up_to(line, 1).is_empty() {
+                return None;
             }
-            first = false;
-            let (line, cr) = match raw.strip_suffix('\r') {
-                Some(l) => (l, true),
-                None => (raw, false),
-            };
-            let ranges = self.find_in_line(line);
-            if ranges.is_empty() {
-                out.push_str(raw);
-                continue;
-            }
-            changed = true;
-            let mut last = 0;
-            for r in ranges {
-                out.push_str(&line[last..r.start]);
-                out.push_str(&self.replacement_for(line, r.clone(), replacement));
-                last = r.end;
-            }
-            out.push_str(&line[last..]);
-            if cr {
-                out.push('\r');
-            }
+            start += raw.len() + 1;
         }
-        changed.then_some(out)
+        listed
+            .next()
+            .is_none()
+            .then_some(FileEdits { text, changes })
+    }
+}
+
+/// Byte ranges in one verified copy of the text.
+pub struct FileEdits<'a> {
+    text: &'a str,
+    changes: Vec<(Range<usize>, String)>,
+}
+
+impl FileEdits<'_> {
+    pub fn count(&self) -> usize {
+        self.changes.len()
+    }
+
+    pub fn into_text(self) -> String {
+        let mut out = String::with_capacity(self.text.len());
+        let mut last = 0;
+        for (range, with) in self.changes {
+            out.push_str(&self.text[last..range.start]);
+            out.push_str(&with);
+            last = range.end;
+        }
+        out.push_str(&self.text[last..]);
+        out
+    }
+
+    /// The editor takes character offsets, in the same order, for one undo.
+    pub fn into_char_ranges(mut self) -> Vec<(Range<usize>, String)> {
+        let mut byte = 0;
+        let mut chars = 0;
+        for (range, _) in &mut self.changes {
+            let start = chars + self.text[byte..range.start].chars().count();
+            chars = start + self.text[range.clone()].chars().count();
+            byte = range.end;
+            *range = start..chars;
+        }
+        self.changes
     }
 }
 
@@ -574,38 +597,6 @@ pub fn match_chars(text: &str, row: usize, range: &Range<usize>) -> Range<usize>
     from..from + text[a..b.max(a)].chars().count()
 }
 
-impl GrepQuery {
-    /// Whether searching `text` now still finds exactly this match (a
-    /// stored one, before it is replaced).
-    pub fn still_matches(&self, text: &str, row: usize, range: &Range<usize>) -> bool {
-        text.split('\n')
-            .nth(row)
-            .map(|raw| raw.strip_suffix('\r').unwrap_or(raw))
-            .is_some_and(|line| self.find_in_line(line).contains(range))
-    }
-
-    /// Every match in `text` with its replacement, as char ranges: the
-    /// edits that change an open document as `replace_in_text` does a file.
-    pub fn replacements(&self, text: &str, replacement: &str) -> Vec<(Range<usize>, String)> {
-        let mut out = Vec::new();
-        let mut row_start = 0;
-        for raw in text.split('\n') {
-            let line = raw.strip_suffix('\r').unwrap_or(raw);
-            let mut last_byte = 0;
-            let mut last_char = row_start;
-            for range in self.find_in_line(line) {
-                let from = last_char + line[last_byte..range.start].chars().count();
-                let to = from + line[range.clone()].chars().count();
-                last_byte = range.end;
-                last_char = to;
-                out.push((from..to, self.replacement_for(line, range, replacement)));
-            }
-            row_start += raw.chars().count() + 1;
-        }
-        out
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,9 +625,13 @@ mod tests {
             lines,
         };
         assert_eq!(file.count(), 4);
-        assert!(g.still_lists(&file, &text.replace('b', "another line")));
-        assert!(!g.still_lists(&file, &text.replace('b', "new hit")));
-        assert_eq!(g.replace_in_text(text, "x"), Some(text.replace("hit", "x")));
+        let changed = text.replace('b', "another line");
+        let edits = g.checked_edits(&file, &changed, "x").unwrap();
+        assert_eq!(edits.count(), 4);
+        assert_eq!(edits.into_text(), changed.replace("hit", "x"));
+        assert!(g
+            .checked_edits(&file, &text.replace('b', "new hit"), "x")
+            .is_none());
         assert!(g.search_text("no matches").is_empty());
     }
 
@@ -721,8 +716,8 @@ mod tests {
                 o.whole_word = whole_word;
             });
             assert_eq!(
-                g.replace_in_text(line, replacement).as_deref(),
-                Some(expected),
+                edits(&g, line, replacement).into_text(),
+                expected,
                 "{pattern:?} in {line:?}"
             );
         }
@@ -739,6 +734,27 @@ mod tests {
             files: [file].into(),
             truncated: false,
         }
+    }
+
+    fn edits<'a>(g: &GrepQuery, text: &'a str, with: &str) -> FileEdits<'a> {
+        g.checked_edits(&listed(g, text).files()[0], text, with)
+            .unwrap()
+    }
+
+    #[test]
+    fn only_actual_changes_are_counted_and_sent_to_the_editor() {
+        let g = q("(tea)", |o| o.regex = true);
+        let text = "🍵 Tea tea\nчаёк tea TEA";
+        let hits = listed(&g, text);
+        assert_eq!(hits.count(), 4);
+        assert!(hits.to_replace_one(0, "tea").unwrap().changes_text());
+        assert!(!hits.to_replace_one(1, "tea").unwrap().changes_text());
+        let changes = |with| g.checked_edits(&hits.files()[0], text, with).unwrap();
+        assert_eq!(changes("$1").count(), 0);
+        assert_eq!(changes("tea").count(), 2);
+        let ranges = changes("tea").into_char_ranges();
+        assert_eq!(ranges, [(2..5, "tea".into()), (19..22, "tea".into())]);
+        assert_eq!(apply(text, &ranges), changes("tea").into_text());
     }
 
     #[test]
@@ -797,7 +813,13 @@ mod tests {
                         assert!(with.starts_with(&expanded), "{pattern:?} in {line:?}");
                         one.push((at, with));
                     }
-                    assert_eq!(one, g.replacements(&text, with), "{pattern:?} in {line:?}");
+                    assert_eq!(
+                        one,
+                        g.checked_edits(&hits.files()[0], &text, with)
+                            .unwrap()
+                            .into_char_ranges(),
+                        "{pattern:?} in {line:?}"
+                    );
                 }
             }
         }
@@ -888,17 +910,14 @@ mod tests {
         for nl in ["\r\n", "\n"] {
             let file = format!("v1{nl}v2 v3");
             let result = format!("1{nl}x{nl}2{nl}x 3{nl}x");
-            assert_eq!(g.replace_in_text(&file, "$1\nx"), Some(result.clone()));
+            assert_eq!(edits(&g, &file, "$1\nx").into_text(), result);
             let open = file.replace("\r\n", "\n");
             assert_eq!(
-                apply(&open, &g.replacements(&open, "$1\nx")).replace('\n', nl),
+                apply(&open, &edits(&g, &open, "$1\nx").into_char_ranges()).replace('\n', nl),
                 result
             );
         }
-        assert_eq!(
-            g.replace_in_text("v2\r\n", "$1\r\nx").as_deref(),
-            Some("2\r\nx\r\n")
-        );
+        assert_eq!(edits(&g, "v2\r\n", "$1\r\nx").into_text(), "2\r\nx\r\n");
     }
 
     #[test]
@@ -909,10 +928,10 @@ mod tests {
         assert!(!g.mask_allows("notes.txt"));
         let g = q("foo", |_| {});
         assert_eq!(
-            g.replace_in_text("foo bar\r\nfoo\n", "baz").as_deref(),
-            Some("baz bar\r\nbaz\n")
+            edits(&g, "foo bar\r\nfoo\n", "baz").into_text(),
+            "baz bar\r\nbaz\n"
         );
-        assert_eq!(g.replace_in_text("bar", "baz"), None);
+        assert_eq!(edits(&g, "bar", "baz").count(), 0);
     }
 
     /// `edits` (char ranges, ascending) made in `text`.
@@ -940,11 +959,17 @@ mod tests {
             assert_eq!(found[0].row, row, "{text:?}");
             let range = &found[0].ranges[0];
             assert_eq!(match_chars(text, row, range), at..at + 3, "{text:?}");
-            assert!(g.still_matches(text, row, range));
+            assert_eq!(
+                listed(&g, text)
+                    .to_replace_one(0, "BAR")
+                    .unwrap()
+                    .range_in(text),
+                Some(at..at + 3)
+            );
             // An open document and a file on disk get the same result.
-            let edited = apply(text, &g.replacements(text, "BAR"));
+            let edited = apply(text, &edits(&g, text, "BAR").into_char_ranges());
             assert_eq!(edited, text.replace("foo", "BAR"));
-            assert_eq!(g.replace_in_text(text, "BAR"), Some(edited));
+            assert_eq!(edits(&g, text, "BAR").into_text(), edited);
         }
     }
 
@@ -971,17 +996,13 @@ mod tests {
         assert_eq!(files[0].path, root.join("a.rs"));
         assert_eq!(query.options, listed.query().unwrap().options);
         let text = "foo bar food\n";
-        assert_eq!(
-            query.replace_in_text(text, "X").as_deref(),
-            Some("X bar Xd\n")
-        );
-        assert_eq!(apply(text, &query.replacements(text, "X")), "X bar Xd\n");
+        let changes = || query.checked_edits(&files[0], text, "X").unwrap();
+        assert_eq!(changes().into_text(), "X bar Xd\n");
+        assert_eq!(apply(text, &changes().into_char_ranges()), "X bar Xd\n");
         for q in &newer[..2] {
-            assert_ne!(q.replace_in_text(text, "X").as_deref(), Some("X bar Xd\n"));
+            assert!(q.checked_edits(&files[0], text, "X").is_none());
         }
-        // An edit since the search: what no longer matches is left alone.
-        assert_eq!(query.replace_in_text("fo bar\n", "X"), None);
-        assert!(query.replacements("fo bar\n", "X").is_empty());
+        assert!(query.checked_edits(&files[0], "fo bar\n", "X").is_none());
 
         // Results and query are replaced together; no match, no replacement.
         let listed = Results::search(rs("absent", false), root, &[]);
@@ -996,10 +1017,12 @@ mod tests {
         assert_eq!(match_chars("\u{1F600}x", 0, &(2..5)), 0..2);
         assert_eq!(match_chars("", 3, &(1..2)), 0..0);
         let g = q("foo", |o| o.whole_word = true);
-        assert!(g.still_matches("a foo", 0, &(2..5)));
-        assert!(!g.still_matches("a foobar", 0, &(2..5)));
-        assert!(!g.still_matches("foo", 0, &(2..5)));
-        assert!(!g.still_matches("foo", 1, &(0..3)));
+        let edit = listed(&g, "a foo").to_replace_one(0, "bar").unwrap();
+        assert_eq!(edit.range_in("a foo"), Some(2..5));
+        assert!(edit.range_in("a foobar").is_none());
+        assert!(edit.range_in("foo").is_none());
+        let edit = listed(&g, "\nfoo").to_replace_one(0, "bar").unwrap();
+        assert!(edit.range_in("foo").is_none());
     }
 
     #[test]
@@ -1054,10 +1077,14 @@ mod tests {
             path: "version".into(),
             lines: query.search_text("v1 v2\r\ncomment\r\nv3\r\n"),
         };
-        assert!(query.still_lists(&file, "v1 v2\nдругая строка\nv3\n"));
+        assert!(query
+            .checked_edits(&file, "v1 v2\nдругая строка\nv3\n", "$1")
+            .is_some());
         let mut partial = file.clone();
         partial.lines[0].ranges.pop();
-        assert!(!query.still_lists(&partial, "v1 v2\ncomment\nv3\n"));
+        assert!(query
+            .checked_edits(&partial, "v1 v2\ncomment\nv3\n", "$1")
+            .is_none());
         for changed in [
             "v1 v2\ncomment\n",
             "v1 v2\nv0\nv3\n",
@@ -1066,7 +1093,10 @@ mod tests {
             "v1 v2 v3\ncomment\nv3\n",
             "\nv1 v2\nv3\n",
         ] {
-            assert!(!query.still_lists(&file, changed), "{changed:?}");
+            assert!(
+                query.checked_edits(&file, changed, "$1").is_none(),
+                "{changed:?}"
+            );
         }
     }
 

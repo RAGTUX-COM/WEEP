@@ -3961,6 +3961,9 @@ impl Workspace {
         let Some(range) = edit.range_in(&text) else {
             anyhow::bail!("Search results have changed");
         };
+        if !edit.changes_text() {
+            return Ok(());
+        }
         let before = editor.read(cx).version(cx);
         editor.update(cx, |e, cx| e.replace_range(range, &edit.with, cx));
         anyhow::ensure!(
@@ -4038,12 +4041,15 @@ impl Workspace {
             );
             std::fs::read_to_string(path)?
         };
-        anyhow::ensure!(
-            query.still_lists(file, &text),
-            "Search results have changed"
-        );
+        let Some(changes) = query.checked_edits(file, &text, replacement) else {
+            anyhow::bail!("Search results have changed");
+        };
+        let count = changes.count();
+        if count == 0 {
+            return Ok(0);
+        }
         if let Some(editor) = editor {
-            let edits = query.replacements(&text, replacement);
+            let edits = changes.into_char_ranges();
             let before = editor.read(cx).version(cx);
             editor.update(cx, |e, cx| e.replace_ranges(edits, cx));
             anyhow::ensure!(
@@ -4051,19 +4057,14 @@ impl Workspace {
                 "Could not edit this document"
             );
         } else {
-            let Some(changed) = query.replace_in_text(&text, replacement) else {
-                return Ok(0);
-            };
-            if text == changed {
-                return Ok(0);
-            }
+            let changed = changes.into_text();
             if let Some(doc) = document {
                 doc.update(cx, |d, cx| d.edit(cx, |buffer| buffer.set_text(&changed)));
             } else {
                 std::fs::write(path, changed)?;
             }
         }
-        Ok(file.count())
+        Ok(count)
     }
 
     // ---- rendering -----------------------------------------------------------------------
