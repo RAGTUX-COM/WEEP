@@ -9,6 +9,10 @@ use std::{
     rc::Rc,
 };
 
+fn end_padding(m: &Metrics) -> Pixels {
+    px(m.diff_marker_width.max(m.caret_width))
+}
+
 #[derive(Default)]
 pub(super) struct Viewport {
     pub offset: Cell<Pixels>,
@@ -43,14 +47,15 @@ impl Viewport {
         self.widths[side].set(self.widths[side].get().max(width));
     }
 
-    fn range(&self, panes: &[Bounds<Pixels>; 2], margin: Pixels) -> Pixels {
+    fn range(&self, panes: &[Bounds<Pixels>; 2], margin: Pixels, m: &Metrics) -> Pixels {
+        let padding = end_padding(m);
         self.widths
             .iter()
             .zip(panes)
             .fold(px(0.), |limit, (width, pane)| {
                 let room = pane.size.width;
-                if room > px(0.) && width.get() > room {
-                    limit.max(width.get() - room + margin)
+                if room > px(0.) && width.get() + padding > room {
+                    limit.max(width.get() - room + margin.max(padding))
                 } else {
                     limit
                 }
@@ -80,7 +85,7 @@ impl CardColumns {
             .flex_shrink_0()
             .min_w_full()
             .h(px(m.diff_row))
-            .pr(px(m.diff_marker_width));
+            .pr(end_padding(m));
         let content = match marks {
             Some((change, words)) if !words.is_empty() => {
                 column.cell(inner, layout.clone(), change, words, theme, m)
@@ -106,7 +111,7 @@ impl CardColumns {
             .child(content)
             .on_children_prepainted(move |_, _, _| {
                 if let Some(line) = layout.line_layout_for_index(0) {
-                    scroll.measure(usize::from(right), line.width());
+                    scroll.measure(usize::from(right), line.unwrapped_layout.width);
                 }
             })
     }
@@ -152,7 +157,7 @@ impl CardColumns {
                         bounds.right() - px(m.diff_wash_edge),
                     ),
                 ];
-                let limit = scroll.range(&panes, margin);
+                let limit = scroll.range(&panes, margin, &m);
                 scroll.limit.set(limit);
                 if scroll.scroll(scroll.offset.get()) {
                     window.request_animation_frame();
@@ -254,13 +259,36 @@ mod tests {
     }
 
     #[test]
+    fn both_panes_leave_room_for_the_marker_or_caret_after_the_last_glyph() {
+        let m = Metrics::at(1.1);
+        for side in 0..2 {
+            let view = Viewport::default();
+            view.measure(side, px(330.));
+            let limit = |width, metrics| {
+                let pane = Bounds::new(point(px(0.), px(0.)), size(px(width), px(7.)));
+                view.range(&[pane; 2], px(40.), metrics)
+            };
+            assert_eq!(limit(333., &m), px(37.));
+            assert_eq!(limit(334., &m), px(36.));
+            assert_eq!(limit(335., &m), px(0.));
+            let wide_caret = Metrics {
+                caret_width: 6.,
+                ..m
+            };
+            assert_eq!(limit(335., &wide_caret), px(35.));
+            assert_eq!(limit(336., &wide_caret), px(0.));
+        }
+    }
+
+    #[test]
     fn both_sides_follow_the_longer_line_and_stop_when_the_window_fits() {
         let viewport = Viewport::default();
+        let m = Metrics::at(1.);
         let room = |width| Bounds::new(point(px(0.), px(0.)), size(px(width), px(7.)));
         viewport.measure(0, px(120.));
         viewport.measure(1, px(195.));
         viewport.measure(1, px(42.));
-        let limit = viewport.range(&[room(90.), room(85.)], px(10.));
+        let limit = viewport.range(&[room(90.), room(85.)], px(10.), &m);
         assert_eq!(limit, px(120.));
         viewport.limit.set(limit);
         assert!(viewport.scroll(px(150.)));
@@ -268,7 +296,7 @@ mod tests {
         assert!(!viewport.scroll(px(130.)));
         viewport
             .limit
-            .set(viewport.range(&[room(130.), room(200.)], px(10.)));
+            .set(viewport.range(&[room(130.), room(200.)], px(10.), &m));
         assert!(viewport.scroll(viewport.offset.get()));
         assert_eq!(viewport.offset.get(), px(0.));
         assert!(!viewport.scroll(px(-1.)));
