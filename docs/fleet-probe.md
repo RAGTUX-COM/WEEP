@@ -9095,3 +9095,49 @@ Fleet puts the old array opposite the fee. WEEP leaves a gap for the fee
 and pairs the arrays, as observed in VS Code. Copy across the gap to check
 that it adds no blank line. Ctrl+F searches the selected side, including
 collapsed lines. Open the staged preview and repeat on its text.
+
+### Text Search and the Search panel (2026-12-28)
+
+Fleet 1.48.261 on Windows, display scale 100%, dark theme. Open
+Ctrl+Shift+H at 1616 × 1312 px. Search for `price` with a few matches in
+each of four files. The five columns after zoom give the top pixel of each
+outline or fill, counting from zero at the top of the screenshot.
+
+| Zoom | Popup | Query | Replace | Folder | First result | Fill height | Row pitch |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 100% | 63 | 107 | 143 | 179 | 235 | 24 | 26 |
+| 110% | 69 | 117 | 157 | 197 | 259 | 26 | 28 |
+| 130% | 82 | 139 | 185 | 231 | 303 | 31 | 34 |
+
+The query starts 44 logical px below the popup top. Round the row
+height and inter-row gap separately. In a 1264 × 791 window at 110%,
+the counter for 12 results in 4 files spans x=276…393. The Replace
+and Replace All buttons span x=820…892 and 902…996.
+
+For the preview use a single match near line 60, away from either
+end of the file. At 110% the line is 28 px tall and the footer is 31 px.
+For preview heights of 146, 216, 277 and 290 px including the footer,
+the highlighted line starts 30, 56, 80 and 85 px below the preview top.
+Its centre is about 38.2% down the available code area. A match in a
+function also shows the function in the footer.
+
+Choose the second `price` in `return price(first) - price(second);`.
+Ctrl+Enter in Fleet creates another search tab. WEEP carries the selected
+occurrence, filters and replacement into that tab. Enter in the popup
+opens the selected result. Enter in the panel's replacement field adds a
+line. Neither shortcut applies a replacement.
+
+WEEP keeps the compact list by default. Show surrounding lines groups
+matches with two lines on either side, as in Zed. Overlapping ranges
+share the same source rows. Each match on a row remains a separate stop.
+Scroll inside a long group to keep its filename in view. The popup lists
+100 occurrences, the panel starts at 1,000. Show more increases the
+limit fivefold. A plus sign means at least one match is still hidden.
+Replace All is unavailable until the list is complete and current.
+
+For WEEP's inline buttons, check the last control with the mouse over it
+and with the option enabled. The fill meets the frame along its inside
+edge. Subtract the frame width from its outside radius so the arcs share
+a centre. At 110% the three panel fills still start at x=322, 348 and
+374. In the taller Text Search field, the four buttons each occupy
+24 × 27 px on the same 26 px pitch.

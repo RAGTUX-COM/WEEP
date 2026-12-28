@@ -1,8 +1,6 @@
-//! `find-in-path` and `replace-in-path`: the Search tool's query over every
-//! text file in the workspace. Fleet's stored query has `text`,
-//! `caseSensitive`, `words`, `regex`, a `mask` (file patterns), a `path`
-//! (a folder to search under) and a `limit` of 100 (its local storage,
-//! `docs/fleet-probe.md`); the same fields are here.
+//! Workspace text search for `find-in-path` and `replace-in-path`. The caller
+//! sets an occurrence limit. A complete result can be checked against the
+//! current text before replacement.
 
 use crate::files::sorted_files;
 use crate::mask::FileMask;
@@ -27,7 +25,7 @@ pub struct GrepOptions {
     pub regex: bool,
     /// Comma-separated names or paths under the scope (`*.rs, !tests/**`).
     pub mask: String,
-    /// A folder under the root to search in; empty for the whole workspace.
+    /// An explicit file or folder. Leave empty to search the workspace.
     pub path: String,
     /// `files.exclude`.
     pub exclude: Vec<String>,

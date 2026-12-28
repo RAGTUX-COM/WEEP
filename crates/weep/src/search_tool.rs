@@ -1,20 +1,7 @@
-//! The Search tool: `find-in-path` and `replace-in-path` in the panel, in
-//! Fleet's form (M10, the search-forms lane; `docs/fleet-probe.md`, "M10
-//! forms: search-forms"). One field, focused on opening, its placeholder
-//! "Search (Alt+Up for history)" in the UI face, Aa · W · .* inside; a
-//! chevron at its left opens a Replace field and "Replace All". Under it a
-//! row with the counter ("8 results in 1 file") and a sliders button whose
-//! menu holds "Filter: Scope, File Mask" (each adds its field: "In folder"
-//! with a folder button, "File mask: *.*") and "Group By: Folder". The
-//! results are a row per match under file rows with count badges; nothing
-//! typed says "Type a search query to find text in files", nothing found
-//! "Nothing found", centred in the space below. The panel tab's title
-//! becomes the query (`workspace`). Fleet's stored query has `text`,
-//! `caseSensitive`, `words`, `regex`, a `mask`, a `path`, a `limit` of 100
-//! and a `searchMode` (its local storage); the engine is `weep-search`'s
-//! `grep`, the tool's plain logic its `tool` module. The tool searches as
-//! the query changes, on a background thread, with the open documents'
-//! unsaved text in place of the disk's.
+//! Search panel and result navigation. Each tab owns its query, current
+//! occurrence and folded groups. Text Search can seed a new tab at the
+//! selected occurrence. Both views use `SearchRun` to scan open buffers
+//! and files on disk. Measurements and shortcuts are in `docs/fleet-probe.md`.
 
 use crate::actions::{
     GoToNextHistoryItem, GoToPrevHistoryItem, NextOccurrence, PopupCancel, PopupDown, PopupUp,
@@ -888,10 +875,8 @@ fn toggle_box(id: &'static str, m: &Metrics) -> Stateful<Div> {
         .group(id)
 }
 
-/// A 20 px toggle button, as the find bar's, holding a 16 px glyph: Fleet's
-/// Aa, W and .* are drawings on the icon grid with 1 px strokes, not text
-/// (the A 9 wide where Inter's is 8 at the same height; seventeenth pass),
-/// hence WEEP's own `weep/match-case`, `weep/whole-word` and `weep/regex`.
+/// The bordered toggles in Find and Keymap. The Search panel and popup
+/// use `search_toggle` and fit their fills to the inside of the field.
 pub fn toggle_button(
     id: &'static str,
     glyph: &'static str,
@@ -936,7 +921,6 @@ impl crate::theme::QueryButtons {
     }
 }
 
-/// A field's frame with the focus ring (batch 5's find field).
 pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div {
     let border = m.search_border(focused, window);
     div()
@@ -952,8 +936,6 @@ pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div 
         .bg(theme.input_bg)
         .map(|d| {
             if focused {
-                // The ring as a border outside the field's (a 0-blur shadow
-                // paints nothing under wgpu, M10 pass); the field stays clear.
                 d.relative().border_color(theme.input_focus_border).child(
                     crate::dialog::focus_ring(
                         border,
