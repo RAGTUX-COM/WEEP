@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use weep_git::StatusEntry;
 use weep_search::watch::{renamed, FileId};
-use weep_search::{match_chars, FileIndex, FileMatches, GrepQuery};
+use weep_search::{match_chars, FileIndex, FileMatches, GrepQuery, Replacement};
 
 /// What runs when a confirm dialog's button is pressed: the button's index.
 pub(super) type DialogCallback = Box<dyn FnOnce(&mut Workspace, usize, &mut Context<Workspace>)>;
@@ -324,13 +324,18 @@ impl Workspace {
         self.file_tree.update(cx, |tree, cx| tree.reload(cx));
         self.refresh_git(cx);
         self.reindex(cx);
+        self.refresh_searches(cx);
+        self.todo_files_changed(cx); // M12
+    }
+
+    fn refresh_searches(&mut self, cx: &mut Context<Self>) {
         for view in self.searches.values() {
             view.update(cx, |tool, cx| tool.invalidate(cx));
         }
         if let Some(goto) = &self.goto {
-            goto.update(cx, |g, cx| g.refresh(cx));
+            let open = self.open_document_fn(cx);
+            goto.update(cx, |g, cx| g.refresh(open, cx));
         }
-        self.todo_files_changed(cx); // M12
     }
 
     pub(super) fn notify(
@@ -2975,31 +2980,20 @@ impl Workspace {
                 replacement,
                 files,
             } => self.apply_replace_all(query, replacement, files, cx),
-            GotoEvent::ReplaceOne {
-                query,
-                path,
-                row,
-                range,
-                replacement,
-            } => {
-                self.open_path(path.clone(), false, cx);
-                // Not when another file stayed active (a big file asks
-                // first), nor when the text there no longer matches.
-                if let Some(editor) = self
-                    .active_editor()
-                    .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-                    .cloned()
-                {
-                    editor.update(cx, |e, cx| {
-                        let text = e.document.read(cx).buffer.text();
-                        if let Some((range, with)) =
-                            query.replace_one(&text, *row, range, replacement)
-                        {
-                            e.replace_range(range, &with, cx);
-                        }
-                    });
+            GotoEvent::ReplaceOne(edit) => {
+                match self.apply_replace_one(edit, cx) {
+                    Ok(()) => goto.update(cx, |g, _| g.replaced(edit)),
+                    Err(reason) => {
+                        let name = edit.path.strip_prefix(&self.root).unwrap_or(&edit.path);
+                        self.notify(
+                            Level::Warning,
+                            "Replace",
+                            Some(format!("{}: {reason}", name.display())),
+                            cx,
+                        );
+                    }
                 }
-                self.files_changed(cx);
+                self.refresh_searches(cx);
                 goto.read(cx).focus_handle(cx).focus(window, cx);
             }
         }
@@ -3942,6 +3936,40 @@ impl Workspace {
         }
     }
 
+    fn replacement_text(doc: &Document) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            !doc.is_read_only() && doc.too_big().is_none(),
+            "File is read-only"
+        );
+        anyhow::ensure!(
+            !doc.conflict && !doc.disk_changed() && !doc.is_gone(),
+            "File changed on disk"
+        );
+        Ok(doc.buffer.text())
+    }
+
+    fn apply_replace_one(
+        &mut self,
+        edit: &Replacement,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        self.open_path(edit.path.clone(), false, cx);
+        let Some(editor) = self.editor_for_path(&edit.path, cx) else {
+            anyhow::bail!("Cannot open the file for editing");
+        };
+        let text = Self::replacement_text(editor.read(cx).document.read(cx))?;
+        let Some(range) = edit.range_in(&text) else {
+            anyhow::bail!("Search results have changed");
+        };
+        let before = editor.read(cx).version(cx);
+        editor.update(cx, |e, cx| e.replace_range(range, &edit.with, cx));
+        anyhow::ensure!(
+            editor.read(cx).version(cx) != before,
+            "Could not edit this document"
+        );
+        Ok(())
+    }
+
     /// `replace-in-path`: open documents are edited (one undo step each),
     /// the rest rewritten on disk.
     fn apply_replace_all(
@@ -4001,13 +4029,7 @@ impl Workspace {
             .map(|e| e.read(cx).document.clone())
             .or_else(|| self.open_document_for(path, cx));
         let text = if let Some(doc) = &document {
-            let d = doc.read(cx);
-            anyhow::ensure!(
-                !d.is_read_only() && d.too_big().is_none(),
-                "File is read-only"
-            );
-            anyhow::ensure!(!d.conflict && !d.disk_changed(), "File changed on disk");
-            d.buffer.text()
+            Self::replacement_text(doc.read(cx))?
         } else {
             let meta = std::fs::symlink_metadata(path)?;
             anyhow::ensure!(

@@ -109,11 +109,69 @@ impl Results {
         self.query.as_ref()
     }
 
+    /// The order of the single-match rows in Text Search.
+    pub fn occurrences(&self) -> impl Iterator<Item = (&Path, &LineMatch, &Range<usize>)> {
+        self.files.iter().flat_map(|file| {
+            file.lines.iter().flat_map(move |line| {
+                line.ranges
+                    .iter()
+                    .map(move |range| (file.path.as_path(), line, range))
+            })
+        })
+    }
+
+    /// Files and ranges are both in ascending order.
+    pub fn index_from(&self, path: &Path, row: usize, byte: usize) -> Option<usize> {
+        self.occurrences()
+            .position(|(p, line, range)| (p, line.row, range.start) >= (path, row, byte))
+    }
+
+    pub fn to_replace_one(&self, index: usize, replacement: &str) -> Option<Replacement> {
+        let (path, line, range) = self.occurrences().nth(index)?;
+        let with = self
+            .query()?
+            .replacement_for(&line.text, range.clone(), replacement);
+        Some(Replacement {
+            path: path.to_path_buf(),
+            row: line.row,
+            before: line.text.clone(),
+            range: range.clone(),
+            with,
+        })
+    }
+
     /// A prefix may end in the middle of a file or even a line.
     /// Only a complete result set can be used for Replace All.
     pub fn to_replace(&self) -> Option<(GrepQuery, Arc<[FileMatches]>)> {
         let query = self.query.as_ref().filter(|_| self.can_replace_all())?;
         Some((query.clone(), self.files.clone()))
+    }
+}
+
+/// One edit expanded against the line the user saw. The same regex can
+/// match different text at exactly the same byte offsets after an edit.
+#[derive(Clone, Debug)]
+pub struct Replacement {
+    pub path: PathBuf,
+    row: usize,
+    before: String,
+    range: Range<usize>,
+    pub with: String,
+}
+
+impl Replacement {
+    pub fn range_in(&self, text: &str) -> Option<Range<usize>> {
+        let raw = text.split('\n').nth(self.row)?;
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        (line == self.before).then(|| match_chars(text, self.row, &self.range))
+    }
+
+    /// Resume after the inserted text, even when it contains the query.
+    pub fn end(&self) -> (usize, usize) {
+        match self.with.rsplit_once('\n') {
+            Some((_, tail)) => (self.row + self.with.matches('\n').count(), tail.len()),
+            None => (self.row, self.range.start + self.with.len()),
+        }
     }
 }
 
@@ -518,24 +576,6 @@ impl GrepQuery {
             .is_some_and(|line| self.find_in_line(line).contains(range))
     }
 
-    /// Replace One of a stored match: its char range in `text` as it is now
-    /// and what replaces it, as `replacements` has them. `None` when it no
-    /// longer matches there.
-    pub fn replace_one(
-        &self,
-        text: &str,
-        row: usize,
-        range: &Range<usize>,
-        replacement: &str,
-    ) -> Option<(Range<usize>, String)> {
-        if !self.still_matches(text, row, range) {
-            return None;
-        }
-        let (_, line) = search_row(text, row);
-        let with = self.replacement_for(line, range.clone(), replacement);
-        Some((match_chars(text, row, range), with))
-    }
-
     /// Every match in `text` with its replacement, as char ranges: the
     /// edits that change an open document as `replace_in_text` does a file.
     pub fn replacements(&self, text: &str, replacement: &str) -> Vec<(Range<usize>, String)> {
@@ -680,6 +720,43 @@ mod tests {
         }
     }
 
+    fn listed(g: &GrepQuery, text: &str) -> Results {
+        let file = FileMatches {
+            path: "sample".into(),
+            lines: g.search_text(text),
+        };
+        Results {
+            query: Some(g.clone()),
+            count: file.count(),
+            files: [file].into(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn one_edit_needs_the_same_line_and_skips_its_own_matches() {
+        let g = q(r"p(\w+)", |o| {
+            o.regex = true;
+            o.context = 2;
+        });
+        let hits = listed(&g, "first\n🟣 pear pear\r\nlast");
+        let edit = hits.to_replace_one(1, "ripe p$1").unwrap();
+        assert_eq!(edit.path, Path::new("sample"));
+        assert_eq!(edit.with, "ripe pear");
+        assert_eq!(edit.end(), (1, 19));
+        let next = listed(&g, "first\n🟣 ripe pear pear\r\nlast");
+        let (row, byte) = hits.to_replace_one(0, "ripe p$1").unwrap().end();
+        // Both "pe" in "ripe" and the first "pear" are in the insertion.
+        assert_eq!(next.index_from(&edit.path, row, byte), Some(2));
+        assert_eq!(next.index_from(&edit.path, 2, 0), None);
+        assert_eq!(edit.range_in("a\n🟣 pear pear\n"), Some(9..13));
+        assert_eq!(edit.range_in("a\n🟣 pear plum\n"), None);
+        assert_eq!(edit.range_in("🟣 pear pear"), None);
+        assert!(hits.to_replace_one(2, "more").is_none());
+        assert_eq!(hits.to_replace_one(0, "").unwrap().end(), (1, 5));
+        assert_eq!(hits.to_replace_one(1, "p$1\n茶").unwrap().end(), (2, 3));
+    }
+
     #[test]
     fn replace_one_expands_as_replace_all() {
         let alphabet = ['a', 'b', ' ', '\u{e9}'];
@@ -702,8 +779,11 @@ mod tests {
                     let text = format!("\u{c}\r\n{line}\r\n");
                     let with = "<$0|$1|$2|$3>";
                     let mut one = Vec::new();
-                    for range in g.find_in_line(&line) {
-                        let (at, with) = g.replace_one(&text, 1, &range, with).unwrap();
+                    let hits = listed(&g, &text);
+                    for (i, range) in g.find_in_line(&line).into_iter().enumerate() {
+                        let edit = hits.to_replace_one(i, with).unwrap();
+                        let at = edit.range_in(&text).unwrap();
+                        let with = edit.with;
                         // The match was found again: nothing is left as typed.
                         let expanded = format!("<{}|", &line[range]);
                         assert!(with.starts_with(&expanded), "{pattern:?} in {line:?}");
@@ -715,10 +795,11 @@ mod tests {
         }
         // Literal without regex, and nothing once the match is gone.
         let g = q("foo", |_| {});
-        let one = |text| g.replace_one(text, 1, &(2..5), "$0");
-        assert_eq!(one("x\n\u{e9}foo"), Some((3..6, "$0".to_string())));
-        assert_eq!(one("x\n\u{e9}fo"), None);
-        assert_eq!(one("x"), None);
+        let edit = listed(&g, "x\n\u{e9}foo").to_replace_one(0, "$0").unwrap();
+        assert_eq!(edit.with, "$0");
+        assert_eq!(edit.range_in("x\n\u{e9}foo"), Some(3..6));
+        assert_eq!(edit.range_in("x\n\u{e9}fo"), None);
+        assert_eq!(edit.range_in("x"), None);
     }
 
     /// The whole-word loop as it was, stepping one byte over an empty word.

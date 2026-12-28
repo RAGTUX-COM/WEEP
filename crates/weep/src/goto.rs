@@ -45,6 +45,7 @@ use std::sync::Arc;
 use weep_search::position::line_suffix;
 use weep_search::{
     fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery,
+    Replacement,
 };
 use weep_syntax::{Symbol, SymbolKind};
 
@@ -417,14 +418,7 @@ pub enum GotoEvent {
         files: Arc<[FileMatches]>,
     },
     /// Text Search: replace the selected match alone.
-    ReplaceOne {
-        /// The query that found the match.
-        query: GrepQuery,
-        path: PathBuf,
-        row: usize,
-        range: Range<usize>,
-        replacement: String,
-    },
+    ReplaceOne(Replacement),
     /// The Actions list shows and the packs' actions were not asked for
     /// yet: the workspace answers with [`GotoPanel::set_pack_actions`].
     WantPackActions,
@@ -502,6 +496,7 @@ struct TextSearch {
     whole_word: bool,
     regex: bool,
     run: SearchRun,
+    resume: Option<Location>,
 }
 
 pub struct GotoPanel {
@@ -643,6 +638,7 @@ impl GotoPanel {
                 whole_word: false,
                 regex: false,
                 run: SearchRun::default(),
+                resume: None,
             },
         };
         panel.refilter(cx);
@@ -1300,26 +1296,24 @@ impl GotoPanel {
 
     // ---- text search ------------------------------------------------------------------
 
+    fn selected_match(&self) -> Option<Location> {
+        let (path, line, range) = self.search.run.results.occurrences().nth(self.selected)?;
+        Some(Location::Hit {
+            path: path.to_path_buf(),
+            row: line.row,
+            start: range.start,
+        })
+    }
+
     pub(crate) fn search_seed(&self, cx: &App) -> SearchSeed {
         let s = &self.search;
-        let selected = match self.rows.get(self.selected) {
-            Some(Row::Item(GotoItem {
-                target: GotoTarget::TextMatch { path, row, range },
-                ..
-            })) => Some(Location::Hit {
-                path: path.clone(),
-                row: *row,
-                start: range.start,
-            }),
-            _ => None,
-        };
         SearchSeed {
             text: self.query(cx),
             options: self.search_options(cx),
             replacement: s
                 .replace_mode
                 .then(|| s.replace.read(cx).text().to_string()),
-            selected,
+            selected: self.selected_match().or_else(|| s.resume.clone()),
         }
     }
 
@@ -1339,6 +1333,11 @@ impl GotoPanel {
     }
 
     fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        self.search.resume = None;
+        self.start_search(debounce, cx);
+    }
+
+    fn start_search(&mut self, debounce: bool, cx: &mut Context<Self>) {
         if self.mode != GotoMode::TextSearch {
             return;
         }
@@ -1355,7 +1354,15 @@ impl GotoPanel {
             |this, run, cx| {
                 this.search.run = run;
                 this.rows = this.match_rows();
-                this.scroll.scroll_to_item(0);
+                if let Some(Location::Hit { path, row, start }) = this.search.resume.take() {
+                    this.selected = this
+                        .search
+                        .run
+                        .results
+                        .index_from(&path, row, start)
+                        .unwrap_or(0);
+                }
+                this.scroll.scroll_to_item(this.selected);
                 this.popup_scroll.scroll_to_bottom();
                 this.tui_scroll.reset();
                 this.update_preview(cx);
@@ -1366,34 +1373,33 @@ impl GotoPanel {
     /// One row per match, as Fleet lists them: the line without its indent,
     /// the match highlighted, `file:line` at the right.
     fn match_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        for file in self.search.run.results.files() {
-            let name = file_name(&file.path);
-            for line in &file.lines {
-                for r in &line.ranges {
-                    let (text, hit) = line.snippet(r);
-                    rows.push(Row::Item(GotoItem {
-                        title: text.replace('\t', " ").into(),
-                        detail: None,
-                        right: Some(format!("{name}:{}", line.row + 1).into()),
-                        right_tail: None,
-                        icon: None,
-                        kind: None,
-                        target: GotoTarget::TextMatch {
-                            path: file.path.clone(),
-                            row: line.row,
-                            range: r.clone(),
-                        },
-                        score: 0,
-                        highlights: vec![hit],
-                        depth: 0,
-                        container: false,
-                        disabled: false,
-                    }));
-                }
-            }
-        }
-        rows
+        self.search
+            .run
+            .results
+            .occurrences()
+            .map(|(path, line, r)| {
+                let name = file_name(path);
+                let (text, hit) = line.snippet(r);
+                Row::Item(GotoItem {
+                    title: text.replace('\t', " ").into(),
+                    detail: None,
+                    right: Some(format!("{name}:{}", line.row + 1).into()),
+                    right_tail: None,
+                    icon: None,
+                    kind: None,
+                    target: GotoTarget::TextMatch {
+                        path: path.to_path_buf(),
+                        row: line.row,
+                        range: r.clone(),
+                    },
+                    score: 0,
+                    highlights: vec![hit],
+                    depth: 0,
+                    container: false,
+                    disabled: false,
+                })
+            })
+            .collect()
     }
 
     fn toggle_search_option(&mut self, which: usize, cx: &mut Context<Self>) {
@@ -1422,28 +1428,34 @@ impl GotoPanel {
     }
 
     fn replace_one(&mut self, cx: &mut Context<Self>) {
-        if let Some(Row::Item(GotoItem {
-            target: GotoTarget::TextMatch { path, row, range },
-            ..
-        })) = self.rows.get(self.selected)
+        let replacement = self.search.replace.read(cx).text();
+        if let Some(edit) = self
+            .search
+            .run
+            .results
+            .to_replace_one(self.selected, replacement)
         {
-            let Some(query) = self.search.run.results.query().cloned() else {
-                return;
-            };
-            cx.emit(GotoEvent::ReplaceOne {
-                query,
-                path: path.clone(),
-                row: *row,
-                range: range.clone(),
-                replacement: self.search.replace.read(cx).text().to_string(),
-            });
+            cx.emit(GotoEvent::ReplaceOne(edit));
         }
     }
 
-    /// After a replacement the same query runs again.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub fn replaced(&mut self, edit: &Replacement) {
+        let (row, start) = edit.end();
+        self.search.resume = Some(Location::Hit {
+            path: edit.path.clone(),
+            row,
+            start,
+        });
+    }
+
+    pub fn refresh(&mut self, open_document: OpenDocument, cx: &mut Context<Self>) {
+        // Replace may have opened a new buffer since the popup was created.
+        self.open_document = open_document;
         if self.mode == GotoMode::TextSearch {
-            self.search(true, cx);
+            if self.search.resume.is_none() {
+                self.search.resume = self.selected_match();
+            }
+            self.start_search(true, cx);
         }
     }
 
