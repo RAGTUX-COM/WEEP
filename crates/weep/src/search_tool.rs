@@ -1822,42 +1822,53 @@ impl ResultList<'_> {
             }
         };
         let indent = m.search_result_chevron_x + m.search_result_header_indent * row.depth() as f32;
-        self.clickable(outer, row, None).child(
-            inner
-                .pl(px(indent))
-                .pr(px(m.search_badge_right))
-                .gap(px(m.tree_icon_gap))
-                .child(icon(
-                    if collapsed {
-                        "expui/general/chevronRight"
-                    } else {
-                        "expui/general/chevronDown"
-                    },
-                    m.icon_size,
-                    theme.icon_primary,
-                ))
-                .child(icon(glyph, m.icon_size, theme.icon_primary))
-                // A long name is cut off with no ellipsis, as Fleet's.
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(theme.list_text)
-                        .when(bold, |d| {
-                            d.flex_shrink_0().font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .child(SharedString::from(name)),
-                )
-                .children(dir.map(|d| {
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(theme.list_text_secondary)
-                        .child(crate::label::fitted(d))
-                }))
-                .child(div().flex_1().min_w_0())
-                .child(Self::badge(count, theme, m)),
-        )
+        let path = match &dir {
+            Some(dir) => format!("{dir}/{name}"),
+            None => name.clone(),
+        };
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(theme.list_text)
+                    .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(crate::label::fitted(name).middle()),
+            )
+            .children(dir.map(|d| {
+                div()
+                    .ml(px(m.tree_icon_gap))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(theme.list_text_secondary)
+                    .child(crate::label::fitted(d).middle().vanishing())
+            }));
+        self.clickable(outer, row, None)
+            .tooltip(Tooltip::text(path))
+            .child(
+                inner
+                    .pl(px(indent))
+                    .pr(px(m.search_badge_right))
+                    .gap(px(m.tree_icon_gap))
+                    .child(icon(
+                        if collapsed {
+                            "expui/general/chevronRight"
+                        } else {
+                            "expui/general/chevronDown"
+                        },
+                        m.icon_size,
+                        theme.icon_primary,
+                    ))
+                    .child(icon(glyph, m.icon_size, theme.icon_primary))
+                    .child(title)
+                    .child(Self::badge(count, theme, m)),
+            )
     }
 
     /// A match's row; `at` is the file's index, the line's in it and the

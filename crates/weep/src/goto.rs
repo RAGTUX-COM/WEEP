@@ -58,6 +58,7 @@ pub use kinds::{bind_keys, RunRow};
 // M12: the Recent Locations list (the locations lane).
 mod locations;
 pub use locations::LocationRow;
+mod match_paths;
 
 /// Fleet's result limit (its Search tool stores 100).
 const MAX_ROWS: usize = 100;
@@ -334,6 +335,24 @@ pub struct GotoItem {
     /// An action that cannot be used where the focus was: greyed, under
     /// the usable ones, and nothing on Enter (Fleet's Actions list).
     disabled: bool,
+}
+
+impl GotoItem {
+    fn right_label(&self, ix: usize, root: &Path) -> Option<gpui::AnyElement> {
+        let label = crate::label::fitted(self.right.clone()?);
+        let name = div().min_w_0().overflow_hidden();
+        let GotoTarget::TextMatch { path, row, .. } = &self.target else {
+            return Some(name.child(label).into_any_element());
+        };
+        let rel = match_paths::relative(root, path);
+        Some(
+            name.id(("match-path", ix))
+                .text_right()
+                .child(label.middle())
+                .tooltip(Tooltip::text(format!("{rel}:{}", row + 1)))
+                .into_any_element(),
+        )
+    }
 }
 
 /// What the workspace hands the panel to search.
@@ -1393,12 +1412,15 @@ impl GotoPanel {
     /// One row per match, as Fleet lists them: the line without its indent,
     /// the match highlighted, `file:line` at the right.
     fn match_rows(&self) -> Vec<Row> {
-        self.search
-            .run
-            .results
+        let results = &self.search.run.results;
+        let labels = match_paths::labels(
+            &self.sources.root,
+            results.files().iter().map(|file| file.path.as_path()),
+        );
+        results
             .occurrences()
             .map(|(path, line, r)| {
-                let name = file_name(path);
+                let name = &labels[path];
                 let (text, hit) = line.snippet(r);
                 Row::Item(GotoItem {
                     title: text.replace('\t', " ").into(),
@@ -1730,12 +1752,7 @@ impl GotoPanel {
                                         .flex()
                                         .overflow_hidden()
                                         .text_color(theme.text_secondary)
-                                        .children(item.right.clone().map(|r| {
-                                            div()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .child(crate::label::fitted(r))
-                                        }))
+                                        .children(item.right_label(ix, &self.sources.root))
                                         .children(item.right_tail.clone().map(|t| {
                                             let t = if item.right.is_some() {
                                                 format!("  {t}")

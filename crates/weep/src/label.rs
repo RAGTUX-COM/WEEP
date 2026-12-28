@@ -203,6 +203,22 @@ pub struct FittedLayout {
     line_height: Pixels,
 }
 
+impl FittedLayout {
+    fn draw(&self, line: &ShapedLine, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let room = (bounds.size.width - line.width).max(px(0.));
+        let mut origin = bounds.origin;
+        let offset = match self.style.text_align {
+            TextAlign::Right => room,
+            TextAlign::Center => room / 2.,
+            TextAlign::Left => px(0.),
+        };
+        if self.style.text_align != TextAlign::Left {
+            origin.x = px(crate::skin::snap(window, (origin.x + offset).into()));
+        }
+        let _ = line.paint(origin, self.line_height, TextAlign::Left, None, window, cx);
+    }
+}
+
 fn runs(
     len: usize,
     style: &TextStyle,
@@ -325,19 +341,7 @@ impl Element for Fitted {
             return;
         }
         if layout.line.width <= room + px(SLACK) {
-            let mut origin = bounds.origin;
-            if layout.style.text_align == TextAlign::Center {
-                let offset = (room - layout.line.width).max(px(0.)) / 2.;
-                origin.x = px(crate::skin::snap(window, (origin.x + offset).into()));
-            }
-            let _ = layout.line.paint(
-                origin,
-                layout.line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            layout.draw(&layout.line, bounds, window, cx);
             return;
         }
         if self.cut == Cut::Hide {
@@ -385,14 +389,7 @@ impl Element for Fitted {
             let line = window
                 .text_system()
                 .shape_line(text, layout.font_size, &runs, None);
-            let _ = line.paint(
-                bounds.origin,
-                layout.line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            layout.draw(&line, bounds, window, cx);
             return;
         }
         let mut wrapper = cx
@@ -408,14 +405,7 @@ impl Element for Fitted {
         let line = window
             .text_system()
             .shape_line(text, layout.font_size, &runs, None);
-        let _ = line.paint(
-            bounds.origin,
-            layout.line_height,
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
+        layout.draw(&line, bounds, window, cx);
     }
 }
 
