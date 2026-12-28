@@ -1,12 +1,11 @@
 use super::reading::{Row, Screen};
-use super::{CardColumns, Metrics, Side, Theme, Tone, ViewOptions};
+use super::{CardColumns, Metrics, Side, Theme, ViewOptions, WordSpan};
 use crate::{scrollbar, theme::metrics::GIT_WHEEL_LINE};
 use gpui::{
     canvas, div, point, prelude::*, px, size, AvailableSpace, Axis, Bounds, Div, ElementId, Pixels,
 };
 use std::{
     cell::{Cell, RefCell},
-    ops::Range,
     rc::Rc,
 };
 
@@ -64,7 +63,7 @@ impl CardColumns {
         &self,
         side: &Side,
         row: Row,
-        marks: Option<(usize, &[(Range<usize>, Tone)])>,
+        marks: Option<(usize, &[WordSpan])>,
         options: &ViewOptions,
         theme: &Theme,
         m: &Metrics,

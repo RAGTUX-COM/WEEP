@@ -105,6 +105,8 @@ pub enum DiffViewEvent {
     Copied(String),
 }
 
+type WordSpan = (std::ops::Range<usize>, Tone);
+
 /// One file the tab compares: the repository's change, or two texts of the
 /// caller's (`diff/two-files`, `diff/with-clipboard`).
 #[derive(Clone, Debug)]
@@ -229,8 +231,8 @@ struct RowLook {
     first: bool,
     last_old: bool,
     last_new: bool,
-    old_words: Vec<(std::ops::Range<usize>, Tone)>,
-    new_words: Vec<(std::ops::Range<usize>, Tone)>,
+    old_words: Vec<WordSpan>,
+    new_words: Vec<WordSpan>,
 }
 
 enum CardRows {
@@ -270,7 +272,7 @@ impl Tone {
     }
 }
 
-type InlineWords = Vec<Vec<(std::ops::Range<usize>, Tone)>>;
+type InlineWords = Vec<Vec<WordSpan>>;
 
 fn change_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWords) {
     if old.is_empty() || new.is_empty() {
@@ -308,7 +310,7 @@ fn change_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWords) {
         left.push((first.old.start..last.old.end, before));
         right.push((first.new.start..last.new.end, after));
     }
-    fn split(text: &str, lines: &[&str], ranges: &[(std::ops::Range<usize>, Tone)]) -> InlineWords {
+    fn split(text: &str, lines: &[&str], ranges: &[WordSpan]) -> InlineWords {
         let mut rows =
             weep_git::words::line_segments(text, ranges, |w| &w.0, |w, _, part| Some((part, w.1)));
         for (line, words) in lines.iter().zip(&mut rows) {
@@ -3269,9 +3271,7 @@ impl DiffView {
                         .into_any_element()
                 };
                 // The number column, then the text after a blank cell.
-                let side = |column: gpui::AnyElement,
-                            side: Option<&Side>,
-                            words: &[(std::ops::Range<usize>, Tone)]| {
+                let side = |column: gpui::AnyElement, side: Option<&Side>, words: &[WordSpan]| {
                     div()
                         .flex()
                         .child(column)
@@ -3409,11 +3409,7 @@ impl DiffView {
 
 /// A side's text runs with the changed words' background (the tui skin,
 /// where a word is a run of whole cells): each run split at the words' ends.
-fn word_runs(
-    runs: Vec<TextRun>,
-    words: &[(std::ops::Range<usize>, Tone)],
-    theme: &Theme,
-) -> Vec<TextRun> {
+fn word_runs(runs: Vec<TextRun>, words: &[WordSpan], theme: &Theme) -> Vec<TextRun> {
     if words.is_empty() {
         return runs;
     }

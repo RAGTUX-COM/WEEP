@@ -1,11 +1,11 @@
-use super::{Metrics, Theme, Tone};
+use super::{Metrics, Theme, Tone, WordSpan};
 use crate::editor::selection_shape::{between, Piece, Span};
 use crate::{editor, skin, text_rows};
 use gpui::{
     canvas, div, fill, point, prelude::*, px, Bounds, Corners, Div, Hsla, TextAlign, TextLayout,
     Window,
 };
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 /// One side of one card. All cells finish prepaint before the first
 /// background is painted, so both neighbours have their final wrap positions.
@@ -72,7 +72,7 @@ impl Column {
         cell: Div,
         layout: TextLayout,
         change: usize,
-        words: &[(Range<usize>, Tone)],
+        words: &[WordSpan],
         theme: &Theme,
         m: &Metrics,
     ) -> Div {
