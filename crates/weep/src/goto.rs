@@ -28,7 +28,7 @@ use crate::keymap::{action_title, hint_for, is_plain_key, ACTION_IDS};
 use crate::list_popup::{icon_glyph, tui_row, tui_scrollbar, TuiRow};
 use crate::scrollbar::popup_scrollbar;
 use crate::search_tool::{
-    folder_button, frame, mask_field, toggle_button, Location, Overrides, SearchRun, SearchSeed,
+    folder_button, frame, mask_field, search_toggle, Location, Overrides, SearchRun, SearchSeed,
 };
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics::GOTO_PREVIEW_SHARE, Metrics, Theme};
@@ -1797,12 +1797,11 @@ impl GotoPanel {
         let window_focused = self.stops[STOP_WINDOW].is_focused(window);
         div()
             .pt(px(m.goto_tab_top - 1.))
-            .px(px(m.goto_pad - 1.))
+            .px(px(m.goto_tab_top - 1.))
             .h(px(m.goto_tab_top - 1. + m.goto_tab_height))
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(m.goto_tab_gap))
             .children(Tab::ALL.into_iter().enumerate().map(|(ix, tab)| {
                 let selected = tab == current;
                 let entity = entity.clone();
@@ -1810,6 +1809,7 @@ impl GotoPanel {
                     .id(ElementId::NamedInteger("goto-tab".into(), ix as u64))
                     .h(px(m.goto_tab_height))
                     .px(px(m.goto_tab_pad_x))
+                    .mr(px(m.goto_tab_gap))
                     .flex()
                     .items_center()
                     .rounded(px(m.panel_tab_radius))
@@ -1820,7 +1820,6 @@ impl GotoPanel {
                         if selected {
                             d.bg(theme.tab_bg_selected_focused)
                                 .border_color(theme.tab_border_selected_focused)
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.tab_text_selected)
                         } else {
                             d.border_color(gpui::transparent_black())
@@ -1834,7 +1833,13 @@ impl GotoPanel {
                             this.focus_handle(cx).focus(window, cx);
                         })
                     })
-                    .child(tab.label())
+                    .child(crate::tool_tab::panel_label(
+                        tab.label().into(),
+                        selected,
+                        theme,
+                        m,
+                        window,
+                    ))
             }))
             .child(div().flex_1())
             .child(crate::focus_cycle::ring(
@@ -1975,40 +1980,11 @@ impl GotoPanel {
     ) -> impl IntoElement {
         let text_search = self.mode == GotoMode::TextSearch;
         let entity = cx.entity();
-        let toggle = |id: &'static str, label: &'static str, on: bool, which: usize| {
+        let toggle = |id, glyph, hint, on, which| {
             let entity = entity.clone();
-            toggle_button(id, label, on, theme, m).on_click(move |_, _, cx| {
+            search_toggle(id, glyph, hint, on, theme, m).on_click(move |_, _, cx| {
                 entity.update(cx, |this, cx| this.toggle_search_option(which, cx))
             })
-        };
-        let replace_toggle = {
-            let entity = entity.clone();
-            div()
-                .id("goto-replace-toggle")
-                .size(px(m.find_bar_toggle))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(m.button_radius))
-                .cursor_pointer()
-                .when(self.search.replace_mode, |d| d.bg(theme.toggle_on_bg))
-                .when(!self.search.replace_mode, |d| {
-                    d.hover(|s| s.bg(theme.toggle_off_bg_hovered))
-                })
-                .tooltip(Tooltip::text("Replace"))
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| this.toggle_search_option(3, cx))
-                })
-                .child(icon(
-                    "expui/actions/replace",
-                    m.icon_size,
-                    if self.search.replace_mode {
-                        theme.toggle_on_text
-                    } else {
-                        theme.icon_primary
-                    },
-                ))
         };
         div()
             .mt(px(m.goto_tab_field_gap))
@@ -2017,26 +1993,36 @@ impl GotoPanel {
             .flex()
             .child(
                 frame(focused, window, theme, m)
-                    .pl(px(m.goto_pad))
                     .child(div().flex_1().min_w_0().h_full().child(self.input.clone()))
                     .when(text_search, |d| {
-                        d.child(toggle(
-                            "goto-case",
-                            "weep/match-case",
-                            self.search.case_sensitive,
-                            0,
-                        ))
-                        .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                        .child(toggle(
-                            "goto-word",
-                            "weep/whole-word",
-                            self.search.whole_word,
-                            1,
-                        ))
-                        .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                        .child(toggle("goto-regex", "weep/regex", self.search.regex, 2))
-                        .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                        .child(replace_toggle)
+                        let s = &self.search;
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(m.find_bar_toggle_gap))
+                                .child(toggle(
+                                    "goto-case",
+                                    "weep/match-case",
+                                    "Match Case",
+                                    s.case_sensitive,
+                                    0,
+                                ))
+                                .child(toggle(
+                                    "goto-word",
+                                    "weep/whole-word",
+                                    "Match Words",
+                                    s.whole_word,
+                                    1,
+                                ))
+                                .child(toggle("goto-regex", "weep/regex", "Use Regex", s.regex, 2))
+                                .child(toggle(
+                                    "goto-replace-toggle",
+                                    "weep/replace-text",
+                                    "Replace",
+                                    s.replace_mode,
+                                    3,
+                                )),
+                        )
                     }),
             )
     }
@@ -2075,9 +2061,11 @@ impl GotoPanel {
             )
         } else {
             if !enabled {
-                return crate::dialog::disabled_button(id, label.into(), theme, m);
+                return crate::dialog::disabled_button(id, label.into(), theme, m)
+                    .px(px(m.search_replace_all_pad_x));
             }
             button(id, label.into(), ButtonKind::Secondary, focused, theme, m)
+                .px(px(m.search_replace_all_pad_x))
         };
         let entity = cx.entity();
         let press = move |window: &mut Window, cx: &mut App| {
@@ -2140,7 +2128,6 @@ impl GotoPanel {
                     .gap(px(m.goto_button_gap))
                     .child(
                         frame(focused, window, theme, m)
-                            .pl(px(m.goto_pad))
                             .child(div().flex_1().min_w_0().h_full().child(s.replace.clone())),
                     )
                     .when(inline, |d| {
@@ -2165,7 +2152,6 @@ impl GotoPanel {
                 .gap(px(m.goto_block_gap))
                 .child(
                     frame(folder_focused, window, theme, m)
-                        .pl(px(m.goto_pad))
                         .child(div().flex_1().min_w_0().h_full().child(s.folder.clone()))
                         .child(folder_button(&self.sources.root, &s.folder, theme, m)),
                 )
@@ -2174,7 +2160,6 @@ impl GotoPanel {
                         .flex_none()
                         .w(px(m.search_mask_width))
                         .max_w(gpui::relative(0.5))
-                        .pl(px(m.goto_pad))
                         .child(mask_field(&s.mask)),
                 )
                 .into_any_element(),
@@ -2322,9 +2307,7 @@ impl Render for GotoPanel {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let mut m = *cx.global::<Metrics>();
-        // The chips' border on whole device pixels, as the tabs' (theme.rs, EDITOR_TAB_BORDER).
-        m.editor_tab_border = f32::from(crate::theme::device_line(window, m.editor_tab_border));
+        let m = Metrics::for_goto(window, cx);
         let viewport = window.viewport_size();
         let margin = px(m.island_margin);
         let width = px(m.goto_width).min(viewport.width - margin * 2.);
@@ -2351,9 +2334,7 @@ impl Render for GotoPanel {
         let top = (viewport.height - edge - px(min_height))
             .min(px(m.goto_top))
             .max(edge);
-        let max_height = px(m.goto_max_height)
-            .min(viewport.height - top - edge)
-            .max(px(0.));
+        let max_height = px(m.goto_max_height).min(viewport.height - top).max(px(0.));
         // A list as tall as its rows keeps one row for "Nothing found".
         let rows_height = match self.rows_height(&m) {
             0. if !idle => m.goto_row_pitch,
@@ -2551,6 +2532,10 @@ impl Render for GotoPanel {
                                             .size_full()
                                             .overflow_y_scroll()
                                             .track_scroll(&self.scroll)
+                                            .when(
+                                                cfg!(windows) && self.mode == GotoMode::TextSearch,
+                                                |d| d.line_height(theme.search_line_height(window)),
+                                            )
                                             .flex()
                                             .flex_col()
                                             .children(rows),
@@ -2643,7 +2628,7 @@ impl Render for GotoPanel {
                                     d.child(
                                         div()
                                             .h(px(m.goto_preview_footer))
-                                            .px(px(m.goto_pad + m.popup_row_pad_x))
+                                            .px(px(m.goto_pad + m.focus_outline * 2.))
                                             .flex_shrink_0()
                                             .flex()
                                             .items_center()

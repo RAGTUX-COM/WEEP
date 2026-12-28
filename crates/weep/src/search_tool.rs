@@ -844,6 +844,37 @@ pub(crate) fn folder_button(
         .child(icon("weep/folder-outline", m.icon_size, theme.icon_primary))
 }
 
+pub(crate) fn search_toggle(
+    id: &'static str,
+    glyph: &'static str,
+    hint: &'static str,
+    on: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> Stateful<Div> {
+    let button = toggle_box(id, m)
+        .w(px(m.search_tool_button_width))
+        .tooltip(Tooltip::text(hint))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        });
+    if on {
+        button
+            .bg(theme.ghost_on_bg)
+            .hover(|s| s.bg(theme.ghost_on_hovered))
+            .active(|s| s.bg(theme.ghost_on_pressed))
+            .child(icon(glyph, m.icon_size, theme.ghost_on_text))
+    } else {
+        button
+            .hover(|s| s.bg(theme.ghost_hovered))
+            .active(|s| s.bg(theme.ghost_pressed))
+            .child(
+                icon(glyph, m.icon_size, theme.ghost_text)
+                    .group_hover(id, |s| s.text_color(theme.ghost_text_hovered)),
+            )
+    }
+}
+
 fn toggle_box(id: &'static str, m: &Metrics) -> Stateful<Div> {
     div()
         .id(id)
@@ -941,31 +972,12 @@ impl Render for SearchTool {
                 .child(crate::focus_cycle::reveal(&input.focus_handle(cx)))
         };
         let toggle_focus = self.toggle_focus.clone();
-        let toggle = |id, label, on, which: Toggle| {
+        let toggle = |id, glyph, hint, on, which: Toggle| {
             let entity = entity.clone();
             let press = entity.clone();
             let handle = &toggle_focus[which as usize];
-            let button = toggle_box(id, &m)
-                .w(px(m.search_tool_button_width))
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default()
-                })
+            let button = search_toggle(id, glyph, hint, on, &theme, &m)
                 .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)));
-            let button = if on {
-                button
-                    .bg(theme.ghost_on_bg)
-                    .hover(|s| s.bg(theme.ghost_on_hovered))
-                    .active(|s| s.bg(theme.ghost_on_pressed))
-                    .child(icon(label, m.icon_size, theme.ghost_on_text))
-            } else {
-                button
-                    .hover(|s| s.bg(theme.ghost_hovered))
-                    .active(|s| s.bg(theme.ghost_pressed))
-                    .child(
-                        icon(label, m.icon_size, theme.ghost_text)
-                            .group_hover(id, |s| s.text_color(theme.ghost_text_hovered)),
-                    )
-            };
             crate::focus_cycle::ring(
                 crate::focus_cycle::stop(button, handle, move |_, cx| {
                     press.update(cx, |this, cx| this.toggle(which, cx))
@@ -1026,6 +1038,7 @@ impl Render for SearchTool {
                     .child(toggle(
                         "search-case",
                         "weep/match-case",
+                        "Match Case",
                         self.case_sensitive,
                         Toggle::Case,
                     ))
@@ -1033,6 +1046,7 @@ impl Render for SearchTool {
                     .child(toggle(
                         "search-word",
                         "weep/whole-word",
+                        "Match Words",
                         self.whole_word,
                         Toggle::Word,
                     ))
@@ -1040,6 +1054,7 @@ impl Render for SearchTool {
                     .child(toggle(
                         "search-regex",
                         "weep/regex",
+                        "Use Regex",
                         self.regex,
                         Toggle::Regex,
                     )),
@@ -1122,6 +1137,7 @@ impl Render for SearchTool {
                     crate::focus_cycle::stop(
                         div()
                             .id("search-sliders")
+                            .tooltip(Tooltip::text("Search Filters"))
                             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                                 window.prevent_default()
                             })
@@ -1192,11 +1208,11 @@ impl Render for SearchTool {
                 toggle(
                     "search-context",
                     "weep/search-context",
+                    "Show surrounding lines",
                     self.tree.layout.context,
                     Toggle::Context,
                 )
-                .mr(px(m.tree_icon_gap))
-                .tooltip(Tooltip::text("Show surrounding lines")),
+                .mr(px(m.tree_icon_gap)),
             )
             .child(sliders);
         // The list holds the focus once clicked (Fleet's selection turns
@@ -1257,11 +1273,7 @@ impl Render for SearchTool {
             .child(
                 div()
                     .when(cfg!(windows), |d| {
-                        let text = window.text_system();
-                        let font = text.resolve_font(&theme.ui_font);
-                        let size = window.rem_size();
-                        let height = text.ascent(font, size) + text.descent(font, size).abs();
-                        d.line_height(px(skin::snap(window, height.into())))
+                        d.line_height(theme.search_line_height(window))
                     })
                     .relative()
                     .flex_1()

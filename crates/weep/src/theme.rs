@@ -3444,6 +3444,8 @@ impl Metrics {
         self.search_tool_chevron_x = snap(self.search_tool_chevron_x);
         self.search_tool_field_x = 2. * self.search_tool_chevron_x + self.search_tool_button_width;
         self.search_query_pad_right = (inset - self.control_border).max(0.);
+        self.search_replace_all_pad_x =
+            (snap(self.text_button_pad_x) - self.control_border).max(0.);
 
         let line = snap(left + self.search_result_line_x + self.search_result_line_indent);
         let row_left = snap(self.island_margin) + self.panel_pad_x;
@@ -3469,6 +3471,43 @@ impl Metrics {
         self.search_row_height = snap(self.search_row_height);
         self.search_result_row = self.search_row_height + gap;
         self
+    }
+
+    pub fn for_goto(window: &Window, cx: &gpui::App) -> Self {
+        let mut m = Self::for_search(window, cx);
+        if cfg!(target_os = "windows") {
+            m.windows_goto(window.scale_factor())
+        } else {
+            m.editor_tab_border = f32::from(device_line(window, m.editor_tab_border));
+            m.find_bar_pad_left = m.goto_pad;
+            m
+        }
+    }
+
+    fn windows_goto(self, scale: f32) -> Self {
+        let mut m = self.windows_selector(scale);
+        let snap = snap_at(scale);
+        m.goto_width = snap(m.goto_width);
+        m.goto_max_height = m.goto_width;
+        m.goto_pad = snap(m.goto_pad);
+        m.goto_tab_height = snap(m.goto_tab_height);
+        m.goto_tab_top = snap(6. * m.zoom);
+        // Keep the first field 44 logical pixels below the popup's top.
+        m.goto_tab_field_gap = snap(44. * m.zoom) - m.goto_tab_top - m.goto_tab_height;
+        m.goto_tab_pad_x = (snap(m.goto_tab_pad_x) - m.control_border).max(0.);
+        m.goto_tab_gap = snap(4. * m.zoom);
+        m.goto_icon_button = snap(m.goto_icon_button);
+        m.goto_field_height = snap(m.goto_field_height);
+        m.search_field_height = m.goto_field_height;
+        m.search_count_row = snap(m.search_count_row);
+        m.search_mask_width = snap(m.search_mask_width);
+        m.goto_block_gap = snap(m.goto_block_gap);
+        m.goto_chip_top_gap = m.goto_block_gap - m.focus_outline;
+        m.goto_button_gap = m.goto_block_gap;
+        m.goto_preview_bottom_pad = m.goto_pad;
+        m.find_bar_pad_left = (m.goto_pad - m.control_border).max(0.);
+        m.find_bar_pad_right = (snap(4. * m.zoom) - m.control_border).max(0.);
+        m
     }
 
     pub fn for_selector(window: &Window, cx: &gpui::App) -> Self {
@@ -4384,6 +4423,14 @@ fn theme_dirs() -> Vec<PathBuf> {
 impl Theme {
     pub fn ui_text<S: Styled>(&self, element: S) -> S {
         element.font(self.ui_font.clone()).text_size(gpui::rems(1.))
+    }
+
+    pub fn search_line_height(&self, window: &Window) -> gpui::Pixels {
+        let text = window.text_system();
+        let font = text.resolve_font(&self.ui_font);
+        let size = window.rem_size();
+        let height = text.ascent(font, size) + text.descent(font, size).abs();
+        gpui::px(crate::skin::snap(window, height.into()))
     }
 
     pub fn ui_text_width(&self, text: &str, window: &Window) -> f32 {
@@ -5403,6 +5450,32 @@ mod tests {
                     pixel(8. * zoom)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn windows_text_search_aligns_the_fields_and_result_rows() {
+        for (zoom, top, query, folder, first, pitch) in [
+            (1., 64., 108., 180., 236., 26.),
+            (1.1, 70., 118., 198., 260., 28.),
+            (1.3, 83., 140., 232., 304., 34.),
+        ] {
+            let m = Metrics::at(zoom)
+                .windows_controls(1.)
+                .windows_search(1.)
+                .windows_goto(1.);
+            assert_eq!(m.goto_top, top);
+            assert_eq!(
+                m.goto_top + m.goto_tab_top + m.goto_tab_height + m.goto_tab_field_gap,
+                query
+            );
+            assert_eq!(
+                query + 2. * (m.search_field_height + m.goto_block_gap),
+                folder
+            );
+            assert_eq!(folder + m.search_field_height + m.search_count_row, first);
+            assert_eq!(m.goto_row_pitch, pitch);
+            assert_eq!(m.goto_pad, m.find_bar_pad_left + m.control_border);
         }
     }
 
