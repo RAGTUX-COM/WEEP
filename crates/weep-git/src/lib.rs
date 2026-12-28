@@ -3246,6 +3246,44 @@ mod tests {
     }
 
     #[test]
+    fn staging_rejects_a_patch_read_after_the_displayed_text_changed() {
+        let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
+            return;
+        };
+        let displayed = TEN.replace('2', "two");
+        t.write("f.txt", &displayed);
+        let (entry, changes) = t.changes("f.txt");
+        let later = TEN.replace('2', "different");
+        t.write("f.txt", &later);
+        let patch = t.repo.index_diff(&entry).unwrap();
+        let result = t
+            .repo
+            .toggle_hunk(&entry, &changes[0], &patch, Some(&displayed));
+        assert_eq!(t.index("f.txt"), TEN);
+        assert!(result.is_err());
+        assert_eq!(t.read("f.txt"), later);
+    }
+
+    #[test]
+    fn unstaging_requires_the_head_that_the_card_shows() {
+        let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
+            return;
+        };
+        let disk = TEN.replace('2', "two");
+        t.write("f.txt", &disk);
+        t.git(&["add", "f.txt"]);
+        let (entry, changes) = t.changes("f.txt");
+        t.write("f.txt", &TEN.replace('2', "different"));
+        t.git(&["commit", "-m", "Update the base", "--", "f.txt"]);
+        t.write("f.txt", &disk);
+        t.git(&["add", "f.txt"]);
+        let patch = t.repo.index_diff(&entry).unwrap();
+        let result = t.repo.toggle_hunk(&entry, &changes[0], &patch, Some(&disk));
+        assert_eq!(t.index("f.txt"), disk);
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn staging_a_stale_hunk_does_not_pick_up_replacement_text() {
         let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
             return;
