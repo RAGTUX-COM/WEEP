@@ -166,6 +166,22 @@ impl SearchTool {
             .detach();
         cx.subscribe(&scope, Self::on_filter_input).detach();
         cx.subscribe(&mask, Self::on_filter_input).detach();
+        // A tab can reopen with its query scrolled out of view. A wheel
+        // scroll may also hide a field that still accepts input.
+        for field in [&query, &replace, &scope, &mask] {
+            cx.on_focus(&field.focus_handle(cx), window, Self::reveal_field)
+                .detach();
+            cx.subscribe_in(
+                field,
+                window,
+                |this, field, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Changed) && field.read(cx).is_focused(window) {
+                        this.reveal_field(window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
         SearchTool {
             root,
             query,
@@ -202,6 +218,16 @@ impl SearchTool {
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             reveal_row: None,
+        }
+    }
+
+    fn reveal_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Skin::current(cx) == Skin::Tui {
+            return;
+        }
+        if let Some(handle) = window.focused(cx) {
+            crate::focus_cycle::request_reveal(&handle);
+            cx.notify();
         }
     }
 
@@ -984,11 +1010,18 @@ impl Render for SearchTool {
         let theme = cx.global::<Theme>().clone();
         let m = Metrics::for_search(window, cx);
         let entity = cx.entity();
-        let input_frame = |input: &Entity<TextInput>| {
+        let input_frame = |input: &Entity<TextInput>, buttons: &[FocusHandle]| {
             let input = input.read(cx);
-            frame(input.is_focused(window), window, &theme, &m)
+            let focused = input.is_focused(window);
+            let margin = m.search_border(focused, window) + px(m.focus_outline);
+            let handle = buttons
+                .iter()
+                .find(|h| h.is_focused(window))
+                .cloned()
+                .unwrap_or_else(|| input.focus_handle(cx));
+            frame(focused, window, &theme, &m)
                 .relative()
-                .child(crate::focus_cycle::reveal(&input.focus_handle(cx)))
+                .child(crate::focus_cycle::reveal_with_margin(&handle, margin))
         };
         let toggle_focus = self.toggle_focus.clone();
         let focused = self.query.read(cx).is_focused(window);
@@ -1045,7 +1078,7 @@ impl Render for SearchTool {
         let query_row = field_row(Some(chevron.into_any_element()))
             .flex_shrink_0()
             .child(
-                input_frame(&self.query)
+                input_frame(&self.query, &self.toggle_focus[..3])
                     .h(px(m.search_query_height))
                     .pr(px(0.))
                     .child(div().flex_1().min_w_0().h_full().child(self.query.clone()))
@@ -1083,13 +1116,15 @@ impl Render for SearchTool {
                 .h(px(height))
                 .min_h(px(m.search_query_height))
                 .child(
-                    input_frame(&self.replace).h_full().child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(self.replace.clone()),
-                    ),
+                    input_frame(&self.replace, std::slice::from_ref(&self.replace_all_focus))
+                        .h_full()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(self.replace.clone()),
+                        ),
                 )
                 .child(div().w(px(m.search_replace_all_gap)).flex_shrink_0())
                 .child({
@@ -1127,7 +1162,7 @@ impl Render for SearchTool {
         });
         let scope_row = self.scope_on.then(|| {
             field_row(None).flex_shrink_0().child(
-                input_frame(&self.scope)
+                input_frame(&self.scope, &[])
                     .h(px(m.search_filter_height))
                     .child(div().flex_1().min_w_0().h_full().child(self.scope.clone()))
                     .child(folder_button(&self.root, &self.scope, &theme, &m)),
@@ -1135,7 +1170,7 @@ impl Render for SearchTool {
         });
         let mask_row = self.mask_on.then(|| {
             field_row(None).flex_shrink_0().child(
-                input_frame(&self.mask)
+                input_frame(&self.mask, &[])
                     .h(px(m.search_filter_height))
                     .child(mask_field(&self.mask)),
             )

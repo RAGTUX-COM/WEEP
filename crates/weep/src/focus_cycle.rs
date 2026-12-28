@@ -58,7 +58,7 @@ pub fn step(stops: &[FocusHandle], forward: bool, window: &mut Window, cx: &mut 
     match next(at, stops.len(), forward) {
         Some(to) => {
             stops[to].focus(window, cx);
-            PENDING.with(|p| *p.borrow_mut() = Some(stops[to].clone()));
+            request_reveal(&stops[to]);
             // Drawn twice: a stop that was out of view (a row-scrolled tui
             // page) is in the tree only from the next frame on, and what
             // asks whether the focus is inside its component (the island's
@@ -113,7 +113,7 @@ pub fn bounds(cell: Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
 }
 
 thread_local! {
-    /// The stop [`step`] last moved the focus to, until it is in view.
+    /// The stop to bring into view on the next layout.
     // Clippy's false alarm where thread locals go through a key (windows-gnu): it asks for
     // the `const` that is there.
     #[cfg_attr(all(windows, target_env = "gnu"), allow(clippy::missing_const_for_thread_local))]
@@ -173,10 +173,17 @@ pub fn reveal_row(top: usize, row: usize, visible: usize) -> usize {
     }
 }
 
-/// A child of a stop held by `handle` (a field's frame, or put in by
-/// [`stop`]): when Tab has just moved the focus to it, the scrolled region
-/// round it ([`scrolls`]) brings its parent into view, once.
+pub(crate) fn request_reveal(handle: &FocusHandle) {
+    PENDING.with(|p| *p.borrow_mut() = Some(handle.clone()));
+}
+
+/// Bring the parent stop into view once, when [`step`] moves focus to it.
 pub fn reveal(handle: &FocusHandle) -> impl IntoElement {
+    reveal_with_margin(handle, px(0.))
+}
+
+/// Include the border and any focus outline outside the measured content.
+pub(crate) fn reveal_with_margin(handle: &FocusHandle, margin: Pixels) -> impl IntoElement {
     let handle = handle.clone();
     gpui::canvas(
         move |b, window, _| {
@@ -190,8 +197,8 @@ pub fn reveal(handle: &FocusHandle) -> impl IntoElement {
             };
             let view = scroll.bounds();
             let shift = reveal_shift(
-                f32::from(b.top()),
-                f32::from(b.bottom()),
+                f32::from(b.top() - margin),
+                f32::from(b.bottom() + margin),
                 f32::from(view.top()),
                 f32::from(view.bottom()),
             );
