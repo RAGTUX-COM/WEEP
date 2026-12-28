@@ -98,17 +98,46 @@ pub fn top_fade(handle: &ScrollHandle, theme: &Theme, m: &Metrics) -> impl IntoE
     list_fades(handle, theme, m, None)
 }
 
-/// A list can additionally fade the cut-off last row. Pass its horizontal
-/// padding so the gradient never paints over the island's bottom corners.
+/// Pass the row padding to fade the bottom edge without covering the
+/// island's rounded corners.
 pub fn list_fades(
     handle: &ScrollHandle,
     theme: &Theme,
     m: &Metrics,
     bottom_inset: Option<Pixels>,
 ) -> impl IntoElement {
+    edge_fades(
+        handle,
+        theme.island_background,
+        m.list_top_fade,
+        bottom_inset,
+        None,
+    )
+}
+
+pub fn search_fades(
+    handle: &ScrollHandle,
+    theme: &Theme,
+    m: &Metrics,
+    selected: usize,
+) -> impl IntoElement {
+    edge_fades(
+        handle,
+        theme.popup_goto_bg,
+        m.goto_search_fade,
+        Some(px(0.)),
+        Some(selected),
+    )
+}
+
+fn edge_fades(
+    handle: &ScrollHandle,
+    color: Hsla,
+    height: f32,
+    bottom_inset: Option<Pixels>,
+    selected: Option<usize>,
+) -> impl IntoElement {
     let handle = handle.clone();
-    let color = theme.island_background;
-    let height = m.list_top_fade;
     crate::skin::with_window(move |_, cx| {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return div().into_any_element();
@@ -118,7 +147,8 @@ pub fn list_fades(
             move |_, _, window, _| {
                 let offset = handle.offset().y;
                 let list = handle.bounds();
-                let h = px(height).min(list.size.height);
+                let row = selected.and_then(|ix| handle.bounds_for_item(ix));
+                let (top, bottom) = fade_heights(list, offset, px(height), row);
                 let mut paint = |band, angle| {
                     window.paint_quad(fill(
                         band,
@@ -129,12 +159,12 @@ pub fn list_fades(
                         ),
                     ));
                 };
-                if faded(f32::from(offset)) {
-                    paint(Bounds::new(list.origin, size(list.size.width, h)), 180.);
+                if faded(f32::from(offset)) && top > px(0.) {
+                    paint(Bounds::new(list.origin, size(list.size.width, top)), 180.);
                 }
                 if let Some(band) = bottom_inset
                     .filter(|_| -offset < handle.max_offset().y)
-                    .and_then(|inset| bottom_band(list, h, inset))
+                    .and_then(|inset| bottom_band(list, bottom, inset))
                 {
                     paint(band, 0.);
                 }
@@ -146,6 +176,25 @@ pub fn list_fades(
         .size_0()
         .into_any_element()
     })
+}
+
+// A keyboard jump puts the selected row flush against either edge. Let
+// the gradient reach it only once the user scrolls part of it out of view.
+fn fade_heights(
+    list: Bounds<Pixels>,
+    offset: Pixels,
+    height: Pixels,
+    selected: Option<Bounds<Pixels>>,
+) -> (Pixels, Pixels) {
+    let h = height.min(list.size.height);
+    if let Some(row) = selected {
+        let above = row.top() + offset - list.top();
+        let below = list.bottom() - (row.bottom() + offset);
+        if above >= px(0.) && below >= px(0.) {
+            return (h.min(above), h.min(below));
+        }
+    }
+    (h, h)
 }
 
 fn bottom_band(list: Bounds<Pixels>, h: Pixels, inset: Pixels) -> Option<Bounds<Pixels>> {
@@ -940,6 +989,20 @@ mod tests {
         assert!(!faded(0.));
         assert!(faded(-0.5));
         assert!(faded(-300.));
+    }
+
+    #[test]
+    fn a_search_row_revealed_at_either_edge_stays_clear() {
+        let list = Bounds::new(point(px(10.), px(100.)), size(px(400.), px(120.)));
+        let row = Bounds::new(point(px(10.), px(300.)), size(px(400.), px(28.)));
+        let h = px(16.);
+        let at = |offset| fade_heights(list, px(offset), h, Some(row));
+        assert_eq!(at(-200.), (px(0.), h));
+        assert_eq!(at(-196.), (px(4.), h));
+        assert_eq!(at(-150.), (h, h));
+        assert_eq!(at(-108.), (h, px(0.)));
+        assert_eq!(at(-107.), (h, h));
+        assert_eq!(fade_heights(row, px(0.), h, Some(row)), (px(0.), px(0.)));
     }
 
     #[test]

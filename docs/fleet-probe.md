@@ -9141,3 +9141,10 @@ edge. Subtract the frame width from its outside radius so the arcs share
 a centre. At 110% the three panel fills still start at x=322, 348 and
 374. In the taller Text Search field, the four buttons each occupy
 24 × 27 px on the same 26 px pitch.
+
+At 110% in a 1264 × 791 window with Replace visible, the preview starts
+at y=503. In Fleet the brightest green channel in the last visible result
+drops from 139 at y=490 to 43 at y=499. The background reads 38. This
+gives a fade of about 16 logical px. In WEEP press Page Down then Down.
+At the bottom edge the selected row keeps its text and blue background
+at full strength.

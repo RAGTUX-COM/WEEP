@@ -1550,6 +1550,7 @@ pub mod metrics {
     pub const GOTO_CHIP_GAP: f32 = 10.67;
     pub const GOTO_CHIP_TOP_GAP: f32 = 6.;
     pub const GOTO_BLOCK_GAP: f32 = 8.;
+    pub const GOTO_SEARCH_FADE: f32 = 16.;
     pub const GOTO_LIST_FIELD_GAP: f32 = 10.;
     pub const GOTO_HEADER_HEIGHT: f32 = 26.;
     pub const GOTO_ROW_PITCH: f32 = 26.;
@@ -2969,6 +2970,7 @@ scaled_metrics!(
     goto_chip_gap = GOTO_CHIP_GAP,
     goto_chip_top_gap = GOTO_CHIP_TOP_GAP,
     goto_block_gap = GOTO_BLOCK_GAP,
+    goto_search_fade = GOTO_SEARCH_FADE,
     goto_list_field_gap = GOTO_LIST_FIELD_GAP,
     goto_header_height = GOTO_HEADER_HEIGHT,
     goto_row_pitch = GOTO_ROW_PITCH,

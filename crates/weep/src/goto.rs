@@ -26,7 +26,7 @@ use crate::editor::EditorView;
 use crate::input::{InputEvent, TextInput};
 use crate::keymap::{action_title, hint_for, is_plain_key, ACTION_IDS};
 use crate::list_popup::{icon_glyph, tui_row, tui_scrollbar, TuiRow};
-use crate::scrollbar::popup_scrollbar;
+use crate::scrollbar::{popup_scrollbar, search_fades};
 use crate::search_tool::{
     folder_button, frame, mask_field, match_paths, search_toggle, Location, Overrides, SearchRun,
     SearchSeed,
@@ -2467,6 +2467,13 @@ impl Render for GotoPanel {
         } else {
             (rows_height.min((available - m.goto_bottom_pad).max(0.)), 0.)
         };
+        // Let the last row fade into the gap without moving the preview.
+        let fade_space = if self.mode == GotoMode::TextSearch && preview_height > 0. {
+            m.goto_block_gap / 2.
+        } else {
+            0.
+        };
+        let list_height = list_height + fade_space;
         let overflow = list_height > available;
         if overflow
             && (self.stops[STOP_TOGGLE].is_focused(window)
@@ -2634,6 +2641,14 @@ impl Render for GotoPanel {
                                             .flex_col()
                                             .children(rows),
                                     )
+                                    .when(self.mode == GotoMode::TextSearch, |d| {
+                                        d.child(search_fades(
+                                            &self.scroll,
+                                            &theme,
+                                            &m,
+                                            self.selected,
+                                        ))
+                                    })
                                     .child(popup_scrollbar(
                                         "goto-scrollbar",
                                         &self.scroll,
@@ -2647,7 +2662,7 @@ impl Render for GotoPanel {
                     let open = entity.clone();
                     let frame = crate::focus_cycle::stop(
                         div()
-                            .mt(px(m.goto_block_gap))
+                            .mt(px(m.goto_block_gap - fade_space))
                             .mx(px(m.goto_pad - 1.))
                             .h(px(preview_height))
                             .flex_shrink_0()
