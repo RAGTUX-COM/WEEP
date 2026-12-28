@@ -27,9 +27,9 @@ use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
-    deferred, div, point, prelude::*, px, uniform_list, AnyElement, App, BoxShadow, Context, Div,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    PathPromptOptions, ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window,
+    div, prelude::*, px, uniform_list, AnyElement, App, Context, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, PathPromptOptions,
+    ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -42,6 +42,7 @@ use weep_search::{FileMatches, GrepOptions, GrepQuery, QueryHistory, ResultRow};
 const FIRST_PAGE: usize = 1_000;
 
 mod excerpt;
+mod filters;
 mod run;
 mod tree;
 pub(crate) use run::SearchRun;
@@ -104,6 +105,9 @@ pub struct SearchTool {
     toggle_focus: [FocusHandle; 4],
     replace_all_focus: FocusHandle,
     sliders_focus: FocusHandle,
+    filter_focus: [FocusHandle; 3],
+    filter_scroll: ScrollHandle,
+    filter_return: Option<FocusHandle>,
     more_focus: FocusHandle,
     root: PathBuf,
     query: Entity<TextInput>,
@@ -191,6 +195,9 @@ impl SearchTool {
             toggle_focus: std::array::from_fn(|_| cx.focus_handle()),
             replace_all_focus: cx.focus_handle(),
             sliders_focus: cx.focus_handle(),
+            filter_focus: std::array::from_fn(|_| cx.focus_handle()),
+            filter_scroll: ScrollHandle::new(),
+            filter_return: None,
             more_focus: cx.focus_handle(),
             fields_scroll: ScrollHandle::new(),
             scroll: UniformListScrollHandle::new(),
@@ -684,109 +691,6 @@ impl SearchTool {
             Some(NOTHING_FOUND)
         }
     }
-
-    /// The sliders menu (`search-tool-fleet-sliders-*`): two groups under
-    /// their headers, a check before each row that is on.
-    fn render_menu(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> AnyElement {
-        let entity = cx.entity();
-        let header = |text: &'static str| {
-            div()
-                .h(px(m.search_menu_header))
-                .pl(px(m.menu_row_pad_x))
-                .flex()
-                .items_center()
-                .text_color(theme.text_secondary)
-                .child(text)
-        };
-        let row = |id: &'static str, label: &'static str, on: bool, which: Filter| {
-            let entity = entity.clone();
-            div()
-                .id(id)
-                .relative()
-                .h(px(m.menu_row_height))
-                .flex()
-                .items_center()
-                .rounded(px(m.tree_row_radius))
-                .cursor_pointer()
-                .text_color(theme.popup_text)
-                .hover(|s| s.bg(theme.list_bg_focused))
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| this.toggle_filter(which, cx))
-                })
-                .when(on, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(px(m.search_menu_check_x - m.panel_pad_x))
-                            .top_0()
-                            .bottom_0()
-                            .flex()
-                            .items_center()
-                            .child(icon("weep/check", m.icon_size, theme.icon_primary)),
-                    )
-                })
-                .child(
-                    div()
-                        .pl(px(m.search_menu_label_x - m.panel_pad_x))
-                        .child(label),
-                )
-        };
-        let dismiss = entity.clone();
-        deferred(
-            div()
-                .id("search-sliders-menu")
-                .occlude()
-                .absolute()
-                .top_0()
-                .left(px(m.search_sliders_button + m.search_menu_gap))
-                .w(px(m.search_menu_width))
-                .p(px(m.panel_pad_x))
-                .flex()
-                .flex_col()
-                .rounded(px(m.popup_radius))
-                .border_1()
-                .border_color(theme.popup_border)
-                .bg(theme.popup_bg)
-                .shadow(vec![BoxShadow {
-                    color: theme.shadow_medium,
-                    offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                    blur_radius: px(m.popup_shadow_blur),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default()
-                })
-                .on_mouse_down_out(move |_, _, cx| {
-                    dismiss.update(cx, |this, cx| {
-                        this.menu_open = false;
-                        cx.notify();
-                    })
-                })
-                .child(header("Filter"))
-                .child(row(
-                    "search-filter-scope",
-                    "Scope",
-                    self.scope_on,
-                    Filter::Scope,
-                ))
-                .child(row(
-                    "search-filter-mask",
-                    "File Mask",
-                    self.mask_on,
-                    Filter::Mask,
-                ))
-                .child(header("Group By"))
-                .child(row(
-                    "search-group-folder",
-                    "Folder",
-                    self.tree.layout.grouped,
-                    Filter::Folder,
-                )),
-        )
-        .with_priority(1)
-        .into_any_element()
-    }
 }
 
 pub(crate) fn mask_field(field: &Entity<TextInput>) -> Stateful<Div> {
@@ -1126,57 +1030,6 @@ impl Render for SearchTool {
             )
         });
         let (counter, counter_color) = self.counter(&theme, cx);
-        let sliders = {
-            let entity = entity.clone();
-            let press = entity.clone();
-            let sliders_focused = self.sliders_focus.is_focused(window);
-            div()
-                .relative()
-                .flex_shrink_0()
-                .child(crate::focus_cycle::ring(
-                    crate::focus_cycle::stop(
-                        div()
-                            .id("search-sliders")
-                            .tooltip(Tooltip::text("Search Filters"))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .size(px(m.search_sliders_button))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(m.button_radius))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.ghost_hovered))
-                            .when(self.menu_open, |d| d.bg(theme.ghost_hovered))
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.menu_open = !this.menu_open;
-                                    cx.notify();
-                                })
-                            })
-                            .child(icon(
-                                "weep/sliders-outline",
-                                m.icon_size,
-                                theme.icon_primary,
-                            )),
-                        &self.sliders_focus,
-                        move |_, cx| {
-                            press.update(cx, |this, cx| {
-                                this.menu_open = !this.menu_open;
-                                cx.notify();
-                            })
-                        },
-                    ),
-                    sliders_focused,
-                    m.button_radius,
-                    &theme,
-                    &m,
-                ))
-                .when(self.menu_open, |d| {
-                    d.child(self.render_menu(&theme, &m, cx))
-                })
-        };
         let counter_row = div()
             .mt(px(m.search_counter_top - m.search_field_gap))
             .flex_shrink_0()
@@ -1214,7 +1067,7 @@ impl Render for SearchTool {
                 )
                 .mr(px(m.tree_icon_gap)),
             )
-            .child(sliders);
+            .child(self.filter_button(&theme, &m, window, cx));
         // The list holds the focus once clicked (Fleet's selection turns
         // `listItem.background.focused` and the field lets go).
         let list_focused = self.focus_handle.is_focused(window);
