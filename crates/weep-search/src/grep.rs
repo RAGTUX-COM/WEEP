@@ -235,7 +235,7 @@ pub(crate) fn read_text(
 }
 
 fn binary(bytes: &[u8]) -> bool {
-    bytes.iter().take(8192).any(|b| *b == 0)
+    bytes.contains(&0)
 }
 
 /// Keep the workspace's spelling of a file so an alias in "In folder"

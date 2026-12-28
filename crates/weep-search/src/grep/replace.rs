@@ -185,11 +185,14 @@ mod tests {
         assert!(replace().is_err());
         drop(busy);
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
-        for changed in ["price\nabc\0def", "price\nprice", "price dropped"] {
+        let binary = format!("price\n{}\0", "a".repeat(9000));
+        for changed in ["price\nabc\0def", "price\nprice", "price dropped", &binary] {
             fs::write(&path, changed).unwrap();
             assert!(replace().is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), changed);
         }
+        assert!(one.range_in(&binary).is_none());
+        assert!(Results::search(q.clone(), dir.path(), &[]).is_empty());
         fs::remove_file(&path).unwrap();
         assert!(replace().is_err());
         assert!(!path.exists());
