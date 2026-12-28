@@ -21,23 +21,19 @@ use crate::assets::{file_icon, icon};
 use crate::input::{InputEvent, TextInput};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
-use crate::theme::{metrics, Metrics, Theme};
+use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
-    canvas, deferred, div, point, prelude::*, px, uniform_list, AnyElement, App, BoxShadow,
-    Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, PathPromptOptions, SharedString, Stateful, StyledText, UniformListScrollHandle,
-    Window,
+    deferred, div, point, prelude::*, px, uniform_list, AnyElement, App, BoxShadow, Context, Div,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    PathPromptOptions, SharedString, Stateful, UniformListScrollHandle, Window,
 };
-use std::cell::Cell as Shared;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use weep_search::{
-    match_window, result_rows, FileMatches, GrepOptions, GrepQuery, QueryHistory, ResultRow,
-};
+use weep_search::{result_rows, FileMatches, GrepOptions, GrepQuery, QueryHistory, ResultRow};
 
 /// The panel starts at Fleet’s “1000+ results” (see `docs/fleet-probe.md`).
 const FIRST_PAGE: usize = 1_000;
@@ -122,8 +118,6 @@ pub struct SearchTool {
     focus_handle: FocusHandle,
     rows: Vec<ResultRow>,
     scroll: UniformListScrollHandle,
-    /// The results' width as last laid out, for how much of a line shows.
-    width: Rc<Shared<f32>>,
     /// The tui skin's body in whole cells, as last laid out.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
@@ -179,7 +173,6 @@ impl SearchTool {
             more_focus: cx.focus_handle(),
             rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
-            width: Rc::default(),
             tui_grid: Rc::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
@@ -601,7 +594,6 @@ impl SearchTool {
             collapsed: &self.collapsed,
             selected: self.selected.as_ref(),
             focused,
-            width: self.width.get(),
             on_click: Rc::new(move |row, split, cx| {
                 entity.update(cx, |this, cx| this.activate(row, split, cx))
             }),
@@ -1147,7 +1139,6 @@ impl Render for SearchTool {
         .track_scroll(&self.scroll)
         .size_full();
         let empty = self.empty_text(cx);
-        let width = self.width.clone();
         crate::list::keys(div(), cx)
             .key_context(crate::list::context("SearchTool"))
             .font_weight(crate::theme::UI_LABEL_WEIGHT)
@@ -1200,17 +1191,6 @@ impl Render for SearchTool {
                     .flex()
                     .flex_col()
                     .when(!self.rows.is_empty(), |d| d.child(list))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| width.set(f32::from(bounds.size.width)),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(0.)),
-                    )
                     .when(!self.rows.is_empty(), |d| {
                         d.child(crate::scrollbar::top_fade(&base, &theme, &m))
                             .child(crate::scrollbar::scrollbar(
@@ -1691,8 +1671,6 @@ pub struct ResultList<'a> {
     pub selected: Option<&'a ResultRow>,
     /// The list has the focus (the selection's fill is the focused one).
     pub focused: bool,
-    /// The list's width as last laid out, for how much of a line shows.
-    pub width: f32,
     pub on_click: OnRow,
 }
 
@@ -1861,35 +1839,19 @@ impl ResultList<'_> {
         let (outer, inner) = self.row_frame(ix, row, theme, m);
         let line = &self.files[file].lines[line];
         let x = m.search_result_line_x + m.search_result_line_indent * row.depth() as f32;
-        // The line without its indent; the match shifts with it, and a line
-        // too long for the row starts where its match shows.
-        let trimmed_start = line.text.len() - line.text.trim_start().len();
-        let text = &line.text[trimmed_start..];
-        let r = line.ranges.get(range).cloned().unwrap_or(0..0);
-        let r = r.start.saturating_sub(trimmed_start)..r.end.saturating_sub(trimmed_start);
-        let advance = m.ui_font_size * metrics::SEARCH_CHAR_ADVANCE;
-        // The width is the list's with its padding at both sides.
-        let width = ((self.width - 2. * m.panel_pad_x - x) / advance).max(0.) as usize;
-        let skip = match_window(text, r.clone(), width, metrics::SEARCH_MATCH_MARGIN);
-        let skip_bytes = text.char_indices().nth(skip).map_or(text.len(), |(b, _)| b);
-        let shown: String = text[skip_bytes..].chars().take(400).collect();
-        let (start, end) = (
-            r.start.saturating_sub(skip_bytes),
-            r.end.saturating_sub(skip_bytes).min(shown.len()),
-        );
-        let highlights = match_highlight(
-            &shown,
-            start..end,
-            theme.interline_match_text,
-            theme.interline_match_bg,
-        );
         outer.child(
             inner.pl(px(x)).child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .text_color(theme.list_text)
-                    .child(StyledText::new(shown).with_highlights(highlights)),
+                    .child(match_label(
+                        line,
+                        range,
+                        theme.interline_match_text,
+                        theme.interline_match_bg,
+                    )),
             ),
         )
     }
@@ -1940,19 +1902,6 @@ impl ResultList<'_> {
         } = row
         {
             let line = &self.files[*file].lines[*line];
-            let trimmed_start = line.text.len() - line.text.trim_start().len();
-            let text: String = line.text[trimmed_start..].chars().take(300).collect();
-            let r = line.ranges.get(*range).cloned().unwrap_or(0..0);
-            let (start, end) = (
-                r.start.saturating_sub(trimmed_start),
-                r.end.saturating_sub(trimmed_start).min(text.len()),
-            );
-            let highlights = match_highlight(
-                &text,
-                start..end,
-                theme.search_match_text,
-                theme.search_match_bg,
-            );
             let digits = self
                 .files
                 .iter()
@@ -1980,10 +1929,16 @@ impl ResultList<'_> {
                 .child(skin::vrule(cell, 1, theme.border, *m))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .text_color(theme.list_text)
-                        .child(StyledText::new(text).with_highlights(highlights)),
+                        .child(match_label(
+                            line,
+                            *range,
+                            theme.search_match_text,
+                            theme.search_match_bg,
+                        )),
                 )
                 .into_any_element();
         }
@@ -2039,25 +1994,19 @@ impl ResultList<'_> {
     }
 }
 
-fn match_highlight(
-    text: &str,
-    range: Range<usize>,
+fn match_label(
+    line: &weep_search::LineMatch,
+    index: usize,
     color: gpui::Hsla,
     background: gpui::Hsla,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let ok = range.start < range.end
-        && text.is_char_boundary(range.start)
-        && text.is_char_boundary(range.end);
-    ok.then(|| {
-        (
-            range,
-            HighlightStyle {
-                color: Some(color),
-                background_color: Some(background),
-                ..Default::default()
-            },
-        )
-    })
-    .into_iter()
-    .collect()
+) -> crate::label::Fitted {
+    let (text, hit) = line.snippet(&line.ranges[index]);
+    let style = HighlightStyle {
+        color: Some(color),
+        background_color: Some(background),
+        ..Default::default()
+    };
+    crate::label::fitted(text.replace('\t', " "))
+        .reveal(hit.clone())
+        .highlights([(hit, style)])
 }

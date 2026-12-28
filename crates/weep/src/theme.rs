@@ -1843,13 +1843,6 @@ pub mod metrics {
     pub const SEARCH_MENU_HEADER: f32 = 30.;
     pub const SEARCH_MENU_CHECK_X: f32 = 15.;
     pub const SEARCH_MENU_LABEL_X: f32 = 33.5;
-    /// How much of a long match line shows past its match (characters), and
-    /// the UI face's mean advance per point of size used to count what fits
-    /// (estimates, set so a line whose match fits stays whole and one 16
-    /// deeper shifts, as in the `typed` and `grouped` shots).
-    /// (Both plain numbers, not sizes: not in `Metrics`.)
-    pub const SEARCH_MATCH_MARGIN: usize = 1;
-    pub const SEARCH_CHAR_ADVANCE: f32 = 0.5;
     /// The Settings tool (batch 8, `docs/fleet-probe.md` seventh pass): a tab in
     /// the editor island holding a 720 px column centred in it. The search field
     /// (28, with the 2 px ring) has its top at y 116 in the 1280×800 window, 40

@@ -1335,19 +1335,10 @@ impl GotoPanel {
         for file in self.search.run.results.files() {
             let name = file_name(&file.path);
             for line in &file.lines {
-                let trimmed_start = line.text.len() - line.text.trim_start().len();
-                let text: String = line.text[trimmed_start..].chars().take(300).collect();
                 for r in &line.ranges {
-                    let Some(start) = r.start.checked_sub(trimmed_start) else {
-                        continue;
-                    };
-                    let end = r.end.saturating_sub(trimmed_start).min(text.len());
-                    let mut highlights = Vec::new();
-                    if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                        highlights.push(start..end);
-                    }
+                    let (text, hit) = line.snippet(r);
                     rows.push(Row::Item(GotoItem {
-                        title: text.clone().into(),
+                        title: text.replace('\t', " ").into(),
                         detail: None,
                         right: Some(format!("{name}:{}", line.row + 1).into()),
                         right_tail: None,
@@ -1359,7 +1350,7 @@ impl GotoPanel {
                             range: r.clone(),
                         },
                         score: 0,
-                        highlights,
+                        highlights: vec![hit],
                         depth: 0,
                         container: false,
                         disabled: false,
@@ -1571,7 +1562,18 @@ impl GotoPanel {
                         )
                     })
                     .collect();
-                let styled = StyledText::new(item.title.clone()).with_highlights(highlights);
+                let search = self.mode == GotoMode::TextSearch;
+                let title = if let Some(hit) = item.highlights.first().filter(|_| search) {
+                    div().flex_1().min_w_0().overflow_hidden().child(
+                        crate::label::fitted(item.title.clone())
+                            .reveal(hit.clone())
+                            .highlights(highlights),
+                    )
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .child(StyledText::new(item.title.clone()).with_highlights(highlights))
+                };
                 let indent = item.depth as f32 * m.goto_tree_indent;
                 let outline = self.mode == GotoMode::SymbolsInFile;
                 div()
@@ -1625,7 +1627,7 @@ impl GotoPanel {
                                     icon(path, m.icon_size, theme.icon_secondary).into_any_element()
                                 }),
                             })
-                            .child(div().flex_shrink_0().child(styled))
+                            .child(title)
                             .children(item.detail.clone().map(|d| {
                                 div()
                                     .ml(px(m.popup_row_icon_gap))
@@ -1634,14 +1636,20 @@ impl GotoPanel {
                                     .text_color(theme.list_text_secondary)
                                     .child(crate::label::fitted(d))
                             }))
-                            .child(div().flex_1())
+                            .when(!search, |d| d.child(div().flex_1()))
                             .when(item.right.is_some() || item.right_tail.is_some(), |d| {
                                 // The tail (a recent location's time) stays
                                 // whole; `right` takes the ellipsis.
                                 d.child(
                                     div()
                                         .flex_shrink_0()
-                                        .max_w(px(m.goto_width * 0.6))
+                                        .map(|d| {
+                                            if search {
+                                                d.max_w(gpui::relative(0.5))
+                                            } else {
+                                                d.max_w(px(m.goto_width * 0.6))
+                                            }
+                                        })
                                         .flex()
                                         .overflow_hidden()
                                         .text_color(theme.text_secondary)
@@ -2861,6 +2869,7 @@ impl GotoPanel {
                     let mut row = TuiRow::text(item.title.clone());
                     row.glyph = Self::tui_glyph(item, &theme);
                     row.highlights = item.highlights.clone();
+                    row.search = self.mode == GotoMode::TextSearch;
                     row.detail = item.detail.clone();
                     row.right = item.right.clone();
                     row.right_tail = item.right_tail.clone();

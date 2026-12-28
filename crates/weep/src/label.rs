@@ -50,6 +50,7 @@ enum Cut {
     Middle,
     Branch,
     Hide,
+    Reveal { start: usize, end: usize },
 }
 
 pub(crate) fn single_line(text: SharedString) -> SharedString {
@@ -96,6 +97,16 @@ impl Fitted {
         self
     }
 
+    /// Keep a byte range in view without shortening the text. The parent
+    /// clips the two edges. The font and available width are known at paint.
+    pub fn reveal(mut self, range: Range<usize>) -> Self {
+        self.cut = Cut::Reveal {
+            start: range.start,
+            end: range.end,
+        };
+        self
+    }
+
     pub fn hide_if_cut(mut self) -> Self {
         self.cut = Cut::Hide;
         self
@@ -115,6 +126,13 @@ impl Fitted {
         self.cut = Cut::Branch;
         self
     }
+}
+
+fn reveal_offset(start: Pixels, end: Pixels, room: Pixels, margin: Pixels) -> Pixels {
+    if end <= room {
+        return px(0.);
+    }
+    (end + margin - room).min(start)
 }
 
 fn middle_cut(
@@ -252,6 +270,32 @@ impl Element for Fitted {
         cx: &mut App,
     ) {
         let room = bounds.size.width;
+        if let Cut::Reveal { start, end } = self.cut {
+            let line = &layout.line;
+            let shift = reveal_offset(
+                line.x_for_index(start),
+                line.x_for_index(end),
+                room,
+                layout.font_size / 2.,
+            );
+            // Avoid leaving part of a wide letter at either edge.
+            let shift = match line.index_for_x(shift) {
+                Some(i) if line.x_for_index(i) < shift => line.x_for_index(i + 1),
+                _ => shift,
+            };
+            let mut mask = bounds;
+            if let Some(i) = line.index_for_x(shift + room) {
+                mask.size.width = (line.x_for_index(i) - shift).max(px(0.));
+            }
+            let mut origin = bounds.origin;
+            origin.x -= px(crate::skin::snap(window, shift.into()));
+            window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+                let height = layout.line_height;
+                let _ = line.paint_background(origin, height, TextAlign::Left, None, window, cx);
+                let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
+            });
+            return;
+        }
         if layout.line.width <= room + px(SLACK) {
             let mut origin = bounds.origin;
             if layout.style.text_align == TextAlign::Center {
@@ -364,6 +408,14 @@ mod tests {
                 limit.map(|_| gpui::TextOverflow::Truncate("…".into()))
             );
         }
+    }
+
+    #[test]
+    fn reveal_moves_only_a_match_that_would_be_cut() {
+        let shift = |a, b| reveal_offset(px(a), px(b), px(120.), px(6.));
+        assert_eq!(shift(90., 120.), px(0.));
+        assert_eq!(shift(116., 132.5), px(18.5));
+        assert_eq!(shift(25., 180.), px(25.));
     }
 
     #[test]

@@ -31,10 +31,9 @@ use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
-    canvas, div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable,
+    div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable,
     ScrollHandle, SharedString, Task, Window,
 };
-use std::cell::Cell as Shared;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -116,7 +115,6 @@ pub struct TodoTool {
     selected: Option<ResultRow>,
     overrides: Overrides,
     scroll: ScrollHandle,
-    width: Rc<Shared<f32>>,
     tui_scroll: RowScroll,
     tui_reveal: Option<usize>,
 }
@@ -176,7 +174,6 @@ impl TodoTool {
             selected: None,
             overrides,
             scroll: ScrollHandle::new(),
-            width: Rc::default(),
             tui_scroll: RowScroll::default(),
             tui_reveal: None,
         }
@@ -351,7 +348,6 @@ impl TodoTool {
             collapsed: &self.collapsed,
             selected: self.selected.as_ref(),
             focused,
-            width: self.width.get(),
             on_click: Rc::new(move |row, split, cx| {
                 entity.update(cx, |this, cx| this.activate(row, split, cx))
             }),
@@ -462,7 +458,6 @@ impl TodoTool {
             .enumerate()
             .map(|(ix, row)| list.row(ix, &row, &theme, &m))
             .collect();
-        let width = self.width.clone();
         div()
             .size_full()
             .flex()
@@ -487,21 +482,8 @@ impl TodoTool {
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
-                    // The rows first: `scroll_to_item` counts children, so row
-                    // `ix` must be child `ix` (the width probe after them).
                     .children(rows)
-                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| width.set(f32::from(bounds.size.width)),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(0.)),
-                    ),
+                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m)),
             )
             .into_any_element()
     }

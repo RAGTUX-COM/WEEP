@@ -589,6 +589,7 @@ pub struct TuiRow {
     pub title: SharedString,
     /// Byte ranges of `title` in `completion.match.text`.
     pub highlights: Vec<Range<usize>>,
+    pub search: bool,
     pub detail: Option<SharedString>,
     pub right: Option<SharedString>,
     /// After `right`, two cells apart, kept whole when the column is cut
@@ -606,6 +607,7 @@ impl TuiRow {
             indent: 0,
             title: title.into(),
             highlights: Vec::new(),
+            search: false,
             detail: None,
             right: None,
             right_tail: None,
@@ -695,27 +697,40 @@ pub fn tui_row(
     let right_cols = right.as_ref().map_or(0, |r| Cell::text_cols(r) + 2);
     let lead = 1 + row.indent + if row.glyph.is_some() { 2 } else { 0 };
     let avail = cols.saturating_sub(lead + 1 + right_cols);
-    let full = row.title.to_string();
-    let title = skin::fit_text(&full, avail);
-    let kept = if title.len() < full.len() {
-        title.len() - '…'.len_utf8()
+    let mut hits = row.highlights;
+    let (title, kept, style) = if let (true, [hit]) = (row.search, hits.as_mut_slice()) {
+        let skip = weep_search::match_window(&row.title, hit.clone(), avail, 1);
+        let from = row
+            .title
+            .char_indices()
+            .nth(skip)
+            .map_or(row.title.len(), |(i, _)| i);
+        let title: String = row.title[from..].chars().take(avail).collect();
+        *hit = hit.start - from..(hit.end - from).min(title.len());
+        let style = HighlightStyle {
+            color: Some(theme.search_match_text),
+            background_color: Some(theme.search_match_bg),
+            ..Default::default()
+        };
+        let kept = title.len();
+        (title, kept, style)
     } else {
-        title.len()
+        let title = skin::fit_text(&row.title, avail);
+        let kept = if row.title == title {
+            title.len()
+        } else {
+            title.len().saturating_sub('…'.len_utf8())
+        };
+        let style = HighlightStyle {
+            color: Some(theme.completion_match_text),
+            ..Default::default()
+        };
+        (title, kept, style)
     };
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = row
-        .highlights
+    let highlights = hits
         .into_iter()
         .filter(|r| r.end <= kept && r.start < r.end)
-        .map(|r| {
-            (
-                r,
-                HighlightStyle {
-                    color: Some(theme.completion_match_text),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect();
+        .map(|r| (r, style));
     let title_cols = Cell::text_cols(&title);
     let detail = row.detail.and_then(|d| {
         let room = avail.saturating_sub(title_cols + 2);

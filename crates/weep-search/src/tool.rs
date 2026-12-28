@@ -13,8 +13,9 @@
 //!   Alt+Up ("Search (Alt+Up for history)"), `go-to-prev-history-item` and
 //!   `go-to-next-history-item` in Fleet's keymap.
 
-use crate::grep::FileMatches;
+use crate::grep::{FileMatches, LineMatch};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// The line over the results: Fleet's words, its plural always "results"
@@ -154,6 +155,23 @@ pub fn result_rows(
         }
     }
     rows
+}
+
+impl LineMatch {
+    /// Bound shaping work even on minified files. Keep any indentation the
+    /// query itself matched. The returned range is local to this slice.
+    pub fn snippet(&self, hit: &Range<usize>) -> (&str, Range<usize>) {
+        const SIDE: usize = 1024;
+        let text = &self.text;
+        let start = text.ceil_char_boundary(hit.start.saturating_sub(SIDE));
+        let end = text.floor_char_boundary(hit.start + SIDE);
+        let prefix = &text[start..hit.start];
+        let start = hit.start - prefix.trim_start().len();
+        (
+            &text[start..end],
+            hit.start - start..hit.end.min(end) - start,
+        )
+    }
 }
 
 /// The part of `text` a match row shows when it holds `width` characters:
@@ -411,6 +429,25 @@ mod tests {
         let root = result_rows(&files, Path::new("/w"), true, &|p| p.as_os_str().is_empty());
         assert_eq!(root.len(), 1);
         assert!(result_rows(&[], Path::new("/w"), true, &|_| false).is_empty());
+    }
+
+    #[test]
+    fn snippets_keep_hits_in_indentation_and_beyond_long_utf8_prefixes() {
+        let line = LineMatch {
+            row: 0,
+            text: format!("\t  {}чай чай", "🍏".repeat(12_000)),
+            ranges: vec![],
+        };
+        let (shown, hit) = line.snippet(&(1..3));
+        assert_eq!(&shown[hit], "  ");
+        assert!(shown.starts_with("  🍏"));
+        let start = line.text.rfind("чай").unwrap();
+        let (shown, hit) = line.snippet(&(start..line.text.len()));
+        assert_eq!(&shown[hit], "чай");
+        assert!(shown.len() < line.text.len());
+        let (shown, hit) = line.snippet(&(3..line.text.len()));
+        assert_eq!(hit, 0..shown.len());
+        assert!(shown.ends_with('🍏'));
     }
 
     #[test]
