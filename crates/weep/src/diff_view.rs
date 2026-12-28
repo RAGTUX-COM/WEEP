@@ -56,6 +56,7 @@ mod reading;
 mod single;
 mod staged;
 mod worktree;
+use live::ReadScope;
 pub use merge::MergeAct;
 use merge::{MergeCard, MergeEditor};
 
@@ -560,7 +561,6 @@ pub struct DiffView {
     /// one asked for meanwhile runs after it.
     refreshing: bool,
     refresh_again: bool,
-    /// `expand` asked for a file the pending refresh has not listed yet.
     pending_expand: Option<PathBuf>,
     highlighter: Highlighter,
     options: ViewOptions,
@@ -749,10 +749,14 @@ impl DiffView {
     }
 
     /// The repository's changed files.
-    pub fn changed_files(repo: Option<Repo>, cx: &mut Context<Self>) -> Self {
+    pub fn changed_files(
+        repo: Option<Repo>,
+        file: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut view = Self::empty(cx);
         view.repo = repo;
-        view.refresh(cx);
+        view.show_changes(file, cx);
         view
     }
 
@@ -934,7 +938,7 @@ impl DiffView {
         {
             self.expanded.manual = self.sources.iter().map(|s| s.key.clone()).collect();
         }
-        self.schedule_cards(true, cx);
+        self.schedule_cards(ReadScope::All, cx);
     }
 
     fn replace_sources(&mut self, sources: Vec<DiffSource>) {
@@ -968,24 +972,16 @@ impl DiffView {
         self.scroll.scroll_to_top_of_item(ix);
     }
 
-    /// Preview the file at the top of the list, even if the running
-    /// refresh has not listed it yet.
-    pub fn expand(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.revision.is_some() {
-            return self.reveal_revision(&path, cx);
-        }
-        // A refresh may reorder cards before the first reveal is painted.
-        self.pending_expand = self.refreshing.then(|| path.clone());
-        if let Some(ix) = self.card_for_path(&path) {
-            self.select_card(ix);
-            let key = &self.sources[ix].key;
-            let open = self.expanded.contains(key);
-            if self.expanded.reveal(key).is_some() || !open {
-                self.schedule_cards(false, cx);
-            } else {
-                cx.notify();
-            }
-        }
+    pub fn show_changes(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        let index = file.as_deref().and_then(|path| self.card_for_path(path));
+        let Some(ix) = index.filter(|_| self.reads.error.is_none()) else {
+            self.pending_expand = file;
+            return self.refresh(cx);
+        };
+        self.pending_expand = None;
+        self.select_card(ix);
+        self.expanded.reveal(&self.sources[ix].key);
+        self.schedule_cards(ReadScope::Selected(ix), cx);
     }
 
     /// Keep cards the user opened by hand. Only the previous file preview
@@ -1014,7 +1010,7 @@ impl DiffView {
         if self.revision.is_some() {
             self.sync_revision_card(key, cx);
         } else {
-            self.schedule_cards(false, cx);
+            self.schedule_cards(ReadScope::Missing, cx);
         }
     }
 

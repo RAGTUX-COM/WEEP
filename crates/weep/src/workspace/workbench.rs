@@ -993,29 +993,17 @@ impl Workspace {
         // The tab dropped on a panel is shown there: there is one.
         if let Some((id, view)) = self.docked_changed_files(cx) {
             if self.show_docked(id, preview_from, cx) {
-                Self::refresh_changed_files(view, file, cx);
+                view.update(cx, |v, cx| v.show_changes(file, cx));
             }
         } else if let Some((p, ix, view)) = self.changed_files_tab(cx) {
             if self.activate_diff(p, ix, &view, preview_from, cx) {
-                Self::refresh_changed_files(view, file, cx);
+                view.update(cx, |v, cx| v.show_changes(file, cx));
             }
         } else if self.can_show_diff(preview_from, self.panes[self.active_pane].id) {
             let repo = self.repo.clone();
-            let view = cx.new(|cx| DiffView::changed_files(repo, cx));
-            if let Some(file) = file {
-                view.update(cx, |v, cx| v.expand(file, cx));
-            }
+            let view = cx.new(|cx| DiffView::changed_files(repo, file, cx));
             self.show_diff_tab(view, preview, cx);
         }
-    }
-
-    fn refresh_changed_files(view: Entity<DiffView>, file: Option<PathBuf>, cx: &mut App) {
-        view.update(cx, |v, cx| {
-            v.refresh(cx);
-            if let Some(file) = file {
-                v.expand(file, cx);
-            }
-        });
     }
 
     /// Adds a diff view as a tab of the active split and shows it.

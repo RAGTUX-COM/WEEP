@@ -5,6 +5,26 @@
 use super::*;
 use std::collections::VecDeque;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadScope {
+    Missing,
+    Selected(usize),
+    All,
+}
+
+impl ReadScope {
+    fn needs_read(
+        self,
+        ix: usize,
+        source: &DiffSource,
+        previous: Option<&Result<Loaded, String>>,
+    ) -> bool {
+        let Some(result) = previous else { return true };
+        (self == Self::All || self == Self::Selected(ix))
+            && (source.entry.is_some() || result.is_err())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Reads {
     pending: VecDeque<(usize, String)>,
@@ -50,7 +70,7 @@ impl Reads {
 impl DiffView {
     /// A successful immutable commit read stays valid while expanded.
     /// A working file stays on screen until its replacement arrives.
-    pub(super) fn schedule_cards(&mut self, poll: bool, cx: &mut Context<Self>) {
+    pub(super) fn schedule_cards(&mut self, scope: ReadScope, cx: &mut Context<Self>) {
         self.load_generation = self.load_generation.wrapping_add(1);
         let visible = &self.expanded;
         self.loaded.retain(|key, _| visible.contains(key));
@@ -69,27 +89,24 @@ impl DiffView {
             .pending
             .iter()
             .map(|(_, key)| key.as_str())
+            .chain(self.reads.running.iter().map(|(key, _)| key.as_str()))
             .collect();
         let requests = self
             .sources
             .iter()
             .enumerate()
             .filter(|(_, s)| visible.contains(&s.key))
-            .filter(|(_, s)| {
-                let read = self.loaded.get(&s.key);
-                read.is_none()
-                    || queued.contains(s.key.as_str())
-                    || poll && (s.entry.is_some() || read.is_some_and(Result::is_err))
-                    || self
-                        .reads
-                        .running
-                        .as_ref()
-                        .is_some_and(|(k, _)| k == &s.key)
+            .filter(|(ix, s)| {
+                queued.contains(s.key.as_str()) || scope.needs_read(*ix, s, self.loaded.get(&s.key))
             })
             .map(|(i, s)| (i, s.key.clone()))
             .collect();
-        self.reads
-            .queue(requests, if poll { None } else { self.cursor });
+        let first = if scope == ReadScope::All {
+            None
+        } else {
+            self.cursor
+        };
+        self.reads.queue(requests, first);
         self.read_next(cx);
         cx.notify();
     }
@@ -146,6 +163,32 @@ impl DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_file_does_not_reread_the_other_open_cards() {
+        let mut file = DiffSource::file(Path::new("root"), Path::new("root/a"));
+        let previous = Ok(Loaded {
+            old: Some("left".into()),
+            new: Some("right".into()),
+            hunks: None,
+            index: Err(String::new()),
+            conflict: None,
+        });
+        let opening = ReadScope::Selected(2);
+        assert!(opening.needs_read(2, &file, None));
+        assert!(opening.needs_read(2, &file, Some(&Err("retry".into()))));
+        assert!(!ReadScope::All.needs_read(2, &file, Some(&previous)));
+        file.entry = Some(StatusEntry {
+            path: "root/a".into(),
+            status: Status::Modified,
+            old_path: None,
+            staged: false,
+            unstaged: true,
+        });
+        assert!(opening.needs_read(2, &file, Some(&previous)));
+        assert!(!opening.needs_read(1, &file, Some(&previous)));
+        assert!(ReadScope::All.needs_read(1, &file, Some(&previous)));
+    }
 
     #[test]
     fn slow_polls_deliver_the_other_files_before_repeating_the_first() {
