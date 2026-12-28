@@ -9135,12 +9135,17 @@ Scroll inside a long group to keep its filename in view. The popup lists
 limit fivefold. A plus sign means at least one match is still hidden.
 Replace All is unavailable until the list is complete and current.
 
-For WEEP's inline buttons, check the last control with the mouse over it
-and with the option enabled. The fill meets the frame along its inside
-edge. Subtract the frame width from its outside radius so the arcs share
-a centre. At 110% the three panel fills still start at x=322, 348 and
-374. In the taller Text Search field, the four buttons each occupy
-24 × 27 px on the same 26 px pitch.
+In WEEP, enable the last option and hover over its outer edge. The fill
+is square, with the field's corner radius and equal space above, below
+and to its right. The whole button still accepts clicks. At 120% in a
+1264 × 791 window the panel fill is 21 × 21 px with 2 px of space. The
+Text Search fill is 24 × 24 px with 3 px of space.
+
+At that zoom the panel's focused query has a 2 px blue border and a
+2 px outer ring on all four sides. The ring starts at y=88 and ends at
+y=120. Shorten the window to 319 px and show Replace, In folder and
+File mask. Tab down to the mask and back up to the query. Both rings
+should remain visible when their field takes focus.
 
 At 110% in a 1264 × 791 window with Replace visible, the preview starts
 at y=503. In Fleet the brightest green channel in the last visible result
