@@ -14,6 +14,27 @@ use gpui::{
     TextLayout, Window,
 };
 use std::rc::Rc;
+use weep_text::Buffer;
+
+fn expanded_line(buffer: &Buffer, row: usize) -> Option<DisplayLine> {
+    buffer
+        .rope()
+        .line(row)
+        .chunks()
+        .any(|chunk| chunk.contains('\t'))
+        .then(|| DisplayLine::new(&buffer.line(row)))
+}
+
+fn display_byte(buffer: &Buffer, row: usize) -> impl Fn(usize) -> usize + '_ {
+    let source = buffer.rope().line(row);
+    let expanded = expanded_line(buffer, row);
+    let ascii = source.len_bytes() == source.len_chars();
+    move |column| match &expanded {
+        Some(line) => line.display_byte_for_char(column),
+        None if ascii => column,
+        None => source.char_to_byte(column),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Position {
@@ -24,10 +45,10 @@ struct Position {
 impl Position {
     fn new(text: &TextEditor, offset: usize) -> Self {
         let p = text.buffer.offset_to_point(offset);
-        let line = DisplayLine::new(&text.buffer.line(p.row));
+        let byte = display_byte(&text.buffer, p.row);
         Self {
             line: p.row,
-            byte: line.display_byte_for_char(p.column),
+            byte: byte(p.column),
         }
     }
 }
@@ -49,11 +70,11 @@ impl Matches {
         if hits.first().is_none_or(|r| r.start > end) {
             return;
         }
-        let line = DisplayLine::new(&self.buffer.line(row));
+        let byte = display_byte(&self.buffer, row);
         for hit in hits.iter().take_while(|r| r.start <= end) {
             mark(
-                line.display_byte_for_char(hit.start.saturating_sub(start)),
-                line.display_byte_for_char(hit.end - start),
+                byte(hit.start.saturating_sub(start)),
+                byte(hit.end.min(end) - start),
                 hit.end > end,
             );
         }
@@ -86,7 +107,14 @@ pub(super) struct Hit {
 impl Hit {
     pub fn offset(&self, text: &TextEditor) -> usize {
         let row = self.row.line.min(text.buffer.line_count() - 1);
-        let col = DisplayLine::new(&text.buffer.line(row)).char_for_display_byte(self.byte);
+        let col = if let Some(line) = expanded_line(&text.buffer, row) {
+            line.char_for_display_byte(self.byte)
+        } else {
+            let source = text.buffer.rope().line(row);
+            source
+                .byte_to_char(self.byte.min(source.len_bytes()))
+                .min(text.buffer.line_len(row))
+        };
         text.buffer.line_to_char(row) + col
     }
 }
@@ -397,7 +425,7 @@ mod tests {
 
     #[test]
     fn source_columns_round_trip_through_expanded_tabs_and_multibyte_glyphs() {
-        let text = TextEditor::new("a\r\n\t🍎\tКазань Cafe\u{301}\n");
+        let text = TextEditor::new("a\r\n\t🍎\tКазань Cafe\u{301}\t\n🍎 Cafe\u{301}\n");
         for i in 0..=text.buffer.len_chars() {
             let p = Position::new(&text, i);
             let hit = Hit {
@@ -409,5 +437,20 @@ mod tests {
             };
             assert_eq!(hit.offset(&text), i);
         }
+    }
+
+    #[test]
+    fn hits_inside_a_glyph_and_past_a_long_line_stay_on_that_line() {
+        let prefix = "x".repeat(8192);
+        let text = TextEditor::new(&format!("я\n{prefix}🍎\nnext"));
+        let row = Row {
+            pane: Pane::New,
+            line: 1,
+        };
+        let hit = |byte| Hit { row, byte }.offset(&text);
+        let apple = text.buffer.line_to_char(1) + prefix.len();
+        assert_eq!(Position::new(&text, apple + 1).byte, prefix.len() + 4);
+        assert_eq!(hit(prefix.len() + 2), apple);
+        assert_eq!(hit(usize::MAX), apple + 1);
     }
 }
