@@ -10,6 +10,7 @@ use std::{borrow::Cow, ops::Range, rc::Rc};
 use weep_text::TextEditor;
 
 mod geometry;
+mod keyboard;
 mod pointer;
 pub(super) use geometry::Screen;
 
@@ -21,6 +22,10 @@ pub(super) enum Pane {
 }
 
 impl Pane {
+    fn in_file(self) -> bool {
+        !matches!(self, Self::Index(_))
+    }
+
     pub fn right(self) -> bool {
         self != Self::Old
     }
@@ -92,9 +97,7 @@ impl SplitRows {
                 }
                 DiffRow::Fold(fold) => {
                     let start = if row.pane.right() { fold.new } else { fold.old };
-                    if !matches!(row.pane, Pane::Index(_))
-                        && (start..start + fold.len).contains(&row.line)
-                    {
+                    if row.pane.in_file() && (start..start + fold.len).contains(&row.line) {
                         fold.open = true;
                         return Some((y + row.line - start, None));
                     }
@@ -124,6 +127,17 @@ pub(super) struct Reader {
 }
 
 impl Reader {
+    fn new(key: &str, pane: Pane, rows: &SplitRows, cx: &mut App) -> Option<Self> {
+        Some(Self {
+            key: key.to_owned(),
+            pane,
+            viewport: rows.viewport.clone(),
+            focus: cx.focus_handle(),
+            text: TextEditor::new(&rows.source(pane)?),
+            drag: None,
+        })
+    }
+
     pub(super) fn focused(&self, rows: &SplitRows, window: &Window) -> bool {
         self.owns(rows) && self.focus.is_focused(window)
     }
@@ -131,7 +145,7 @@ impl Reader {
     fn owns(&self, rows: &SplitRows) -> bool {
         Rc::ptr_eq(&self.viewport, &rows.viewport)
             && match self.pane {
-                Pane::Index(edit) => rows.previews.iter().any(|p| p.edit == edit),
+                Pane::Index(edit) => rows.has_preview(edit),
                 _ => true,
             }
     }
@@ -187,19 +201,11 @@ impl DiffView {
             .as_ref()
             .is_some_and(|r| r.owns(rows) && r.pane == hit.row.pane);
         if !same {
-            let Some(text) = rows.source(hit.row.pane) else {
-                return;
-            };
-            self.reading = Some(Reader {
-                key: key.clone(),
-                pane: hit.row.pane,
-                viewport: rows.viewport.clone(),
-                focus: cx.focus_handle(),
-                text: TextEditor::new(&text),
-                drag: None,
-            });
+            self.reading = Reader::new(key, hit.row.pane, rows, cx);
         }
-        let reader = self.reading.as_mut().unwrap();
+        let Some(reader) = self.reading.as_mut() else {
+            return;
+        };
         let at = hit.offset(&reader.text);
         reader.focus.focus(window, cx);
         if event.button == MouseButton::Right {
@@ -261,10 +267,12 @@ impl DiffView {
                     cx.emit(DiffViewEvent::Copied(text));
                 }
             }))
-            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.reading = None;
-                cx.notify();
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.leave_text(window, cx)))
+            .on_action(cx.listener(|this, _: &super::FocusNext, window, cx| {
+                this.step_text(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &super::FocusPrev, window, cx| {
+                this.step_text(false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 this.move_reader(|text, _| text.select_all(), cx);
@@ -302,7 +310,7 @@ mod tests {
     use super::*;
     use crate::skin::Skin;
 
-    fn rows(a: &str, b: &str) -> SplitRows {
+    pub(super) fn rows(a: &str, b: &str) -> SplitRows {
         DiffView::split_rows(Some(a), Some(b), None, vec![], vec![], Skin::Fleet).0
     }
 

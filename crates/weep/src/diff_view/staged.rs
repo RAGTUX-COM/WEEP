@@ -81,6 +81,20 @@ impl SplitRows {
 }
 
 impl DiffView {
+    pub(super) fn toggle_index(&mut self, card: usize, edit: usize) -> Option<()> {
+        let key = &self.sources.get(card)?.key;
+        let file = self.loaded.get(key)?.as_ref().ok()?;
+        let patch = file.index.as_ref().ok()?.unstaged.as_ref()?;
+        let CardRows::Split(rows) = self.rows.get_mut(key)? else {
+            return None;
+        };
+        if !rows.toggle_preview(edit, patch) {
+            return None;
+        }
+        rows.viewport.reset_widths();
+        Some(())
+    }
+
     pub(super) fn index_bar(
         &self,
         card: usize,
@@ -128,26 +142,9 @@ impl DiffView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                if generation != this.load_generation {
+                if generation != this.load_generation || this.toggle_index(card, edit).is_none() {
                     return;
                 }
-                let Some(source) = this.sources.get(card) else {
-                    return;
-                };
-                let key = &source.key;
-                let Some(Ok(file)) = this.loaded.get(key) else {
-                    return;
-                };
-                let Some(patch) = file.index.as_ref().ok().and_then(|d| d.unstaged.as_ref()) else {
-                    return;
-                };
-                let Some(CardRows::Split(rows)) = this.rows.get_mut(key) else {
-                    return;
-                };
-                if !rows.toggle_preview(edit, patch) {
-                    return;
-                }
-                rows.viewport.reset_widths();
                 this.focus_handle.focus(window, cx);
                 this.enter_card(card, None);
                 cx.notify();

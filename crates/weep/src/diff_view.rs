@@ -616,6 +616,7 @@ pub(crate) struct DiffStops {
     check_all: FocusHandle,
     edit: FocusHandle,
     revert: FocusHandle,
+    split: FocusHandle,
     accept: [FocusHandle; 2],
     simple: FocusHandle,
     /// Where the cursor card's Accept buttons were last laid out, for
@@ -629,6 +630,7 @@ impl DiffStops {
             check_all: cx.focus_handle(),
             edit: cx.focus_handle(),
             revert: cx.focus_handle(),
+            split: cx.focus_handle(),
             accept: [cx.focus_handle(), cx.focus_handle()],
             simple: cx.focus_handle(),
             accept_at: Rc::default(),
@@ -771,6 +773,7 @@ impl DiffView {
         let mut view = Self::empty(cx);
         view.custom_title = Some(title);
         view.expanded.manual = sources.iter().map(|s| s.key.clone()).collect();
+        view.cursor = (!sources.is_empty()).then_some(0);
         view.sources = sources;
         view.rebuild(cx);
         view
@@ -1731,8 +1734,10 @@ impl DiffView {
         }
         let open = self.expanded.contains(&source.key);
         if open && Skin::current(cx) != Skin::Tui {
-            if let Some(CardRows::File(file)) = self.rows.get(&source.key) {
-                out.push(file.frame.clone());
+            match self.rows.get(&source.key) {
+                Some(CardRows::File(file)) => out.push(file.frame.clone()),
+                Some(CardRows::Split(_)) => out.push(st.split.clone()),
+                None => {}
             }
         }
         if let Some(card) = self.merges.get(&source.key).filter(|_| open) {
@@ -2040,7 +2045,13 @@ impl DiffView {
                 .is_some_and(|r| r.focused(rows, window)),
             None => false,
         };
-        let ring = matches!(rows, Some(CardRows::File(file)) if file.frame.is_focused(window));
+        let ring = match rows {
+            Some(CardRows::File(file)) => file.frame.is_focused(window),
+            Some(CardRows::Split(_)) => {
+                self.cursor == Some(ix) && self.stops.split.is_focused(window)
+            }
+            None => false,
+        };
         let name: SharedString = source.title.clone().into();
         let revision = self.revision_entry(ix);
         let display = revision.or(source.entry.as_ref());
@@ -2141,7 +2152,7 @@ impl DiffView {
                     .gap(px(m.git_old_name_gap))
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(div().text_color(name_color).child(name))
+                    .child(div().flex_shrink_0().text_color(name_color).child(name))
                     .when(
                         display.is_some_and(|e| e.status == Status::Recreated),
                         |d| {
@@ -2158,7 +2169,34 @@ impl DiffView {
                             .line_through()
                             .child(o)
                     }))
-                    .children(folder.map(|f| div().text_color(theme.text_secondary).child(f))),
+                    .children(folder.map(|f| div().text_color(theme.text_secondary).child(f)))
+                    .when(ring || inside, |d| {
+                        let hint = if ring {
+                            hint_for(cx, "confirm").map(|key| format!("{key} to read"))
+                        } else {
+                            let next = rows.and_then(|rows| self.pane_hint(rows, cx));
+                            let exit = hint_for(cx, "cancel").map(|key| format!("{key} to exit"));
+                            match (next, exit) {
+                                (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+                                (a, b) => a.or(b),
+                            }
+                        };
+                        d.when_some(hint, |d, text| {
+                            d.child(
+                                div()
+                                    .ml_auto()
+                                    .mr(px(m.popup_row_pad_x))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_color(if ring {
+                                        theme.text_secondary
+                                    } else {
+                                        theme.list_text_focused
+                                    })
+                                    .child(crate::label::fitted(text).hide_if_cut()),
+                            )
+                        })
+                    }),
             );
         let revert_entry = source.revert_entry();
         if let Some(path) = source.edit_path().cloned() {
@@ -2274,7 +2312,7 @@ impl DiffView {
                 .into_any_element();
         }
         let body = match rows {
-            Some(CardRows::File(file)) => self.single_file(ix, file, window, theme, m, cx),
+            Some(CardRows::File(file)) => self.single_file(ix, file, theme, m, cx),
             Some(CardRows::Split(rows)) => self
                 .render_lines(ix, rows, source.entry.is_some() && !merging, theme, m, cx)
                 .font(gpui::font(theme.mono_font.clone()))
@@ -2287,30 +2325,33 @@ impl DiffView {
                 .into_any_element(),
             None => div().into_any_element(),
         };
-        let card = card.child(
-            // The stroke rounds up, the space it occupies rounds to nearest.
-            div()
-                .relative()
-                .rounded(px(m.diff_card_radius))
-                .p(px(m.diff_card_padding))
-                .overflow_hidden()
-                .child(body)
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(m.diff_card_radius))
-                        .border(px(m.control_border))
-                        .border_color(if ring {
-                            theme.ghost_focus_border
-                        } else {
-                            theme
-                                .border
-                                .opacity(crate::theme::metrics::DIFF_FRAME_OPACITY)
-                        }),
-                ),
-        );
-        header::pinned(card, header, theme, m).into_any_element()
+        // The stroke rounds up, the space it occupies rounds to nearest.
+        let mut frame = div()
+            .relative()
+            .rounded(px(m.diff_card_radius))
+            .p(px(m.diff_card_padding))
+            .overflow_hidden()
+            .child(body)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(m.diff_card_radius))
+                    .border(px(m.control_border))
+                    .border_color(if ring {
+                        theme.ghost_focus_border
+                    } else {
+                        theme
+                            .border
+                            .opacity(crate::theme::metrics::DIFF_FRAME_OPACITY)
+                    }),
+            );
+        if selected && matches!(rows, Some(CardRows::Split(_))) {
+            frame = focus_cycle::stop(frame, &self.stops.split, move |window, cx| {
+                entity.update(cx, |this, cx| this.read_split(window, cx));
+            });
+        }
+        header::pinned(card.child(frame), header, theme, m).into_any_element()
     }
 
     fn render_lines(

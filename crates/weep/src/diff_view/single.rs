@@ -176,15 +176,12 @@ impl DiffView {
         &self,
         card: usize,
         file: &File,
-        window: &Window,
         theme: &Theme,
         m: &Metrics,
         cx: &Context<Self>,
     ) -> AnyElement {
         let frame = file.frame.clone();
-        let focused = file.focused(window, cx);
         let editor = file.editor.clone();
-        let ring = frame.is_focused(window);
         let generation = self.load_generation;
         let view = cx.entity();
         div()
@@ -214,26 +211,6 @@ impl DiffView {
                 })
             })
             .child(file.editor.clone())
-            .when(focused || ring, |d| {
-                d.child(
-                    theme
-                        .ui_text(div())
-                        .absolute()
-                        .bottom_0()
-                        .right_0()
-                        .px(px(m.popup_row_pad_x))
-                        .line_height(px(m.diff_row * 0.75))
-                        .bg(theme.icon_blue)
-                        .text_color(theme.button_primary_text)
-                        .rounded_tl(px(m.diff_card_radius))
-                        .whitespace_nowrap()
-                        .child(if focused {
-                            "Press Escape to unfocus Diff"
-                        } else {
-                            "Press Enter to focus Diff"
-                        }),
-                )
-            })
             .into_any_element()
     }
 

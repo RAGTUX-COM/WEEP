@@ -49,6 +49,7 @@ enum Cut {
     End,
     Middle,
     Branch,
+    Hide,
 }
 
 pub(crate) fn single_line(text: SharedString) -> SharedString {
@@ -92,6 +93,11 @@ impl Fitted {
     /// fit, as Fleet's empty pane tiles go blank in a narrow island.
     pub fn vanishing(mut self) -> Self {
         self.vanishing = true;
+        self
+    }
+
+    pub fn hide_if_cut(mut self) -> Self {
+        self.cut = Cut::Hide;
         self
     }
 }
@@ -260,6 +266,9 @@ impl Element for Fitted {
                 window,
                 cx,
             );
+            return;
+        }
+        if self.cut == Cut::Hide {
             return;
         }
         if self.vanishing {
