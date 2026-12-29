@@ -892,8 +892,7 @@ fn left_fit(
 /// gets here, as gpui sets a window's least size only when it opens (the
 /// owner's order, 2026-12-10). `left` is the left buttons shown and the
 /// least of them, `right` the right group's buttons, `right_end` what
-/// follows them (`right_group_width`); the toolbar's gap is between every
-/// two of its children, the empty left box and the spacer included.
+/// follows them (`right_group_width`).
 /// Returns the left buttons shown and how many of the right group's are
 /// left out from its start.
 fn squeeze(
@@ -909,7 +908,7 @@ fn squeeze(
         0 => 0.,
         k => k as f32 * button + (k - 1) as f32 * gap,
     };
-    let width = |n: usize, out: usize| start + row(n) + 2. * gap + row(right - out) + right_end;
+    let width = |n: usize, out: usize| start + row(n) + gap + row(right - out) + right_end;
     let (mut n, mut out) = (left.0, 0);
     while width(n, out) > window_w + 0.01 {
         if n > left.1 {
@@ -1419,11 +1418,11 @@ fn render_fleet(
                 .flex()
                 .items_center()
                 .gap(px(m.toolbar_gap))
+                .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .children(left),
         )
-        .child(div().flex_1().min_w_0())
         .when(hidden_right < 1, |d| {
             d.child({
                 // The lightning (M7): a click turns Smart Mode on or opens its card.
@@ -2213,25 +2212,52 @@ mod tests {
     fn past_the_least_width_whole_buttons_give_way() {
         // Linux at zoom 1: 5 kept left buttons from 4, 5 right ones, the pad.
         let fit = |w: f32| squeeze(w, 4., 28., 4., (5, 2), 5, 4.);
-        // Both whole: 4 + 156 + 8 + 156 + 4 = 328.
-        assert_eq!(fit(328.), (5, 0));
+        let whole = 4. + 156. + 4. + 156. + 4.;
+        assert_eq!(fit(whole), (5, 0));
         assert_eq!(fit(1000.), (5, 0));
         // A pixel short: the right panel's toggle goes, then the others.
-        assert_eq!(fit(327.), (4, 0));
-        assert_eq!(fit(328. - 32.), (4, 0));
-        assert_eq!(fit(328. - 33.), (3, 0));
-        assert_eq!(fit(328. - 96.), (2, 0));
+        assert_eq!(fit(whole - 1.), (4, 0));
+        assert_eq!(fit(whole - 32.), (4, 0));
+        assert_eq!(fit(whole - 33.), (3, 0));
+        assert_eq!(fit(whole - 96.), (2, 0));
         // Then Smart Mode, Run, Search and the bell.
-        assert_eq!(fit(328. - 97.), (2, 1));
-        assert_eq!(fit(328. - 96. - 128.), (2, 4));
+        assert_eq!(fit(whole - 97.), (2, 1));
+        assert_eq!(fit(whole - 96. - 128.), (2, 4));
         // Settings, the logo and the menu always stay.
         assert_eq!(fit(0.), (2, 4));
         // macOS keeps no left button.
         assert_eq!(squeeze(0., 78., 28., 4., (3, 0), 5, 4.), (0, 4));
     }
 
-    /// The window's least width keeps the toggles and the right group: at
-    /// zoom 1 they need 324 (Linux), under Fleet's 352; at zoom 2, 648.
+    #[test]
+    fn opening_at_the_minimum_width_keeps_both_groups_on_windows() {
+        let keep = if cfg!(target_os = "macos") { 3 } else { 5 };
+        for zoom in [0.8, 1., 1.2, 1.55, 2.] {
+            let m = windows_toolbar(Metrics::at(zoom), 1.);
+            let width = least_width(&m, Caption::Windows);
+            let end = right_group_width(&m, Caption::Windows)
+                - 5. * m.toolbar_button
+                - 4. * m.toolbar_gap;
+            let start = if keep == 3 {
+                crate::theme::metrics::TRAFFIC_LIGHTS_WIDTH
+            } else {
+                m.toolbar_pad_x
+            };
+            assert_eq!(
+                squeeze(
+                    width,
+                    start,
+                    m.toolbar_button,
+                    m.toolbar_gap,
+                    (keep, keep - 3),
+                    5,
+                    end
+                ),
+                (keep, 0)
+            );
+        }
+    }
+
     #[cfg(all(not(windows), not(target_os = "macos")))]
     #[test]
     fn the_least_window_keeps_the_toggles_and_the_right_group() {
