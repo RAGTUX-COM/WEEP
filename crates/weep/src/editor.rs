@@ -95,9 +95,7 @@ pub enum EditorEvent {
         path: PathBuf,
         line: usize,
     },
-    /// The line-status popup's Diff button: the workspace opens the Changed
-    /// Files tab on this file.
-    ShowDiff,
+    ShowDiff(Range<usize>),
     /// A left click on a run icon: `config` is the configuration's index in
     /// run.json, or a source file's icon (`Document::run_icon`).
     /// With the click's Shift and Alt, the workspace opens the icon's menu
@@ -5459,10 +5457,8 @@ impl EditorView {
                     .on_click(cx.listener(move |this, _, _, cx| this.revert_status(ix, cx))),
             )
             .child(
-                button("status-diff", " Diff ", true).on_click(cx.listener(|this, _, _, cx| {
-                    this.close_status(cx);
-                    cx.emit(EditorEvent::ShowDiff);
-                })),
+                button("status-diff", " Diff ", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.diff_status(cx))),
             )
             .child(gap(1))
             .child(

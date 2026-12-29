@@ -176,10 +176,7 @@ impl EditorView {
                             "Show Diff",
                             true,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_status(cx);
-                            cx.emit(EditorEvent::ShowDiff);
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.diff_status(cx))),
                     )
                     .children(separator())
                     .child(

@@ -78,6 +78,17 @@ impl Document {
             .filter(|_| self.line_status.version == Some(self.buffer.version()))
     }
 
+    pub fn unsaved_diff(&self) -> Option<(String, String)> {
+        if !self.is_dirty() {
+            return None;
+        }
+        let head = self.line_status.head.as_deref()?;
+        Some((
+            weep_text::normalise_endings(head).into_owned(),
+            self.buffer.text(),
+        ))
+    }
+
     pub fn can_revert_hunk(&self, ix: usize) -> bool {
         self.line_status.head.is_some() && self.too_big.is_none() && self.current_hunk(ix).is_some()
     }
@@ -200,12 +211,18 @@ mod tests {
             "я\r\nnew\r\nsame\r\nend",
             &Settings::parse("{}").unwrap(),
         );
+        assert!(doc.unsaved_diff().is_none());
         let head = "я\r\n-- old\r\nsame\r\nend";
         diff(&mut doc, head);
         assert!(doc.can_revert_hunk(0));
         let mut cursor = Cursor::new(&doc.buffer);
         cursor.set_cursor(&doc.buffer, doc.buffer.len_chars());
         cursor.insert(&mut doc.buffer, "!");
+        assert_eq!(
+            doc.unsaved_diff(),
+            Some(("я\n-- old\nsame\nend".into(), "я\nnew\nsame\nend!".into()))
+        );
+        assert!(doc.current_hunk(0).is_none());
         assert!(!doc.can_revert_hunk(0));
         assert!(doc.hunk_edit(0).is_none());
         diff(&mut doc, head);

@@ -2046,9 +2046,9 @@ impl Workspace {
                     // A pack's code vision is asked again (`packs.rs`).
                     this.pack_saved(cx);
                 }
-                EditorEvent::ShowDiff => {
+                EditorEvent::ShowDiff(lines) => {
                     let path = editor.read(cx).path(cx);
-                    this.open_changed_files(path, cx);
+                    this.open_file_diff(path, Some(lines.clone()), cx);
                 }
                 EditorEvent::RunIcon {
                     config,

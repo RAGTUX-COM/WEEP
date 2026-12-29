@@ -49,8 +49,12 @@ impl DiffView {
 
 impl SplitRows {
     fn hunk_rows(&self, changes: &[Change], lines: Range<usize>) -> Option<Range<usize>> {
+        // Git includes an unterminated line when it gains or loses its LF.
+        // The side-by-side view can pair that line and mark only what follows.
         let hunk = changes.iter().position(|c| {
-            c.new.start == lines.start && c.new.end.min(self.new_lines) == lines.end
+            c.new.end.min(self.new_lines) == lines.end
+                && (c.new.start == lines.start
+                    || (lines.end == self.new_lines && c.new.start.abs_diff(lines.start) == 1))
         })?;
         let mut y = 0;
         let mut previews = self.previews.iter().peekable();
@@ -123,6 +127,7 @@ mod tests {
             assert_eq!(rows.hunk_rows(&changes, 0..0), Some(0..2));
             assert_eq!(rows.hunk_rows(&changes, 1..1), Some(3..4));
             assert_eq!(rows.hunk_rows(&changes, 3..3), Some(6..7));
+            assert_eq!(rows.hunk_rows(&changes, 2..3), Some(6..7));
             assert_eq!(rows.hunk_rows(&changes, 2..2), None);
             assert_eq!(rows.hunk_rows(&changes, 1..2), None);
         }
@@ -143,6 +148,9 @@ mod tests {
                 ("a\nb\n", "", 0..0, 0..2),
                 ("a\nb", "a\n", 1..1, 1..2),
                 ("a", "a\nb\n", 1..2, 1..2),
+                ("a", "a\nb\n", 0..2, 1..2),
+                ("a", "a\n", 0..1, 1..2),
+                ("a\n", "a", 0..1, 1..2),
             ] {
                 let (rows, changes) = split(old, new, git);
                 assert_eq!(

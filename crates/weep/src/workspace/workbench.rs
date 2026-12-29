@@ -177,7 +177,7 @@ impl Workspace {
                 GitToolEvent::IndexChanged => this.refresh_git(cx),
                 GitToolEvent::Changed => this.files_changed(cx),
                 GitToolEvent::Diff { path, preview } => {
-                    this.show_changed_files(Some(path.clone()), *preview, cx)
+                    this.show_changed_files(Some(path.clone()), *preview, cx);
                 }
                 GitToolEvent::CheckHead { path, preview } => {
                     this.begin_revision(cx);
@@ -1000,30 +1000,63 @@ impl Workspace {
         None
     }
 
-    /// The Changed Files tab (ninth pass), opened or activated, with
-    /// `file`'s card open: the Git tool's row, the line-status popup's Diff,
-    /// `git/interline-toolbar/show-diff` and `new-diff-tab-tool` all land here.
     pub(super) fn open_changed_files(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.show_changed_files(file, false, cx);
+        self.open_file_diff(file, None, cx);
     }
 
-    fn show_changed_files(&mut self, file: Option<PathBuf>, preview: bool, cx: &mut Context<Self>) {
+    pub(super) fn open_file_diff(
+        &mut self,
+        file: Option<PathBuf>,
+        lines: Option<std::ops::Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        // A buffer with no changes on disk has no card in Git's status.
+        let unsaved = file
+            .as_deref()
+            .filter(|&path| !self.file_tree.read(cx).statuses().contains_key(path))
+            .and_then(|path| self.open_document_for(path, cx))
+            .and_then(|doc| {
+                let doc = doc.read(cx);
+                let (old, new) = doc.unsaved_diff()?;
+                let title = format!("{} (HEAD vs unsaved snapshot)", doc.title());
+                Some(DiffSource::texts(title, doc.path.clone(), old, new))
+            });
+        let view = if let Some(source) = unsaved {
+            self.begin_revision(cx);
+            let view = cx.new(|cx| DiffView::custom(source.title.clone(), vec![source], cx));
+            self.open_diff_tab(view.clone(), cx);
+            Some(view)
+        } else {
+            self.show_changed_files(file, false, cx)
+        };
+        if let (Some(view), Some(lines)) = (view, lines) {
+            view.update(cx, |view, cx| view.reveal_hunk(lines, cx));
+        }
+    }
+
+    fn show_changed_files(
+        &mut self,
+        file: Option<PathBuf>,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<DiffView>> {
         self.begin_revision(cx);
-        let preview_from = preview.then_some(ToolTab::single(Tool::Git));
-        // The tab dropped on a panel is shown there: there is one.
-        if let Some((id, view)) = self.docked_changed_files(cx) {
-            if self.show_docked(id, preview_from, cx) {
-                view.update(cx, |v, cx| v.show_changes(file, cx));
-            }
+        let from = preview.then_some(ToolTab::single(Tool::Git));
+        let view = if let Some((id, view)) = self.docked_changed_files(cx) {
+            self.show_docked(id, from, cx).then_some(view)?
         } else if let Some((p, ix, view)) = self.changed_files_tab(cx) {
-            if self.activate_diff(p, ix, &view, preview_from, cx) {
-                view.update(cx, |v, cx| v.show_changes(file, cx));
+            self.activate_diff(p, ix, &view, from, cx).then_some(view)?
+        } else {
+            if !self.can_show_from(from, self.panes[self.active_pane].id) {
+                return None;
             }
-        } else if self.can_show_from(preview_from, self.panes[self.active_pane].id) {
             let repo = self.repo.clone();
             let view = cx.new(|cx| DiffView::changed_files(repo, file, cx));
-            self.show_diff_tab(view, preview, cx);
-        }
+            self.show_diff_tab(view.clone(), preview, cx);
+            return Some(view);
+        };
+        view.update(cx, |v, cx| v.show_changes(file, cx));
+        Some(view)
     }
 
     /// Adds a diff view as a tab of the active split and shows it.
@@ -1338,7 +1371,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let file = self.target_file(window, cx);
-        self.open_changed_files(file, cx);
+        let lines = self.active_editor().and_then(|e| {
+            let editor = e.read(cx);
+            (editor.path(cx) == file)
+                .then(|| editor.status_range(cx))
+                .flatten()
+        });
+        self.open_file_diff(file, lines, cx);
     }
 
     /// `new-diff-tab-tool`: the Changed Files tab.

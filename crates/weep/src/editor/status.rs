@@ -161,6 +161,18 @@ impl EditorView {
         cx.notify();
     }
 
+    pub(crate) fn status_range(&self, cx: &App) -> Option<Range<usize>> {
+        let hunk = self.document.read(cx).current_hunk(self.status_index()?)?;
+        Some(hunk.row..hunk.row + hunk.rows)
+    }
+
+    pub(super) fn diff_status(&mut self, cx: &mut Context<Self>) {
+        if let Some(lines) = self.status_range(cx) {
+            self.close_status(cx);
+            cx.emit(EditorEvent::ShowDiff(lines));
+        }
+    }
+
     pub(super) fn can_revert_status(&self, index: usize, cx: &App) -> bool {
         let doc = self.document.read(cx);
         !self.read_only && !doc.is_read_only() && doc.can_revert_hunk(index)
