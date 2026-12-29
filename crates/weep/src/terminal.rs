@@ -1116,13 +1116,12 @@ impl TerminalView {
                 if let Some(terminal) = self.terminal.as_mut() {
                     terminal.close_search_selecting();
                 }
-                // Escape or the close box: the shell takes the keys again.
-                let handle = self.focus_handle.clone();
-                cx.defer(move |cx| {
-                    if let Some(window) = cx.active_window() {
+                if let Some(window) = self.window {
+                    let handle = self.focus_handle.clone();
+                    cx.defer(move |cx| {
                         let _ = window.update(cx, |_, window, cx| handle.focus(window, cx));
-                    }
-                });
+                    });
+                }
                 cx.notify();
             }
             FindBarEvent::Changed => cx.notify(),
