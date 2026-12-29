@@ -246,7 +246,7 @@ impl Workspace {
                     let had = handles.into_iter().find(|h| h.is_focused(window));
                     // A dialog in another's place: the first one's.
                     if had.is_some() {
-                        this.dialog_terminal = had;
+                        this.dialog_return = had;
                     }
                 })
             });

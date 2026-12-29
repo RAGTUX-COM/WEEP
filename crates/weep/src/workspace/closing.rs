@@ -435,6 +435,9 @@ impl Workspace {
             ..Ending::default()
         };
         let message = with_running(message, &running);
+        let from_panel = self
+            .focused_panel(window, cx)
+            .map(|side| (side, self.panel(side).id));
         self.confirm_unsaved(
             Asking::Other,
             message,
@@ -450,31 +453,57 @@ impl Workspace {
                 }
                 let open = this.open_tabs(cx);
                 let tabs = close.to_close(&open);
-                for &id in &tabs {
-                    if let Some((p, ix)) = this.tab_place(id) {
-                        this.remove_tab(p, ix, cx);
-                    } else {
-                        this.remove_docked(id, cx);
-                    }
-                }
+                this.remove_tabs(&tabs, cx);
                 if answer == Answer::Discard {
                     this.prune_discarding(&would_lose(&open, &tabs), cx);
                 }
-                this.after_activate(cx);
+                if let Some((side, id)) = from_panel {
+                    let panel = this.panel(side);
+                    if let Some(half) = panel.halves.iter().find(|h| h.id == id && panel.open) {
+                        this.focus_later(this.panel_focus(half, cx), cx);
+                    }
+                }
             },
         );
+        if from_panel.is_some() {
+            self.dialog_return = window.focused(cx);
+        }
     }
 
-    /// Closes `tabs`, asking nothing.
-    fn close_tabs_now(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
-        for id in tabs {
+    fn remove_tabs(&mut self, tabs: &[EntityId], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for &id in tabs {
             if let Some((p, ix)) = self.tab_place(id) {
                 self.remove_tab(p, ix, cx);
-                self.focus_editor_now(window, cx);
-                self.after_activate(cx);
+                changed = true;
             } else {
-                // An editor tab dropped on a panel.
                 self.remove_docked(id, cx);
+            }
+        }
+        if changed {
+            self.after_activate(cx);
+        }
+    }
+
+    fn close_tabs_now(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.focused_panel(window, cx);
+        let active = match side {
+            Some(side) => {
+                let panel = self.panel(side);
+                panel
+                    .tools
+                    .get(panel.active)
+                    .filter(|t| t.tool == Tool::Docked)
+                    .and_then(|t| self.docked_tab(t.instance))
+            }
+            None => self.panes.get(self.active_pane).and_then(Pane::active_tab),
+        };
+        let needs_focus = active.is_some_and(|tab| tabs.contains(&tab.id()));
+        self.remove_tabs(&tabs, cx);
+        if needs_focus {
+            match side {
+                Some(side) => self.focus_panel(side, window, cx),
+                None => self.focus_editor_now(window, cx),
             }
         }
     }

@@ -123,16 +123,16 @@ impl Workspace {
     }
 
     pub(super) fn focus_panel(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.panel(side);
-        let Some(tab) = panel.tools.get(panel.active).copied() else {
-            panel.button_focus.focus(window, cx);
-            return;
-        };
-        // A late Git read must not open another tab over the chosen tool.
         self.begin_revision(cx);
-        match self.tool_focus(tab, cx) {
-            Some(handle) => handle.focus(window, cx),
-            None => self.panel(side).focus_handle.focus(window, cx),
+        self.panel_focus(self.panel(side), cx).focus(window, cx);
+    }
+
+    pub(super) fn panel_focus(&self, half: &Half, cx: &App) -> FocusHandle {
+        match half.tools.get(half.active) {
+            Some(tab) => self
+                .tool_focus(*tab, cx)
+                .unwrap_or_else(|| half.focus_handle.clone()),
+            None => half.button_focus.clone(),
         }
     }
 

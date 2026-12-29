@@ -305,7 +305,7 @@ impl Workspace {
             });
         };
         self.confirm(title, Some(message.into()), buttons, cx, on);
-        self.dialog_terminal = Some(tree);
+        self.dialog_return = Some(tree);
     }
 
     fn docker_run(

@@ -497,10 +497,8 @@ impl Workspace {
             }
             let released = this.unwritten.release(documents, cancel);
             this.let_go(released, cx);
-            // M13: a question cancelled from a terminal leaves the user
-            // typing there.
-            match this.dialog_terminal.take().filter(|_| cancel) {
-                Some(terminal) => this.focus_later(terminal, cx),
+            match this.dialog_return.take().filter(|_| cancel) {
+                Some(handle) => this.focus_later(handle, cx),
                 None => {
                     let closed = dialog.read(cx).focus_handle(cx);
                     this.focus_after(closed, cx);

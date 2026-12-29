@@ -1347,9 +1347,8 @@ pub struct Workspace {
     panels: [Panel; 3],
     /// Paths of closed tabs, most recent last, for `tabs/reopen-closed-tab`.
     closed: Vec<Closed>,
-    /// M13: the terminal that had the focus when the dialog took it, or the
-    /// Docker tool's tree that asked: a cancel gives it back.
-    dialog_terminal: Option<FocusHandle>,
+    /// Where to send the next keystroke if the dialog is cancelled.
+    dialog_return: Option<FocusHandle>,
     /// M13: what each terminal last sent a system notification for, and when.
     status_notified:
         std::collections::HashMap<usize, (weep_terminal::status::State, std::time::Instant)>,
@@ -1724,7 +1723,7 @@ impl Workspace {
             editor_area: Rc::new(Cell::new(Bounds::default())),
             panels,
             closed: Vec::new(),
-            dialog_terminal: None,
+            dialog_return: None,
             status_notified: Default::default(),
             documents: Vec::new(),
             disk_poll: None,
