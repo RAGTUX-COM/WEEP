@@ -592,19 +592,12 @@ pub mod metrics {
     /// fits a radius of 8 px at 2x), and run square to the island's right.
     pub const CURRENT_LINE_LEFT: f32 = 6.;
     pub const CURRENT_LINE_RADIUS: f32 = 4.;
-    /// The tree's git badge (eighth pass): a 16 px box at the row's right
-    /// end (its centre 14.3 from the row's edge) holding a 6.67 px dot for a
-    /// change or a glyph (`+` added, `?` untracked, 8–9 px tall; a 13 px
-    /// semibold glyph is the estimate).
-    /// The gutter's git line status (ninth pass): a bar 1.33 outside the
-    /// island's left edge, 4.67 wide (5.33 under the pointer, 6.67 with its
-    /// popup open), hit within 4 of the edge; the popup pill 198 × 35.33,
-    /// its top 39.33 above the hunk and its left 6 inside the island.
-    pub const LINE_STATUS_X: f32 = -1.33;
-    pub const LINE_STATUS_WIDTH: f32 = 4.67;
-    pub const LINE_STATUS_HOVER_WIDTH: f32 = 5.33;
-    pub const LINE_STATUS_ACTIVE_WIDTH: f32 = 6.67;
-    pub const LINE_STATUS_HIT: f32 = 4.;
+    pub const LINE_STATUS_X: f32 = 0.;
+    pub const LINE_STATUS_WIDTH: f32 = 4.;
+    pub const LINE_STATUS_HOVER_WIDTH: f32 = 5.;
+    pub const LINE_STATUS_ACTIVE_WIDTH: f32 = 5.;
+    pub const LINE_STATUS_HIT: f32 = 8.;
+    pub const LINE_STATUS_DELETION_HEIGHT: f32 = 12.;
     pub const LINE_STATUS_POPUP_ABOVE: f32 = 39.33;
     pub const LINE_STATUS_POPUP_LEFT: f32 = 6.;
     pub const LINE_STATUS_POPUP_WIDTH: f32 = 198.;
@@ -2525,6 +2518,7 @@ scaled_metrics!(
     line_status_hover_width = LINE_STATUS_HOVER_WIDTH,
     line_status_active_width = LINE_STATUS_ACTIVE_WIDTH,
     line_status_hit = LINE_STATUS_HIT,
+    line_status_deletion_height = LINE_STATUS_DELETION_HEIGHT,
     line_status_popup_above = LINE_STATUS_POPUP_ABOVE,
     line_status_popup_left = LINE_STATUS_POPUP_LEFT,
     line_status_popup_width = LINE_STATUS_POPUP_WIDTH,

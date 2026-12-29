@@ -33,6 +33,7 @@ pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet;
 pub mod spell; // the spellchecker's autocorrect, rows and fixes
+mod status;
 mod text_drag; // selected text dragged with the mouse (`weep.editor.dragAndDrop`)
 mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
 mod wheel;
@@ -1396,8 +1397,7 @@ pub struct EditorView {
     lens_hovered: Option<(usize, usize)>,
     /// The rows with inlay hints as the last frame drew them.
     hinted_rows: Vec<inlay::HintedRow>,
-    /// The git line-status bar under the pointer, and the one whose popup
-    /// (↓ ↑ Revert Diff ×) is open, as indices into the document's hunks.
+    status_bars: Vec<status::Bar>,
     status_hovered: Option<usize>,
     status_popup: Option<usize>,
     /// `git/toggle-blame`: one entry per line of the file on disk, shown in
@@ -1599,7 +1599,12 @@ impl EditorView {
         // a long file on it.
         document.update(cx, |doc, cx| doc.schedule_parse(cx));
         // Any view's edit repaints this one, and tells the workspace.
-        cx.subscribe(&document, |_, _doc, event: &DocumentEvent, cx| {
+        cx.subscribe(&document, |this, _doc, event: &DocumentEvent, cx| {
+            if matches!(event, DocumentEvent::Changed | DocumentEvent::StatusChanged) {
+                this.status_hovered = None;
+                this.status_popup = None;
+                this.status_bars.clear();
+            }
             match event {
                 DocumentEvent::Changed => cx.emit(EditorEvent::Changed),
                 DocumentEvent::Saved => cx.emit(EditorEvent::Saved),
@@ -1656,6 +1661,7 @@ impl EditorView {
             hinted_rows: Vec::new(),
             lens_hovered: None,
             hovered_row: None,
+            status_bars: Vec::new(),
             status_hovered: None,
             status_popup: None,
             blame: None,
@@ -4278,6 +4284,9 @@ impl EditorView {
         }
         let y = y_in + self.scroll_y;
         let d = self.map.row_at(y);
+        if let Some(ix) = self.status_at(position) {
+            return Hit::LineStatus(ix);
+        }
         if let Some(row) = self.map.lens_at(d) {
             return match self.lens_hit(row, position) {
                 Some(ix) => Hit::CodeVision(row, ix),
@@ -4285,11 +4294,6 @@ impl EditorView {
             };
         }
         let (row, seg) = self.map.at(d);
-        if position.x - bounds.origin.x < px(self.tm.line_status_hit) {
-            if let Some(ix) = self.hunk_at(row, cx) {
-                return Hit::LineStatus(ix);
-            }
-        }
         let x_in = position.x - bounds.origin.x - self.text_offset();
         if self.in_status_cell(x_in) && seg == 0 {
             if let Some(ix) = self.tui_hunk_at(row, cx) {
@@ -4791,6 +4795,7 @@ impl EditorView {
                     lens = self.lens_hit(row, position).map(|ix| (row, ix));
                     None
                 }
+                None if y < px(0.) || d >= self.map.total || self.map.is_gap(d) => None,
                 None => Some(self.map.at(d).0),
             }
         } else {
@@ -4816,11 +4821,9 @@ impl EditorView {
         }
         let status = match row {
             Some(r) if self.in_status_cell(x_in) => self.tui_hunk_at(r, cx),
-            Some(r) if position.x - bounds.origin.x < px(self.tm.line_status_hit) => {
-                self.hunk_at(r, cx)
-            }
-            _ => None,
+            _ => self.status_at(position),
         };
+        let row = row.filter(|_| status.is_none() || self.tm.cell.is_some());
         let blame_hovered = self.tm.cell.is_some()
             && self.blame.is_some()
             && bounds.contains(&position)
@@ -4857,15 +4860,6 @@ impl EditorView {
             .iter()
             .find(|(r, _, span)| *r == row && span.contains(&x))
             .map(|(_, ix, _)| *ix)
-    }
-
-    /// The hunk whose rows hold `row` (a deletion sits on its row).
-    fn hunk_at(&self, row: usize, cx: &App) -> Option<usize> {
-        self.document
-            .read(cx)
-            .hunks
-            .iter()
-            .position(|h| hunk_covers(h, row))
     }
 
     /// The line-status popup: ↓ and ↑ step through the hunks, Revert puts
@@ -7419,10 +7413,9 @@ impl Element for EditorElement {
         let snippet_boxes = self.editor.update(cx, |e, cx| e.snippet_boxes(cx));
         // M10: the marker lines' chips stand where a line-end note would.
         let chip_rows: Vec<usize> = self.editor.update(cx, |e, cx| {
-            e.marker_blocks(cx)
-                .iter()
-                .flat_map(|b| [b.start, b.end])
-                .collect()
+            let blocks = e.marker_blocks(cx);
+            e.layout_status_bars(&markers::block_rows(&blocks), cx);
+            blocks.iter().flat_map(|b| [b.start, b.end]).collect()
         });
         // M10: the name being renamed, framed, and the pill after its line.
         let rename_name = self
@@ -8392,7 +8385,13 @@ impl Element for EditorElement {
             } else {
                 CursorStyle::ClosedHand
             }
-        } else if self.editor.read(cx).chevron_hovered {
+        } else if self.editor.read(cx).chevron_hovered
+            || self
+                .editor
+                .read(cx)
+                .status_at(window.mouse_position())
+                .is_some()
+        {
             CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
@@ -8484,10 +8483,9 @@ impl Element for EditorElement {
         let device_px = px(1. / window.scale_factor());
         let sticky_count = prepaint.sticky.len();
         // M10: an unmerged file's marker blocks (`editor/markers.rs`).
-        let (marker_rows, marker_block_rows) = self.editor.update(cx, |e, cx| {
-            let blocks = e.marker_blocks(cx);
-            (markers::washed_rows(&blocks), markers::block_rows(&blocks))
-        });
+        let marker_rows = self
+            .editor
+            .update(cx, |e, cx| markers::washed_rows(&e.marker_blocks(cx)));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             if let Some(cell) = tm.cell {
                 paint_tui(
@@ -8527,14 +8525,7 @@ impl Element for EditorElement {
                     }
                 });
             }
-            let (hunks, status_popup, status_hovered) = {
-                let e = self.editor.read(cx);
-                (
-                    e.document.read(cx).hunks.clone(),
-                    e.status_popup,
-                    e.status_hovered,
-                )
-            };
+            self.editor.read(cx).paint_status_bars(window, &theme);
             let end_x = origin_x + px(tm.gutter_number_left);
             paint_end_marks(prepaint, bounds, end_x, lh, window, cx);
             for (ix, laid) in prepaint.rows.iter().enumerate() {
@@ -8606,55 +8597,6 @@ impl Element for EditorElement {
                     let (wash, corners) = line_wash(wash_left(laid), bounds.right(), y, lh, &tm);
                     window
                         .paint_quad(fill(wash, execution_wash(&theme, top)).corner_radii(corners));
-                }
-                // The git line status (ninth pass): a bar on the island's edge for
-                // each changed run, wider under the pointer and with its popup
-                // open; the open hunk's rows wash across the text.
-                for (ix, hunk) in hunks.iter().enumerate() {
-                    // A marker block's rows show its own bar instead (merge-20).
-                    if !hunk_covers(hunk, laid.row)
-                        || marker_block_rows.binary_search(&laid.row).is_ok()
-                    {
-                        continue;
-                    }
-                    if status_popup == Some(ix) {
-                        let left =
-                            bounds.origin.x + px(tm.line_status_x + tm.line_status_active_width);
-                        window.paint_quad(fill(
-                            Bounds::new(point(left, y), size(right - left, lh)),
-                            theme.git_hunk_wash,
-                        ));
-                    }
-                    // With the blame column shown the line status is its
-                    // bar's colour on uncommitted rows (M10 git pass).
-                    if laid.blame.is_some() {
-                        continue;
-                    }
-                    let width = if status_popup == Some(ix) {
-                        tm.line_status_active_width
-                    } else if status_hovered == Some(ix) {
-                        tm.line_status_hover_width
-                    } else {
-                        tm.line_status_width
-                    };
-                    let color = match hunk.kind {
-                        weep_git::HunkKind::Added => theme.git_added_bg,
-                        weep_git::HunkKind::Modified => theme.git_modified_bg,
-                        weep_git::HunkKind::Deleted => theme.git_deleted_bg,
-                    };
-                    // A deletion has no rows: a short mark on the boundary (estimate).
-                    let (top, height) = if hunk.rows == 0 {
-                        (y - px(1.33), px(2.67))
-                    } else {
-                        (y, lh)
-                    };
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(bounds.origin.x + px(tm.line_status_x), top),
-                            size(px(width), height),
-                        ),
-                        color,
-                    ));
                 }
                 // M9: the coverage stripe at the gutter's right edge.
                 if let Some(covered) = laid.coverage {
