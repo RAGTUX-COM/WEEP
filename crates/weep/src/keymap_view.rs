@@ -316,9 +316,7 @@ impl KeymapView {
             if style != this.style {
                 this.style = style;
                 this.when_edit = None;
-                this.selected = 0;
-                this.refilter(cx);
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                this.filter_from_start(cx);
             }
             // Vim mode turned on or off, its chords, lists or fields.
             this.follow_vim(cx);
@@ -387,8 +385,9 @@ impl KeymapView {
                     .or_else(|| self.shown.iter().position(|&i| self.entries[i].id == e.id))
             }),
         };
-        if let Some(ix) = ix {
+        if let Some(ix) = ix.filter(|&ix| ix != self.selected) {
             self.selected = ix;
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         cx.notify();
     }
@@ -432,14 +431,16 @@ impl KeymapView {
 
     fn on_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
-            InputEvent::Changed if !self.recording => {
-                self.selected = 0;
-                self.refilter(cx);
-                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-            }
+            InputEvent::Changed if !self.recording => self.filter_from_start(cx),
             InputEvent::Submit { .. } => self.edit_selected(cx),
             _ => {}
         }
+    }
+
+    fn filter_from_start(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.refilter(cx);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -486,8 +487,7 @@ impl KeymapView {
         self.search.update(cx, |s, cx| s.set_text("", cx));
         let handle = self.search.read(cx).focus_handle(cx);
         handle.focus(window, cx);
-        self.selected = 0;
-        self.refilter(cx);
+        self.filter_from_start(cx);
     }
 
     fn set_recording(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -521,8 +521,7 @@ impl KeymapView {
         self.search
             .update(cx, |s, cx| s.set_text(&presentable(&chord), cx));
         self.recorded = Some(keystroke);
-        self.selected = 0;
-        self.refilter(cx);
+        self.filter_from_start(cx);
     }
 
     /// The table's Sort by Precedence, on or off.
@@ -560,9 +559,7 @@ impl KeymapView {
         self.search.update(cx, |s, cx| s.set_text_at_end(&text, cx));
         let handle = self.search.read(cx).focus_handle(cx);
         handle.focus(window, cx);
-        self.selected = 0;
-        self.refilter(cx);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.filter_from_start(cx);
     }
 
     /// "Edit When...": the When cell of `entry` becomes a field
