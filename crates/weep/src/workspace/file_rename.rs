@@ -63,16 +63,28 @@ fn same_name(a: &OsStr, b: &OsStr) -> bool {
 }
 
 pub(super) fn same_entry(a: &Path, b: &Path) -> bool {
-    let (Some(left), Some(right)) = (a.file_name(), b.file_name()) else {
-        return false;
-    };
-    if !same_name(left, right) {
-        return false;
+    // An open path can have missing parents too. Compare their names up
+    // to the first folder whose aliases the filesystem can resolve.
+    for (a, b) in a.ancestors().zip(b.ancestors()) {
+        let (Some(left), Some(right)) = (a.file_name(), b.file_name()) else {
+            return false;
+        };
+        if !same_name(left, right) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (a.parent(), b.parent()) else {
+            return false;
+        };
+        if a == b {
+            return true;
+        }
+        match (a.canonicalize(), b.canonicalize()) {
+            (Ok(a), Ok(b)) => return a == b,
+            (Err(_), Err(_)) => continue,
+            _ => return false,
+        }
     }
-    let (Some(a), Some(b)) = (a.parent(), b.parent()) else {
-        return false;
-    };
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    false
 }
 
 #[cfg(windows)]

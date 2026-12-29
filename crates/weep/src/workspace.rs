@@ -34,6 +34,7 @@ mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/
 mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd), JSON as C# types
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
+mod file_create;
 mod file_delete;
 mod file_rename;
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
@@ -2806,23 +2807,45 @@ impl Workspace {
     /// A fresh scratch file on the disk; a failure is said.
     fn new_scratch(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
         let dir = Self::scratch_dir()?;
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.notify_error(
-                "Cannot create folder",
-                format!("{}: {e}", dir.display()),
-                cx,
-            );
-            return None;
+        match file_create::scratch(&dir, &self.document_paths(cx)) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                self.notify_error(
+                    "Cannot create scratch file",
+                    format!("{}: {e}", dir.display()),
+                    cx,
+                );
+                None
+            }
         }
-        let path = (1..)
-            .map(|n| dir.join(format!("scratch_{n}.txt")))
-            .find(|p| !p.exists())
-            .expect("a free scratch name");
-        if let Err(e) = std::fs::write(&path, "") {
-            self.notify_error("Cannot create file", format!("{}: {e}", path.display()), cx);
-            return None;
+    }
+
+    fn document_paths<'a>(&'a self, cx: &'a Context<Self>) -> Vec<&'a Path> {
+        self.documents
+            .iter()
+            .map(|doc| doc.read(cx))
+            .chain(closing::documents_elsewhere(cx.entity_id(), cx))
+            .filter_map(|doc| doc.path.as_deref())
+            .collect()
+    }
+
+    fn create_path(
+        &mut self,
+        dir: &Path,
+        name: &str,
+        kind: file_create::Kind,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let path = file_create::create(dir, name, kind, &self.document_paths(cx))
+            .map_err(|e| e.to_string())?;
+        self.files_changed(cx);
+        match kind {
+            file_create::Kind::File => self.open_path(path, false, cx),
+            file_create::Kind::Folder => {
+                self.file_tree.update(cx, |tree, _| tree.reveal_path(&path));
+            }
         }
-        Some(path)
+        Ok(())
     }
 
     /// The file an action on "the current file" means: the Files tree's
@@ -2912,11 +2935,19 @@ impl Workspace {
                         cx.notify();
                         return;
                     }
-                    if let PromptKind::Rename { path } = &kind {
-                        if let Err(error) = this.rename_path(path, text, cx) {
-                            prompt.update(cx, |p, cx| p.set_error(error, cx));
-                            return;
+                    let result = match &kind {
+                        PromptKind::Rename { path } => this.rename_path(path, text, cx).map(drop),
+                        PromptKind::NewFile { dir } => {
+                            this.create_path(dir, text, file_create::Kind::File, cx)
                         }
+                        PromptKind::NewFolder { dir } => {
+                            this.create_path(dir, text, file_create::Kind::Folder, cx)
+                        }
+                        _ => Ok(()),
+                    };
+                    if let Err(error) = result {
+                        prompt.update(cx, |p, cx| p.set_error(error, cx));
+                        return;
                     }
                     this.prompt = None;
                     this.confirm_prompt(kind, text.clone(), *index, cx);
@@ -2943,46 +2974,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match kind {
-            PromptKind::NewFile { dir } => {
-                let name = text.trim();
-                if !name.is_empty() {
-                    let path = dir.join(name);
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if path.exists() {
-                        self.notify_error("File exists", path.display().to_string(), cx);
-                    } else if let Err(e) = std::fs::write(&path, "") {
-                        self.notify_error(
-                            "Cannot create file",
-                            format!("{}: {e}", path.display()),
-                            cx,
-                        );
-                    } else {
-                        self.files_changed(cx);
-                        self.open_path(path, false, cx);
-                    }
-                }
-            }
-            PromptKind::NewFolder { dir } => {
-                let name = text.trim();
-                if !name.is_empty() {
-                    let path = dir.join(name);
-                    match std::fs::create_dir_all(&path) {
-                        Ok(()) => {
-                            self.files_changed(cx);
-                            self.file_tree.update(cx, |tree, _| {
-                                tree.select_path(&path);
-                            });
-                        }
-                        Err(e) => self.notify_error(
-                            "Cannot create folder",
-                            format!("{}: {e}", path.display()),
-                            cx,
-                        ),
-                    }
-                }
-            }
             PromptKind::Dotnet(asked) => self.dotnet_prompt_confirmed(asked, text, index, cx),
             PromptKind::LineEndings => {
                 if let Some(editor) = self.active_editor().cloned() {
@@ -2996,6 +2987,8 @@ impl Workspace {
             PromptKind::ToolchainFolder { kind } => self.add_toolchain_folder(kind, &text, cx),
             // These are handled before the prompt closes so a failed entry can be corrected.
             PromptKind::Rename { .. }
+            | PromptKind::NewFile { .. }
+            | PromptKind::NewFolder { .. }
             | PromptKind::OpenPath { .. }
             | PromptKind::ExportPath { .. }
             | PromptKind::InstallPack { .. }

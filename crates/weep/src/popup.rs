@@ -326,7 +326,14 @@ impl Prompt {
                 self.refresh_completions(cx);
                 cx.notify();
             }
-            InputEvent::Changed if matches!(self.kind, PromptKind::Rename { .. }) => {
+            InputEvent::Changed
+                if matches!(
+                    self.kind,
+                    PromptKind::Rename { .. }
+                        | PromptKind::NewFile { .. }
+                        | PromptKind::NewFolder { .. }
+                ) =>
+            {
                 self.error = None;
                 cx.notify();
             }
