@@ -25,6 +25,7 @@
 //!   or renames show in the tree and in Goto.
 
 pub mod counterpart;
+pub mod edit_file;
 pub mod everywhere;
 pub mod files;
 pub mod followed;

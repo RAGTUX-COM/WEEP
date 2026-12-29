@@ -1,56 +1,25 @@
 use super::{binary, FileMatches, GrepQuery, BIG_FILE_BYTES};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use crate::edit_file::EditFile;
+use std::io;
 use std::ops::Range;
 
-fn overwrite(file: &mut File, text: &str) -> io::Result<()> {
-    file.rewind()?;
-    file.write_all(text.as_bytes())?;
-    file.set_len(text.len() as u64)
-}
-
 impl GrepQuery {
-    /// Verify and change a closed file on the same handle. Opening by name
-    /// a second time could truncate a different file or recreate a deleted one.
     pub fn replace_on_disk(&self, listed: &FileMatches, replacement: &str) -> io::Result<usize> {
-        let path = &listed.path;
-        let meta = fs::symlink_metadata(path)?;
-        if !meta.is_file() || meta.permissions().readonly() {
-            return Err(io::Error::other("Not a writable file"));
-        }
-        let mut options = OpenOptions::new();
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-            };
-            options
-                .share_mode(FILE_SHARE_READ)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        }
-        let mut file = options.read(true).write(true).open(path)?;
-        file.try_lock()?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || (!self.options.search_big_files && meta.len() > BIG_FILE_BYTES) {
-            return Err(io::Error::other("File changed on disk"));
-        }
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
+        let limit = if self.options.search_big_files {
+            u64::MAX
+        } else {
+            BIG_FILE_BYTES
+        };
+        let file = EditFile::open(&listed.path, limit)?;
+        let text = std::str::from_utf8(file.bytes())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let edits = self
-            .checked_edits(listed, &text, replacement)
+            .checked_edits(listed, text, replacement)
             .ok_or_else(|| io::Error::other("Search results have changed"))?;
         let count = edits.count();
-        if count == 0 {
-            return Ok(0);
-        }
-        if let Err(error) = overwrite(&mut file, &edits.into_text()) {
-            if let Err(restore) = overwrite(&mut file, &text) {
-                return Err(io::Error::other(format!(
-                    "{error}. Could not restore the original: {restore}"
-                )));
-            }
-            return Err(error);
+        if count != 0 {
+            let changed = edits.into_text();
+            file.replace(changed.as_bytes())?;
         }
         Ok(count)
     }
@@ -146,6 +115,7 @@ impl FileEdits<'_> {
 mod tests {
     use super::*;
     use crate::{GrepOptions, Results};
+    use std::fs::{self, File};
 
     #[test]
     fn only_listed_matches_change_and_the_file_keeps_its_identity() {
