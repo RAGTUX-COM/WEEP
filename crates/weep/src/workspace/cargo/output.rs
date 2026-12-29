@@ -1,6 +1,17 @@
 use super::*;
 use crate::debug_tool::section_title;
 
+fn import_detail(error: &ImportError) -> SharedString {
+    let Some((path, detail)) = error.display.split_once(": ") else {
+        return error.display.clone();
+    };
+    if Path::new(path) == Path::new(&error.manifest) {
+        detail.to_owned().into()
+    } else {
+        error.display.clone()
+    }
+}
+
 fn import_summary(status: &BuildStatus, projects: usize, errors: &[ImportError]) -> &'static str {
     match status {
         BuildStatus::NoManifest => "No supported build manifest found",
@@ -118,7 +129,7 @@ impl Workspace {
                     div()
                         .flex_shrink_0()
                         .font(gpui::font(theme.mono_font.clone()))
-                        .child(error.message.clone()),
+                        .child(import_detail(error)),
                 );
         }
         if !loading {
@@ -188,13 +199,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn import_detail_omits_only_the_repeated_path_above_it() {
+        let root = Path::new("/w");
+        let manifest = root.join("web/package.json");
+        for (text, detail) in [
+            ("web/package.json: not JSON", "not JSON"),
+            (
+                "web/package.json:2:5: invalid",
+                "web/package.json:2:5: invalid",
+            ),
+            ("web/other.json: bad key", "web/other.json: bad key"),
+            ("error: missing field", "error: missing field"),
+        ] {
+            let error = ImportError::new(root, &manifest, text.into(), false);
+            assert_eq!(import_detail(&error).as_ref(), detail);
+            assert_eq!(error.message.as_ref(), text);
+        }
+    }
+
+    #[test]
     fn a_failed_reload_is_distinct_from_a_partial_first_import() {
-        let status = BuildStatus::Failed("invalid manifest");
-        let mut errors = [ImportError {
-            manifest: "api/Cargo.toml".into(),
-            message: "invalid manifest".into(),
-            retained: false,
-        }];
+        let status = BuildStatus::Failed("invalid manifest".into());
+        let mut errors = [ImportError::new(
+            Path::new("/w"),
+            Path::new("/w/api/Cargo.toml"),
+            "invalid manifest".into(),
+            false,
+        )];
         assert_eq!(import_summary(&status, 0, &errors), "Project import failed");
         assert_eq!(
             import_summary(&status, 1, &errors),

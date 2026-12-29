@@ -47,8 +47,7 @@ pub enum CoverageStatus {
     },
     /// The user stopped the run of this; what the one before measured stays.
     Stopped(String),
-    /// The run could not go (leaked once per error, for the empty tool).
-    Failed(&'static str),
+    Failed(String),
 }
 
 /// A row of the table.
@@ -128,7 +127,7 @@ pub fn table<'a>(
 const NO_FILE: &str = "The last run measured no file of this workspace. Put the caret in a test to cover what it runs";
 
 /// The empty tool's title and words for `status`.
-fn empty_words(status: &CoverageStatus) -> (&'static str, &'static str) {
+fn empty_words(status: &CoverageStatus) -> (&'static str, &str) {
     match status {
         CoverageStatus::Failed(e) => ("Coverage cannot run", e),
         CoverageStatus::Done { .. } => ("Coverage", NO_FILE),
@@ -139,13 +138,13 @@ fn empty_words(status: &CoverageStatus) -> (&'static str, &'static str) {
     }
 }
 
-fn nothing(status: &CoverageStatus) -> EmptyState {
+fn nothing(status: &CoverageStatus) -> EmptyState<String> {
     let (title, description) = empty_words(status);
     EmptyState {
         icon: "weep/coverage",
         glyph: "▌",
         title,
-        description,
+        description: description.to_owned(),
         button: Some(EmptyButton {
             id: "coverage-run-empty",
             label: "Run with Coverage",
@@ -637,7 +636,7 @@ mod tests {
         let idle = empty_words(&CoverageStatus::Idle);
         assert_ne!(idle.1, NO_FILE);
         assert_eq!(
-            empty_words(&CoverageStatus::Failed("no")),
+            empty_words(&CoverageStatus::Failed("no".into())),
             ("Coverage cannot run", "no")
         );
     }

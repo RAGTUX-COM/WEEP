@@ -158,12 +158,7 @@ impl Side {
     }
 }
 
-/// The tools a panel can show, Fleet's names. The seven Fleet lacks are
-/// M9's (`rust_tools.rs`: Call Hierarchy, Cargo, Coverage, Disassembly,
-/// Memory, Parallel Stacks, Tests), named in WEEP's own words. Build Output and
-/// Preview have no content yet and show their name; Problems is M12's
-/// (`problems_tool.rs`). M10 adds
-/// Snapshots (`snapshots_tool.rs`) and Fleet's devkit Gallery (`gallery_tool.rs`).
+/// The tools a panel can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     /// M12: the workspace's bookmarks (`bookmarks_tool.rs`); WEEP's own.

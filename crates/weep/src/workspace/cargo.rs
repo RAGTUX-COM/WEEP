@@ -382,24 +382,38 @@ pub(super) struct Read {
 struct ImportError {
     manifest: String,
     message: SharedString,
+    display: SharedString,
     retained: bool,
+}
+
+impl ImportError {
+    fn new(root: &Path, manifest: &Path, message: String, retained: bool) -> Self {
+        let display = message.replace(&format!("{}/", root.display()), "");
+        #[cfg(windows)]
+        let display = display.replace(&format!("{}\\", root.display()), "");
+        let message = SharedString::from(message);
+        let display = if display == message.as_ref() {
+            message.clone()
+        } else {
+            display.into()
+        };
+        Self {
+            manifest: project_title(root, manifest),
+            message,
+            display,
+            retained,
+        }
+    }
 }
 
 /// Where the tool stands after a read, and what to say of it: the first
 /// error (with paths in the workspace read short) while nothing else is
 /// said, and the manifests the limit left out.
-fn read_status(
-    workspace: &Path,
-    errors: &[ImportError],
-    unread: usize,
-) -> (Option<String>, Vec<String>) {
-    let root = workspace.display();
-    let error = errors.first().map(|failure| {
-        let short = failure.message.replace(&format!("{root}/"), "");
-        #[cfg(windows)]
-        let short = short.replace(&format!("{root}\\"), "");
-        short
-    });
+fn read_status(errors: &[ImportError], unread: usize) -> (BuildStatus, Vec<String>) {
+    let status = match errors.first() {
+        Some(error) => BuildStatus::Failed(error.display.clone()),
+        None => BuildStatus::Ready,
+    };
     let mut notes = Vec::new();
     if unread > 0 {
         let s = if unread == 1 { "" } else { "s" };
@@ -407,13 +421,7 @@ fn read_status(
             "{unread} more manifest{s} not read (the first {PROJECT_LIMIT} of a build tool are)"
         ));
     }
-    (error, notes)
-}
-
-/// An error's text for a view that keeps `&'static str` (the empty tool's
-/// words): leaked, once per error.
-fn leak(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
+    (status, notes)
 }
 
 /// The build tools' manifests among the files of the root folder itself
@@ -674,11 +682,12 @@ impl Workspace {
                         let previous = before.iter().find(|(old, tool)| {
                             tool.id == one.tool.id && old.project.root() == dir
                         });
-                        self.cargo.errors.push(ImportError {
-                            manifest: project_title(&self.root, &manifest),
-                            message: e.into(),
-                            retained: previous.is_some(),
-                        });
+                        self.cargo.errors.push(ImportError::new(
+                            &self.root,
+                            &manifest,
+                            e,
+                            previous.is_some(),
+                        ));
                         if let Some((old, tool)) = previous {
                             self.cargo.model.projects.push(old.clone());
                             self.cargo.tools.push(tool.clone());
@@ -720,12 +729,7 @@ impl Workspace {
                 self.cargo.tools.push(one.tool.clone());
             }
         }
-        let (error, notes) = read_status(&self.root, &self.cargo.errors, unread);
-        self.cargo.model.status = match error {
-            Some(e) => BuildStatus::Failed(leak(e)),
-            None => BuildStatus::Ready,
-        };
-        self.cargo.read_notes = notes;
+        (self.cargo.model.status, self.cargo.read_notes) = read_status(&self.cargo.errors, unread);
         self.push_build_model(cx);
     }
 
@@ -1032,7 +1036,7 @@ impl Workspace {
             .collect();
         let anchor = coverage_anchor(&candidates, &self.root);
         let Some((tool, coverer, project, output, part)) = self.coverage_target(anchor, cx) else {
-            self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL), cx);
+            self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL.into()), cx);
             return;
         };
         let root = coverage_folder(&candidates, &self.root, &project, part);
@@ -1153,7 +1157,7 @@ impl Workspace {
                     tests_failed: coverage.tests_failed,
                 }
             }
-            Err(e) => CoverageStatus::Failed(leak(e)),
+            Err(e) => CoverageStatus::Failed(e),
         };
         let measured = matches!(
             status,
@@ -1574,41 +1578,45 @@ mod tests {
         assert_eq!(project_title(w, Path::new("/elsewhere")), "/elsewhere");
     }
 
-    fn import_error(message: &'static str) -> ImportError {
-        ImportError {
-            manifest: "app/Cargo.toml".into(),
-            message: message.into(),
-            retained: false,
-        }
-    }
-
     #[test]
     #[cfg(windows)]
     fn import_errors_show_workspace_paths_with_native_separators() {
         let message = r"failed: C:\src\project\app\Cargo.toml";
-        let errors = [import_error(message)];
-        let (error, _) = read_status(Path::new(r"C:\src\project"), &errors, 0);
-        assert_eq!(error.as_deref(), Some(r"failed: app\Cargo.toml"));
-        assert_eq!(errors[0].message.as_ref(), message);
+        let root = Path::new(r"C:\src\project");
+        let error = ImportError::new(root, &root.join("app/Cargo.toml"), message.into(), false);
+        assert_eq!(error.display.as_ref(), r"failed: app\Cargo.toml");
+        assert_eq!(error.message.as_ref(), message);
     }
 
     #[test]
     fn a_read_says_its_first_error_and_what_it_left() {
         let w = Path::new("/w");
-        assert_eq!(read_status(w, &[], 0), (None, Vec::new()));
+        assert_eq!(read_status(&[], 0), (BuildStatus::Ready, Vec::new()));
         let errors = vec![
-            import_error("error: failed to parse manifest at `/w/app/Cargo.toml`"),
-            import_error("second"),
+            ImportError::new(
+                w,
+                &w.join("app/Cargo.toml"),
+                "error: failed to parse manifest at `/w/app/Cargo.toml`".into(),
+                false,
+            ),
+            ImportError::new(
+                w,
+                &w.join("web/package.json"),
+                "/w/web/package.json: second".into(),
+                false,
+            ),
         ];
-        let (error, notes) = read_status(w, &errors, 2);
+        let (status, notes) = read_status(&errors, 2);
         assert_eq!(
-            error.as_deref(),
-            Some("error: failed to parse manifest at `app/Cargo.toml`")
+            status,
+            BuildStatus::Failed("error: failed to parse manifest at `app/Cargo.toml`".into())
         );
+        assert_eq!(errors[1].display.as_ref(), "web/package.json: second");
+        assert_eq!(errors[1].message.as_ref(), "/w/web/package.json: second");
         assert_eq!(
             notes,
             ["2 more manifests not read (the first 8 of a build tool are)"]
         );
-        assert!(read_status(w, &[], 1).1[0].starts_with("1 more manifest not"));
+        assert!(read_status(&[], 1).1[0].starts_with("1 more manifest not"));
     }
 }

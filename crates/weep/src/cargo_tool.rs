@@ -54,9 +54,7 @@ pub enum BuildStatus {
     #[default]
     NoManifest,
     Loading,
-    /// Reading failed: the build tool's words (leaked once per error, for
-    /// the empty tool's `&'static str`).
-    Failed(&'static str),
+    Failed(SharedString),
     Ready,
 }
 
@@ -292,22 +290,22 @@ pub fn fixed(text: &Cow<'static, str>) -> &'static str {
 }
 
 /// The tool with nothing to show.
-fn nothing(words: &Words) -> EmptyState {
+fn nothing(words: &Words) -> EmptyState<SharedString> {
     EmptyState {
         icon: fixed(&words.icon),
         glyph: fixed(&words.glyph),
         title: fixed(&words.name),
-        description: fixed(&words.empty),
+        description: words.empty.clone().into(),
         button: None,
     }
 }
 
-fn failed(words: &Words, error: &'static str) -> EmptyState {
+fn failed(words: &Words, error: &SharedString) -> EmptyState<SharedString> {
     EmptyState {
         icon: fixed(&words.icon),
         glyph: fixed(&words.glyph),
         title: fixed(&words.failed),
-        description: error,
+        description: error.clone(),
         button: Some(EmptyButton {
             id: "cargo-refresh-empty",
             label: "Refresh",
@@ -1494,7 +1492,9 @@ mod tests {
         );
         // The empty tool speaks with the build tool's words.
         assert_eq!(nothing(&words).title, "Cargo");
-        assert_eq!(failed(&words, "x").title, "cargo metadata failed");
+        let failure = failed(&words, &"invalid manifest".into());
+        assert_eq!(failure.title, "cargo metadata failed");
+        assert_eq!(failure.description.as_ref(), "invalid manifest");
         assert_eq!(nothing(&NO_TOOL).title, "Build");
     }
 }
