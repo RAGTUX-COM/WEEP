@@ -17,6 +17,7 @@ use file_row::file_caption;
 pub(crate) use file_row::{show_revert, status_mark};
 pub(crate) use staging::IndexEdit;
 mod history_details;
+mod history_filters;
 use crate::assets::{file_icon, icon};
 use crate::checkbox::{checkbox, CheckState};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
@@ -2822,107 +2823,6 @@ impl Render for HistoryTool {
             cx,
         );
         self.reveal_pending = pending;
-        let scope: SharedString = match &self.file {
-            Some(f) => f
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-                .into(),
-            None => self
-                .repo
-                .as_ref()
-                .map(|r| git_root_label(&r.root))
-                .unwrap_or_default()
-                .into(),
-        };
-        // A chip (M10 git pass, history-01..04): the label in
-        // `text.tertiary`, the chevron in `icon.primary`; while its menu is
-        // open a `ghostButton.off.background.hovered` box and the chevron up.
-        let open_chip = self.open_chip;
-        let chip_bounds = self.chip_bounds.clone();
-        let chip_focus = self.chip_focus.clone();
-        let chip = |which: HistoryChip, id: &'static str, label: SharedString| {
-            let entity = entity.clone();
-            let press = entity.clone();
-            let open = open_chip == Some(which);
-            let bounds = chip_bounds.clone();
-            let handle = &chip_focus[which as usize];
-            let focused = handle.is_focused(window);
-            let chip = div()
-                .id(id)
-                .relative()
-                .h(px(m.history_chip_height))
-                .min_w(px(m.history_chip_pad_left
-                    + m.history_chip_pad_right
-                    + m.history_chip_icon_gap
-                    + m.icon_size
-                    + 2. * m.ui_font_size))
-                .when(which == HistoryChip::Scope, |d| {
-                    d.max_w(px(m.history_scope_max_width))
-                })
-                .pl(px(m.history_chip_pad_left))
-                .pr(px(m.history_chip_pad_right))
-                .flex()
-                .items_center()
-                .gap(px(m.history_chip_icon_gap))
-                .rounded(px(m.history_chip_radius))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_color(theme.text_tertiary)
-                .cursor_pointer()
-                .when(open, |d| d.bg(theme.ghost_hovered))
-                .on_click(move |event, _, cx| {
-                    entity.update(cx, |this, cx| {
-                        let at = this.menu_anchor(which, cx).unwrap_or(event.position());
-                        cx.emit(HistoryToolEvent::Chip(which, at));
-                    });
-                })
-                .child(
-                    gpui::canvas(
-                        move |b, _, _| {
-                            let mut all = bounds.get();
-                            all[which as usize] = b;
-                            bounds.set(all);
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(crate::label::fitted(label)),
-                )
-                .child(div().flex_shrink_0().child(icon(
-                    if open {
-                        "expui/general/chevronUp"
-                    } else {
-                        "expui/general/chevronDown"
-                    },
-                    m.icon_size,
-                    theme.icon_primary,
-                )));
-            focus_cycle::ring(
-                focus_cycle::stop(chip, handle, move |_, cx| {
-                    press.update(cx, |this, cx| this.press_chip(which, cx))
-                }),
-                focused,
-                m.history_chip_radius,
-                &theme,
-                &m,
-            )
-        };
-        let branch_label: SharedString = self.branch_text().to_owned().into();
-        let author_label: SharedString = self
-            .author
-            .as_ref()
-            .map(AuthorFilter::label)
-            .unwrap_or_else(|| "all users".to_string())
-            .into();
         let commits = crate::list::keys(
             div()
                 .id("history-commits")
@@ -2959,13 +2859,12 @@ impl Render for HistoryTool {
                     .mt(px(m.history_filter_gap))
                     .h(px(m.git_header_height))
                     .px(px(m.panel_pad_x + m.git_header_pad_x))
-                    .flex()
-                    .items_center()
-                    .gap(px(m.history_chip_gap))
                     .ml(px(m.history_chip_x))
-                    .child(chip(HistoryChip::Branch, "history-branch", branch_label))
-                    .child(chip(HistoryChip::Scope, "history-scope", scope))
-                    .child(chip(HistoryChip::Author, "history-author", author_label)),
+                    .child(gpui::container_query(move |size, window, cx| {
+                        entity.update(cx, |tool, cx| {
+                            tool.filter_row(size.width.into(), window, cx)
+                        })
+                    })),
             )
             .child(commits);
         git_panel(&theme)
