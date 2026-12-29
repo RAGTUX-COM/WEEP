@@ -52,26 +52,29 @@ impl FixLayout {
     /// Keep the action under the pointer when the language server sends its preview.
     pub fn preview(
         &self,
-        desired: Pixels,
+        desired: gpui::Size<Pixels>,
         one_line: Pixels,
         gap: Pixels,
     ) -> Option<Bounds<Pixels>> {
         let menu = self.menu;
         let view = self.view;
+        let preferred = desired.width.max(menu.size.width);
+        let desired = desired.height;
         let width = menu.size.width;
         let above = menu.top().min(self.anchor.top()) - view.top() - gap;
         let below = view.bottom() - menu.bottom().max(self.anchor.bottom()) - gap;
         let after = menu.top() >= self.anchor.bottom();
-        let left = menu.left() - gap - width;
+        let left = menu.left() - gap;
         let right = menu.right() + gap;
-        let beside = if left >= view.left() {
-            Some(left)
+        let beside = if left - width >= view.left() {
+            let width = preferred.min(left - view.left());
+            Some((left - width, width))
         } else if right + width <= view.right() {
-            Some(right)
+            Some((right, preferred.min(view.right() - right)))
         } else {
             None
         };
-        if let Some(x) = beside {
+        if let Some((x, width)) = beside {
             if self.anchor.size.height == px(0.) || desired > above.max(below) {
                 let height = desired.min(view.size.height);
                 let y = (menu.top() + gap).min(view.bottom() - height);
@@ -87,7 +90,9 @@ impl FixLayout {
         } else {
             view.top() + above - height
         };
-        Some(Bounds::new(point(menu.left(), y), size(width, height)))
+        let width = preferred.min(view.size.width);
+        let x = menu.left().min(view.right() - width);
+        Some(Bounds::new(point(x, y), size(width, height)))
     }
 }
 
@@ -112,9 +117,26 @@ mod tests {
         inside(view, layout.menu);
         assert_eq!(layout.menu.size.width, px(615.));
         assert_eq!(layout.menu.top(), caret.bottom());
-        let preview = layout.preview(px(46.), px(46.), px(12.)).unwrap();
+        let preview = layout
+            .preview(size(px(330.), px(46.)), px(46.), px(12.))
+            .unwrap();
         inside(view, preview);
         assert!(preview.top() > layout.menu.bottom());
+    }
+
+    #[test]
+    fn a_preview_can_use_the_space_beside_a_short_title() {
+        let view = rect(0., 0., 820., 380.);
+        let caret = rect(720., 120., 14., 40.);
+        let layout = FixLayout::place(view, caret, px(390.), 6, true, &Metrics::at(1.55));
+        for width in [190., 470., 1400.] {
+            let preview = layout
+                .preview(size(px(width), px(56.)), px(56.), px(15.))
+                .unwrap();
+            inside(view, preview);
+            assert_eq!(preview.size.width, px(width.clamp(390., 820.)));
+            assert_eq!(preview.right(), layout.menu.right());
+        }
     }
 
     #[test]
@@ -128,7 +150,8 @@ mod tests {
                     let layout = FixLayout::place(view, caret, px(1018.), 60, true, &m);
                     inside(view, layout.menu);
                     assert!((1..60).contains(&layout.page));
-                    if let Some(preview) = layout.preview(px(1000.), px(32. * zoom), px(10. * zoom))
+                    if let Some(preview) =
+                        layout.preview(size(px(800.), px(1000.)), px(32. * zoom), px(10. * zoom))
                     {
                         inside(view, preview);
                         assert!(

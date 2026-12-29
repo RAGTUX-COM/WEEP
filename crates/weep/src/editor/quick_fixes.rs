@@ -482,6 +482,15 @@ impl EditorView {
             )
             .child(
                 div()
+                    .id("quick-fix-toggle-preview")
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(theme.popup_text))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_quick_fixes_preview(&ShowQuickFixesPreview, window, cx);
+                    }))
                     .h(px(m.quick_fix_footer_height))
                     .flex_shrink_0()
                     .flex()
@@ -490,15 +499,20 @@ impl EditorView {
                     .bg(theme.popup_footer_bg)
                     .text_color(theme.popup_footer_text)
                     .whitespace_nowrap()
-                    .child(crate::label::fitted(footer)),
+                    .child(div().min_w_0().flex_1().child(crate::label::fitted(footer)))
+                    .when(popup.items.len() > layout.page, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .ml(px(m.quick_fix_row_pad_x))
+                                .child(format!("{}/{}", selected + 1, popup.items.len())),
+                        )
+                    }),
             );
         let mut out = vec![deferred(card).with_priority(1).into_any_element()];
         if let Some(lines) = preview {
             let frame = px(2. + 2. * m.quick_fix_preview_pad_y);
             let ph = frame + lh * lines.len() as f32;
-            let Some(rect) = layout.preview(ph, frame + lh, px(m.quick_fix_preview_gap)) else {
-                return out;
-            };
             let digits = lines
                 .iter()
                 .filter(|l| !l.heading)
@@ -506,6 +520,21 @@ impl EditorView {
                 .max()
                 .unwrap_or(1);
             let number_w = self.space_px * digits as f32;
+            let columns = lines
+                .iter()
+                .map(|line| line.text.chars().count())
+                .max()
+                .unwrap_or(0);
+            let content_w =
+                number_w + px(m.quick_fix_preview_number_gap) + self.space_px * columns as f32;
+            let desired = size(
+                content_w.ceil() + px(2. + 2. * m.quick_fix_preview_pad_x),
+                ph,
+            );
+            let Some(rect) = layout.preview(desired, frame + lh, px(m.quick_fix_preview_gap))
+            else {
+                return out;
+            };
             let rows: Vec<AnyElement> = lines
                 .iter()
                 .map(|line| {
@@ -525,6 +554,7 @@ impl EditorView {
                             .into_any_element();
                     }
                     div()
+                        .w(content_w)
                         .h(lh)
                         .flex_shrink_0()
                         .flex()
