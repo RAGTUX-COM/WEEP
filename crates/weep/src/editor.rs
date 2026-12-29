@@ -2670,6 +2670,10 @@ impl EditorView {
         self.with_buffer(cx, |c, _| c.selection.range())
     }
 
+    pub fn selection_counts(&mut self, cx: &App) -> (usize, usize) {
+        self.with_buffer(cx, |c, _| c.selection_counts())
+    }
+
     pub fn selected_text(&mut self, cx: &App) -> String {
         self.with_buffer(cx, |c, b| c.selected_text(b))
     }

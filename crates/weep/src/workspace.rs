@@ -6235,17 +6235,18 @@ impl Workspace {
         let mut right: Vec<SharedString> = Vec::new();
         if let Some(editor) = self.active_editor().cloned() {
             let nav_bar = Self::settings(cx).editor_show_nav_bar();
-            let carets = editor.update(cx, |e, cx| e.caret_count(cx));
-            let (path, title, crlf, caret, language, chain) = editor.update(cx, |e, cx| {
-                (
-                    e.path(cx),
-                    e.title(cx),
-                    e.uses_crlf(cx),
-                    e.cursor_position(cx),
-                    e.language(cx),
-                    if nav_bar { e.nav_chain(cx) } else { Vec::new() },
-                )
-            });
+            let (path, title, crlf, caret, (carets, selected), language, chain) =
+                editor.update(cx, |e, cx| {
+                    (
+                        e.path(cx),
+                        e.title(cx),
+                        e.uses_crlf(cx),
+                        e.cursor_position(cx),
+                        e.selection_counts(cx),
+                        e.language(cx),
+                        if nav_bar { e.nav_chain(cx) } else { Vec::new() },
+                    )
+                });
             if let Some(path) = &path {
                 crumbs.extend(path_crumbs(path, &self.root).into_iter().map(Into::into));
             } else {
@@ -6256,13 +6257,15 @@ impl Workspace {
             crumbs.extend(chain.into_iter().map(SharedString::from));
             // Fleet's order: line ending, caret, encoding, language (Windows probe).
             right.push(if crlf { "CRLF".into() } else { "LF".into() });
-            // M10: several carets show their count instead (the forms probe's
-            // `snippets-js-linked-tabstops.png`: "2 carets").
-            right.push(if carets > 1 {
-                format!("{carets} carets").into()
+            let mut position = if carets > 1 {
+                format!("{carets} carets")
             } else {
-                format!("{}:{}", caret.row + 1, caret.column + 1).into()
-            });
+                format!("{}:{}", caret.row + 1, caret.column + 1)
+            };
+            if selected > 0 && tui.is_none() {
+                position.push_str(&format!(" ({selected} selected)"));
+            }
+            right.push(position.into());
             // Only UTF-8 text opens (`document_for`), so the encoding is fixed.
             right.push("UTF-8".into());
             right.push(
@@ -6338,7 +6341,7 @@ impl Workspace {
                         if i > 0 {
                             parts.push(sep(theme));
                         }
-                        parts.push(div().child(c));
+                        parts.push(div().min_w_0().truncate().child(c));
                         parts
                     })),
             )
@@ -6347,6 +6350,10 @@ impl Workspace {
             .child(div().flex_1().min_w(px(m.status_gap)))
             .child(
                 div()
+                    .id("status-items")
+                    .max_w_full()
+                    .overflow_x_scroll()
+                    .whitespace_nowrap()
                     .flex()
                     .flex_shrink_0()
                     .items_center()
@@ -6368,18 +6375,25 @@ impl Workspace {
                             .child(status.text)
                     }))
                     .children(right.into_iter().enumerate().map(|(i, t)| {
-                        // The line ending opens `editor/change-line-endings`.
-                        let entity = entity.clone();
-                        div()
+                        let item = div()
                             .id(ElementId::NamedInteger("status".into(), i as u64))
-                            .when(i == 0, |d| {
-                                d.cursor_pointer().on_click(move |_, window, cx| {
-                                    entity.update(cx, |this, cx| {
-                                        this.change_line_endings(&ChangeLineEndings, window, cx)
-                                    })
-                                })
-                            })
-                            .child(t)
+                            .flex_shrink_0()
+                            .child(t);
+                        match i {
+                            0 => item
+                                .cursor_pointer()
+                                .tooltip(Tooltip::action("editor/change-line-endings"))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.change_line_endings(&ChangeLineEndings, w, cx)
+                                })),
+                            1 => item
+                                .cursor_pointer()
+                                .tooltip(Tooltip::action("goto/line"))
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.goto_line(&GotoLine, w, cx)),
+                                ),
+                            _ => item,
+                        }
                     }))
                     // M10: the toolchain in use at the right end, after the
                     // language (the forms probe: "JavaScript Node.js

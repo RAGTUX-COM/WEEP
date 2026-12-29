@@ -29,6 +29,16 @@ pub struct Tooltip {
 }
 
 impl Tooltip {
+    pub fn action(id: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        move |window, cx| {
+            let title = crate::keymap::action_title(id);
+            match crate::keymap::hint_for(cx, id) {
+                Some(key) => Self::with_shortcut(title, key)(window, cx),
+                None => Self::text(title)(window, cx),
+            }
+        }
+    }
+
     /// A builder for `.tooltip(...)`: a line of text, or several where it is
     /// longer than the box is wide (a tab's full path, as Fleet wraps it).
     pub fn text(title: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {

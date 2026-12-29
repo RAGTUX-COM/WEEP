@@ -652,6 +652,17 @@ impl Cursor {
             .collect()
     }
 
+    /// Number of carets and selected characters, excluding gaps between ranges.
+    pub fn selection_counts(&self) -> (usize, usize) {
+        let chars = self
+            .extra
+            .iter()
+            .fold(self.selection.range().len(), |n, e| {
+                n + e.selection.range().len()
+            });
+        (1 + self.extra.len(), chars)
+    }
+
     pub fn has_multiple(&self) -> bool {
         !self.extra.is_empty()
     }
@@ -3258,6 +3269,16 @@ mod tests {
             .collect();
         e.cursor.set_selections(&e.buffer, selections, 0);
         e
+    }
+
+    #[test]
+    fn selection_counts_include_empty_carets_but_only_selected_characters() {
+        let mut e = selected("    ф\nβ🍎\nabc", &[(5, 4), (6, 8), (10, 10)]);
+        assert_eq!(e.cursor.selection_counts(), (3, 3));
+        e.cursor.clear_extra();
+        assert_eq!(e.cursor.selection_counts(), (1, 1));
+        e.select(0, 0);
+        assert_eq!(e.cursor.selection_counts(), (1, 0));
     }
 
     #[test]
