@@ -617,9 +617,7 @@ impl EditorView {
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
                 this.corner_hover.1 = *over;
                 if *over {
-                    this.problem_hovered = None;
-                    this.typo_hovered = None;
-                    this.problem_tooltip_shown = false;
+                    this.hide_problem_hover();
                 }
                 this.corner_close_later(cx);
                 cx.notify();

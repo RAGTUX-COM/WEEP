@@ -2137,7 +2137,7 @@ impl Workspace {
                 | EditorEvent::ProblemFixes(_)
                 | EditorEvent::ApplyProblemFix { .. }
                 | EditorEvent::QuickFixPreview { .. }
-                | EditorEvent::ApplyQuickFix { .. }
+                | EditorEvent::ApplyQuickFix(_)
                 | EditorEvent::ResolveCompletion(_)
                 | EditorEvent::CodeVision { .. }
                 | EditorEvent::Rename(_)

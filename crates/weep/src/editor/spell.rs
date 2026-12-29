@@ -18,7 +18,7 @@
 //! typing's, so Ctrl+Z gives back the word as typed and the next Ctrl+Z
 //! the typing.
 
-use super::quick_fixes::{FixAnchor, FixSource};
+use super::quick_fixes::{FixAnchor, FixSource, QuickFixPopup};
 use super::EditorView;
 use crate::document::{Severity, SpellKind};
 use gpui::Context;
@@ -160,7 +160,8 @@ impl EditorView {
             word,
             suggestions,
         });
-        self.show_quick_fixes(header, items, FixAnchor::Char(at), FixSource::Spelling, cx);
+        let popup = QuickFixPopup::new(header, items, FixAnchor::Char(at), FixSource::Spelling);
+        self.show_quick_fixes(popup, cx);
         true
     }
 

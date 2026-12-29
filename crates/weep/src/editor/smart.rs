@@ -136,7 +136,7 @@ pub struct SignaturePopup {
 
 /// How long a documentation card with a link stays after the pointer left
 /// its symbol, for the pointer to reach the card (an estimate).
-const HOVER_LINGER: Duration = Duration::from_millis(300);
+pub(super) const HOVER_LINGER: Duration = Duration::from_millis(300);
 
 pub struct HoverPopup {
     pub(super) lines: Vec<Line>,
@@ -313,6 +313,7 @@ pub struct SmartState {
     /// hovered one, with the actions behind them.
     fixes: ProblemFixes,
     pub(super) quick_fixes: Option<super::quick_fixes::QuickFixPopup>,
+    pub(super) fix_serial: u64,
     /// The typo the quick fixes popup is about, when it lists spelling fixes.
     pub(super) spell_fix: Option<super::spell::SpellFix>,
     /// The hovered typo's range, word and suggestions, for its card.
@@ -359,6 +360,37 @@ pub struct SmartState {
 }
 
 impl SmartState {
+    pub(super) fn dismiss_quick_fixes(&mut self) -> bool {
+        self.fix_serial += 1;
+        self.quick_fixes.take().is_some()
+    }
+
+    fn sync_fixes(
+        &mut self,
+        problems: &[Problem],
+        expanded: Option<usize>,
+        hovered: Option<usize>,
+    ) -> Vec<FixKey> {
+        let mut wanted = Vec::new();
+        if let Some(quick_fixes::FixSource::Problem(ix)) =
+            self.quick_fixes.as_ref().map(|q| q.source)
+        {
+            match self.fixes.current(ix, problems) {
+                Some(answer) => wanted.push(answer.key.clone()),
+                None => self.quick_fixes = None,
+            }
+        }
+        for index in [expanded, hovered].into_iter().flatten() {
+            if wanted.iter().any(|key| key.index == index) {
+                continue;
+            }
+            if let Some(key) = FixKey::of(problems, index) {
+                wanted.push(key);
+            }
+        }
+        self.fixes.want(wanted)
+    }
+
     fn selected_completion(&self) -> Option<&Candidate> {
         self.completion.as_ref()?.selected_item()
     }
@@ -405,6 +437,12 @@ impl FixKey {
             range: p.range.clone(),
             message: p.message.clone(),
         })
+    }
+
+    fn matches(&self, problems: &[Problem]) -> bool {
+        problems
+            .get(self.index)
+            .is_some_and(|p| p.range == self.range && p.message == self.message)
     }
 
     /// The problem's chars, which its fixes are asked for.
@@ -482,7 +520,7 @@ impl ProblemFixes {
         fixes: Vec<Fix>,
         problems: &[crate::document::Problem],
     ) -> bool {
-        if !self.asked.contains(&key) || FixKey::of(problems, key.index).as_ref() != Some(&key) {
+        if !self.asked.contains(&key) || !key.matches(problems) {
             return false;
         }
         self.serial += 1;
@@ -496,9 +534,27 @@ impl ProblemFixes {
         true
     }
 
+    fn answer_at(&self, index: usize) -> Option<&Answered> {
+        self.answered.iter().find(|a| a.key.index == index)
+    }
+
     fn titles(&self, index: usize) -> Option<&Vec<String>> {
-        let answered = self.answered.iter().find(|a| a.key.index == index)?;
-        Some(&answered.titles)
+        Some(&self.answer_at(index)?.titles)
+    }
+
+    fn current(&self, index: usize, problems: &[Problem]) -> Option<&Answered> {
+        self.answer_at(index).filter(|a| a.key.matches(problems))
+    }
+
+    fn selection(&self, problem: usize, fix: usize, problems: &[Problem]) -> Option<EditorEvent> {
+        let answer = self.current(problem, problems)?;
+        answer.titles.get(fix)?;
+        if answer.fixes.is_empty() {
+            return Some(EditorEvent::ApplyProblemFix { problem, fix });
+        }
+        Some(EditorEvent::ApplyQuickFix(Box::new(
+            answer.fixes.get(fix)?.clone(),
+        )))
     }
 
     /// Row `item` of problem `index`'s fixes, when `problems` still have
@@ -509,10 +565,7 @@ impl ProblemFixes {
         item: usize,
         problems: &[crate::document::Problem],
     ) -> Option<(FixStamp, Fix)> {
-        let answered = self.answered.iter().find(|a| a.key.index == index)?;
-        if FixKey::of(problems, index).as_ref() != Some(&answered.key) {
-            return None;
-        }
+        let answered = self.current(index, problems)?;
         let stamp = FixStamp {
             key: answered.key.clone(),
             serial: answered.serial,
@@ -843,6 +896,13 @@ impl EditorView {
         }
     }
 
+    /// Capture the action before closing the menu can discard its answer.
+    pub(super) fn apply_problem_fix(&mut self, problem: usize, fix: usize, cx: &mut Context<Self>) {
+        if let Some(event) = self.smart.fixes.selection(problem, fix, &self.problems(cx)) {
+            cx.emit(event);
+        }
+    }
+
     /// Row `item` of the fixes of the problem at index `problem`, when it
     /// is still the problem they were asked for.
     pub fn problem_fix(
@@ -892,6 +952,7 @@ impl EditorView {
             this.helix_flush(cx);
             this.close_status(cx);
             this.close_quick_fixes(cx);
+            this.hide_problem_hover();
             this.smart.away = true;
             this.smart.auto_epoch += 1;
             if this.smart.completion.is_some() || this.smart.signature.is_some() {
@@ -905,10 +966,11 @@ impl EditorView {
     }
 
     pub fn close_smart_popups(&mut self, cx: &mut Context<Self>) {
+        self.hide_problem_hover();
         self.smart.completion = None;
         self.smart.signature = None;
         self.smart.hover = None;
-        self.smart.quick_fixes = None;
+        self.smart.dismiss_quick_fixes();
         cx.notify();
     }
 
@@ -980,8 +1042,13 @@ impl EditorView {
         if self.close_status(cx) || self.close_macro_expansion(cx) {
             return;
         }
-        // M10: the quick fixes popup.
         if self.close_quick_fixes(cx) {
+            return;
+        }
+        if self.problem_tooltip_shown {
+            self.hide_problem_hover();
+            self.smart.hover = None;
+            cx.notify();
             return;
         }
         // A Markdown table's toolbar (`editor/md_table.rs`).
@@ -1197,14 +1264,16 @@ impl EditorView {
     /// popup still waiting (Fleet's: Ctrl+Z on the typed prefix took it and
     /// the popup, `fixes/c4041.png`).
     pub(super) fn smart_after_history(&mut self) {
-        self.smart.quick_fixes = None;
+        self.hide_problem_hover();
+        self.smart.dismiss_quick_fixes();
         self.smart.completion = None;
         self.smart.auto_epoch += 1;
     }
 
     pub(super) fn smart_after_edit(&mut self, cx: &mut Context<Self>) {
+        self.hide_problem_hover();
         self.smart.hover = None;
-        self.smart.quick_fixes = None;
+        self.smart.dismiss_quick_fixes();
         // M9: the expansion was of the text before the edit.
         self.macro_expansion = None;
         if self.smart.completion.is_some() {
@@ -1224,7 +1293,8 @@ impl EditorView {
     }
 
     pub(super) fn smart_after_move(&mut self, cx: &mut Context<Self>) {
-        self.smart.quick_fixes = None;
+        self.hide_problem_hover();
+        self.smart.dismiss_quick_fixes();
         if self.smart.hover.as_ref().is_some_and(|h| !h.from_mouse) {
             self.smart.hover = None;
         }
@@ -1479,27 +1549,11 @@ impl EditorView {
         if !self.smart.on && self.smart.completion.is_none() && !self.quick_fixes_open() {
             return out;
         }
-        // The expanded problem's fixes are fetched once per problem, and
-        // again when the problem at its index is another one; M10: the
-        // hovered problem's too, for its card's links.
-        let expanded = self.expanded_problem(cx);
-        let problems = self.problems(cx);
-        let mut wanted: Vec<FixKey> = expanded
-            .and_then(|ix| FixKey::of(&problems, ix))
-            .into_iter()
-            .collect();
-        if self.problem_tooltip_shown {
-            if let Some(key) = self
-                .problem_hovered
-                .and_then(|ix| FixKey::of(&problems, ix))
-            {
-                if !wanted.contains(&key) {
-                    wanted.push(key);
-                }
-            }
-        }
         if self.smart.on {
-            for key in self.smart.fixes.want(wanted) {
+            let expanded = self.expanded_problem(cx);
+            let hovered = self.problem_hovered.filter(|_| self.problem_tooltip_shown);
+            let problems = self.problems(cx);
+            for key in self.smart.sync_fixes(&problems, expanded, hovered) {
                 cx.emit(EditorEvent::ProblemFixes(key.index));
             }
         }
@@ -3357,6 +3411,56 @@ mod nav_chain_tests {
         // first's fixes are not applied to it.
         let after = [problem(31..37, "missing")];
         assert!(fixes.fix(0, 0, &after).is_none());
+    }
+
+    #[test]
+    fn all_fixes_keeps_the_action_when_its_hover_card_closes() {
+        use super::{FixKey, SmartState};
+        use crate::editor::quick_fixes::{FixAnchor, FixSource, QuickFixPopup};
+
+        let mut smart = SmartState::default();
+        let problems = [problem(3..7, "missing")];
+        let key = FixKey::of(&problems, 0).unwrap();
+        assert_eq!(smart.sync_fixes(&problems, None, Some(0)), [key.clone()]);
+        smart.fixes.answer(
+            key,
+            vec!["Create".into()],
+            vec![fix(0, "Create")],
+            &problems,
+        );
+        smart.quick_fixes = QuickFixPopup::new(
+            None,
+            vec![("Create".into(), true)],
+            FixAnchor::Char(3),
+            FixSource::Problem(0),
+        );
+        assert!(smart.sync_fixes(&problems, None, None).is_empty());
+        assert!(smart.fixes.fix(0, 0, &problems).is_some());
+        assert!(smart.sync_fixes(&problems, Some(0), Some(0)).is_empty());
+        smart.sync_fixes(&[problem(3..7, "other")], None, None);
+        assert!(smart.quick_fixes.is_none());
+        assert!(smart.fixes.titles(0).is_none());
+    }
+
+    #[test]
+    fn confirming_a_fix_keeps_the_chosen_command_until_dispatch() {
+        use super::{EditorEvent, FixKey, ProblemFixes};
+        let problems = [problem(3..7, "missing")];
+        let key = FixKey::of(&problems, 0).unwrap();
+        let mut fixes = ProblemFixes::default();
+        fixes.want(vec![key.clone()]);
+        fixes.answer(
+            key,
+            vec!["Create".into()],
+            vec![fix(3, "Create")],
+            &problems,
+        );
+        assert!(fixes.selection(0, 0, &[problem(3..7, "moved")]).is_none());
+        let Some(EditorEvent::ApplyQuickFix(action)) = fixes.selection(0, 0, &problems) else {
+            panic!("no command");
+        };
+        fixes.want(Vec::new());
+        assert_eq!((action.server, title(&action)), (3, "Create"));
     }
 
     #[test]

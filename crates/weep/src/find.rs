@@ -245,8 +245,10 @@ impl FindBar {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        let (selected, origin) =
-            editor.update(cx, |e, cx| (e.selected_text(cx), e.selection_range(cx)));
+        let (selected, origin) = editor.update(cx, |e, cx| {
+            e.close_smart_popups(cx);
+            (e.selected_text(cx), e.selection_range(cx))
+        });
         // Fleet's find opens without the replace row even after replace
         // was used; an open bar keeps it.
         self.replace_shown = with_replace || (self.is_open() && self.replace_shown);

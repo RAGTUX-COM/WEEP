@@ -157,17 +157,11 @@ pub enum EditorEvent {
     Accepted {
         command: Option<weep_lsp::lsp_types::Command>,
     },
-    /// M10 (`editor/problems.rs`): the quick fixes popup asks for the
-    /// preview of one of its fixes, or applies one of the fixes at the caret
-    /// (a problem's own go through `ApplyProblemFix`); the problems widget's
-    /// sliders button asks for its "Sort by" menu at a window point.
     QuickFixPreview {
         source: quick_fixes::FixSource,
         item: usize,
     },
-    ApplyQuickFix {
-        item: usize,
-    },
+    ApplyQuickFix(Box<smart::Fix>),
     ProblemsSortMenu {
         at: Point<Pixels>,
     },
@@ -1469,7 +1463,7 @@ pub struct EditorView {
     typo_hovered: Option<Range<usize>>,
     hover_position: Point<Pixels>,
     problem_tooltip_shown: bool,
-    hover_epoch: u64,
+    problem_card: crate::list::Anchor,
     hover_task: Option<Task<()>>,
     /// M7: Smart Mode's popups (completion, parameter info, documentation)
     /// and what the workspace told the view about its server.
@@ -1693,7 +1687,7 @@ impl EditorView {
             typo_hovered: None,
             hover_position: Point::default(),
             problem_tooltip_shown: false,
-            hover_epoch: 0,
+            problem_card: crate::list::Anchor::default(),
             hover_task: None,
             smart: smart::SmartState::default(),
             scroll_rest: Point::default(),
@@ -1939,6 +1933,13 @@ impl EditorView {
             .offset(&self.map, y, position.x, include_end)
     }
 
+    fn hide_problem_hover(&mut self) {
+        self.hover_task = None;
+        self.problem_hovered = None;
+        self.typo_hovered = None;
+        self.problem_tooltip_shown = false;
+    }
+
     /// Tracks the problem under the pointer; its tooltip shows after
     /// `editor.hoverTooltipDelayMs`.
     fn hover_problem(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1960,19 +1961,32 @@ impl EditorView {
             _ => None,
         };
         if hovered == self.problem_hovered && typo == self.typo_hovered {
+            if self.problem_tooltip_shown {
+                self.hover_task = None;
+            }
+            return;
+        }
+        if self.problem_tooltip_shown && hovered.is_none() && typo.is_none() {
+            if self.hover_task.is_none() {
+                self.hover_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(smart::HOVER_LINGER).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.hide_problem_hover();
+                        cx.notify();
+                    });
+                }));
+            }
             return;
         }
         self.problem_hovered = hovered;
-        self.typo_hovered = typo.clone();
+        self.typo_hovered = typo;
         self.hover_position = position;
         self.problem_tooltip_shown = false;
-        self.hover_epoch += 1;
         self.hover_task = None;
-        if hovered.is_none() && typo.is_none() {
+        if hovered.is_none() && self.typo_hovered.is_none() {
             cx.notify();
             return;
         }
-        let epoch = self.hover_epoch;
         let delay = cx
             .global::<AppSettings>()
             .settings
@@ -1982,12 +1996,9 @@ impl EditorView {
                 .timer(Duration::from_millis(delay))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.hover_epoch == epoch
-                    && (this.problem_hovered.is_some() || this.typo_hovered.is_some())
-                {
-                    this.problem_tooltip_shown = true;
-                    cx.notify();
-                }
+                this.hover_task = None;
+                this.problem_tooltip_shown = true;
+                cx.notify();
             });
         }));
     }
@@ -2179,9 +2190,7 @@ impl EditorView {
                                 this.corner_hover.0 = *over;
                                 if *over {
                                     this.corner_open = true;
-                                    this.problem_hovered = None;
-                                    this.typo_hovered = None;
-                                    this.problem_tooltip_shown = false;
+                                    this.hide_problem_hover();
                                 }
                                 this.corner_close_later(cx);
                                 cx.notify();
@@ -4859,8 +4868,12 @@ impl EditorView {
             self.breakpoint_menu_row = None;
             cx.notify();
         }
-        self.hover_problem(position, cx);
-        self.smart_track_pointer(position, cx);
+        if self.problem_tooltip_shown && self.problem_card.bounds().contains(&position) {
+            self.hover_task = None;
+        } else if !self.quick_fixes_open() {
+            self.hover_problem(position, cx);
+            self.smart_track_pointer(position, cx);
+        }
     }
 
     /// The code vision entry above buffer row `row` under a window point,
@@ -4876,6 +4889,7 @@ impl EditorView {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.hide_problem_hover();
         if self.embed.is_some() && self.read_only && self.tm.cell.is_none() {
             // The host has already applied wheel sensitivity and smoothing.
             let step = if cfg!(target_os = "windows") {
@@ -5249,8 +5263,8 @@ impl EditorView {
                                 ))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.list_bg_hovered))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(EditorEvent::ApplyProblemFix { problem: ix, fix });
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.apply_problem_fix(ix, fix, cx);
                                 }))
                                 .into_any_element(),
                         );

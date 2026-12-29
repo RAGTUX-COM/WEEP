@@ -2,6 +2,7 @@
 
 mod layout;
 use super::problems::{one_line, severity_glyph_text, severity_icon, shadow, text_width};
+use super::smart::Fix;
 use super::{EditorEvent, EditorView};
 use crate::actions::ShowQuickFixesPreview;
 use crate::document::Severity;
@@ -15,11 +16,17 @@ use gpui::{
 use layout::FixLayout;
 use weep_lsp::preview::PreviewLine;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixRequest {
+    serial: u64,
+    version: u64,
+}
+
 /// Whose fixes a popup lists: the actions at the caret (Alt+Enter), or a
 /// problem's (its card's chevron, the hover's "All fixes...").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FixSource {
-    Caret,
+    Caret(FixRequest),
     Problem(usize),
     /// A typo's fixes (`editor/spell.rs`), applied by the view itself.
     Spelling,
@@ -43,6 +50,7 @@ pub struct QuickFixPopup {
     scroll: ScrollHandle,
     anchor: FixAnchor,
     pub(super) source: FixSource,
+    actions: Vec<Fix>,
     /// The preview of each item, once the workspace has worked it out
     /// (empty: nothing to show, a command's fix).
     previews: Vec<Option<Vec<PreviewLine>>>,
@@ -80,6 +88,31 @@ fn fix_row(items: &[(String, bool)], selected: usize, mv: Move, page: usize) -> 
 }
 
 impl QuickFixPopup {
+    pub(super) fn new(
+        header: Option<(Severity, String)>,
+        items: Vec<(String, bool)>,
+        anchor: FixAnchor,
+        source: FixSource,
+    ) -> Option<Self> {
+        if items.is_empty() {
+            return None;
+        }
+        let selected = items.iter().position(|(_, enabled)| *enabled).unwrap_or(0);
+        let n = items.len();
+        Some(Self {
+            header,
+            items,
+            selected,
+            page: 0,
+            scroll: ScrollHandle::new(),
+            anchor,
+            source,
+            actions: Vec::new(),
+            previews: vec![None; n],
+            asked: vec![false; n],
+        })
+    }
+
     fn set_page(&mut self, page: usize) {
         if self.page != page {
             self.page = page;
@@ -89,36 +122,63 @@ impl QuickFixPopup {
 }
 
 impl EditorView {
-    /// Opens the quick fixes popup (`quick-fixes`, a problem card's chevron).
-    pub fn show_quick_fixes(
+    pub fn begin_quick_fixes(&mut self, cx: &mut Context<Self>) -> FixRequest {
+        self.close_quick_fixes(cx);
+        self.fix_request(cx)
+    }
+
+    pub fn fix_request(&self, cx: &App) -> FixRequest {
+        FixRequest {
+            serial: self.smart.fix_serial,
+            version: self.version(cx),
+        }
+    }
+
+    pub fn show_caret_fixes(
         &mut self,
+        request: FixRequest,
         header: Option<(Severity, String)>,
-        items: Vec<(String, bool)>,
-        anchor: FixAnchor,
-        source: FixSource,
+        caret: usize,
+        actions: Vec<Fix>,
         cx: &mut Context<Self>,
     ) {
-        if items.is_empty() {
-            self.smart.quick_fixes = None;
-            cx.notify();
-            return;
-        }
-        let selected = items.iter().position(|(_, enabled)| *enabled).unwrap_or(0);
-        let n = items.len();
-        self.smart.completion = None;
-        self.smart.hover = None;
-        self.smart.quick_fixes = Some(QuickFixPopup {
+        let items = actions.iter().map(|f| (f.title(), f.enabled())).collect();
+        let popup = QuickFixPopup::new(
             header,
             items,
-            selected,
-            page: 0,
-            scroll: ScrollHandle::new(),
-            anchor,
-            source,
-            previews: vec![None; n],
-            asked: vec![false; n],
+            FixAnchor::Char(caret),
+            FixSource::Caret(request),
+        )
+        .map(|mut p| {
+            p.actions = actions;
+            p
         });
-        self.ask_quick_fix_preview(cx);
+        self.show_quick_fixes(popup, cx);
+    }
+
+    pub fn caret_fix(&mut self, request: FixRequest, item: usize, cx: &App) -> Option<&mut Fix> {
+        if self.fix_request(cx) != request {
+            return None;
+        }
+        let popup = self.smart.quick_fixes.as_mut()?;
+        popup.actions.get_mut(item)
+    }
+
+    pub(super) fn show_quick_fixes(
+        &mut self,
+        popup: Option<QuickFixPopup>,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(popup.as_ref().map(|p| p.source), Some(FixSource::Caret(_))) {
+            self.smart.dismiss_quick_fixes();
+        }
+        self.smart.quick_fixes = popup;
+        if self.quick_fixes_open() {
+            self.hide_problem_hover();
+            self.smart.completion = None;
+            self.smart.hover = None;
+            self.ask_quick_fix_preview(cx);
+        }
         cx.notify();
     }
 
@@ -137,7 +197,8 @@ impl EditorView {
         let titles = self.fix_titles(ix).cloned().unwrap_or_default();
         let header = header.then(|| (p.severity, one_line(&p.message)));
         let items = titles.into_iter().map(|t| (t, true)).collect();
-        self.show_quick_fixes(header, items, anchor, FixSource::Problem(ix), cx);
+        let popup = QuickFixPopup::new(header, items, anchor, FixSource::Problem(ix));
+        self.show_quick_fixes(popup, cx);
     }
 
     /// The preview of `item` of the open popup, if it is still the one asked.
@@ -157,7 +218,7 @@ impl EditorView {
     }
 
     pub fn close_quick_fixes(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.smart.quick_fixes.take().is_some() {
+        if self.smart.dismiss_quick_fixes() {
             cx.notify();
             return true;
         }
@@ -219,15 +280,16 @@ impl EditorView {
         if !popup.items.get(item).is_some_and(|(_, enabled)| *enabled) {
             return;
         }
-        let source = popup.source;
-        self.smart.quick_fixes = None;
-        match source {
-            FixSource::Caret => cx.emit(EditorEvent::ApplyQuickFix { item }),
-            FixSource::Spelling => self.apply_spelling_fix(item, cx),
-            FixSource::Problem(problem) => {
-                cx.emit(EditorEvent::ApplyProblemFix { problem, fix: item })
+        match popup.source {
+            FixSource::Caret(request) => {
+                if let Some(action) = self.caret_fix(request, item, cx).cloned() {
+                    cx.emit(EditorEvent::ApplyQuickFix(Box::new(action)));
+                }
             }
+            FixSource::Spelling => self.apply_spelling_fix(item, cx),
+            FixSource::Problem(problem) => self.apply_problem_fix(problem, item, cx),
         }
+        self.smart.dismiss_quick_fixes();
         cx.notify();
     }
 

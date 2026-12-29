@@ -1,7 +1,7 @@
 //! Problem cards, the widget's sort order and the controls for applying a fix.
 
 use super::quick_fixes::{FixAnchor, FixSource};
-use super::{EditorEvent, EditorView};
+use super::EditorView;
 use crate::document::{Problem, Severity};
 use crate::theme::{to_hsla, Metrics, Theme};
 use gpui::{
@@ -265,11 +265,7 @@ impl EditorView {
 
     // ---- the hover card ----------------------------------------------------------
 
-    /// The card the pointer resting on a problem shows (Fleet's, not a
-    /// tooltip): the icon and the message, with Smart Mode the primary fix
-    /// and "All fixes..." as links under it, and the documentation there
-    /// under a rule. Its left is the hovered char's, its top the row's
-    /// bottom; it keeps inside the editor.
+    /// Leave room for both actions even when the editor is in a narrow split.
     pub(super) fn render_problem_hover(
         &mut self,
         // None for a typo (`editor/spell.rs`): its fixes are the spelling rows.
@@ -286,17 +282,17 @@ impl EditorView {
             .offset_at_point(self.hover_position, cx)
             .unwrap_or(p.range.start);
         let b = self.char_bounds(offset, false, window, cx);
-        let typo_rows = match ix {
-            None => self.typo_hover_rows(cx),
-            Some(_) => Vec::new(),
+        let (primary, all_fixes) = match ix {
+            Some(ix) => (
+                self.fix_titles(ix)
+                    .and_then(|titles| titles.first().cloned()),
+                true,
+            ),
+            None => {
+                let rows = self.typo_hover_rows(cx);
+                (rows.first().cloned(), rows.len() > 1)
+            }
         };
-        let fixes = match ix {
-            Some(ix) => self.fix_titles(ix).cloned().unwrap_or_default(),
-            None => typo_rows.clone(),
-        };
-        let primary = fixes.first().cloned();
-        // Fleet's typo card with no suggestion: the dictionary's row alone.
-        let all_fixes = ix.is_some() || typo_rows.len() > 1;
         let docs = self
             .smart
             .hover
@@ -308,53 +304,55 @@ impl EditorView {
         let all_chord = crate::keymap::hint_for(cx, "quick-fixes");
         let font = f32::from(window.rem_size());
         let message: SharedString = one_line(&p.message).into();
-        // The width: the message or the links, whichever is wider.
-        let mut content = text_width(
-            &one_line(&p.message),
-            FontWeight::SEMIBOLD,
-            font,
-            theme,
-            window,
-        );
-        if let Some(primary) = &primary {
-            let mut links = text_width(primary, crate::theme::UI_LABEL_WEIGHT, font, theme, window);
-            if all_fixes {
-                links += px(m.problem_hover_link_gap)
-                    + text_width(
-                        "All fixes...",
-                        crate::theme::UI_LABEL_WEIGHT,
-                        font,
-                        theme,
-                        window,
-                    );
-            }
-            let chords = [&primary_chord, if all_fixes { &all_chord } else { &None }];
-            for chord in chords.into_iter().flatten() {
-                links += px(m.problem_hover_chord_gap)
-                    + text_width(chord, crate::theme::UI_LABEL_WEIGHT, font, theme, window);
-            }
-            content = content.max(links);
-        }
+        let viewport = window.viewport_size();
+        let margin = px(m.island_margin);
+        let max_width = px(m.smart_popup_max_width).min(viewport.width - 2. * margin);
         let lead = m.problem_hover_pad_x + m.icon_size + m.problem_hover_text_gap;
-        let width = (px(lead + m.problem_hover_pad_x + 2.) + content)
+        let padding = px(lead + m.problem_hover_pad_x + 2.);
+        let measure = |text: &str| {
+            text_width(text, crate::theme::UI_LABEL_WEIGHT, font, theme, window).ceil()
+        };
+        let message_w = text_width(&message, FontWeight::SEMIBOLD, font, theme, window).ceil();
+        let mut links_w = primary.as_deref().map(measure).unwrap_or_default();
+        if all_fixes && primary.is_some() {
+            links_w += px(m.problem_hover_link_gap).ceil() + measure("All fixes...");
+        }
+        let mut chords_w = px(0.);
+        for chord in [
+            primary_chord.as_ref(),
+            all_chord.as_ref().filter(|_| all_fixes),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            chords_w += px(m.problem_hover_chord_gap).ceil() + measure(chord);
+        }
+        let hints = primary.is_some() && links_w + chords_w + padding <= max_width;
+        if hints {
+            links_w += chords_w;
+        }
+        let width = (padding + message_w.max(links_w))
+            .ceil()
             .max(px(m.problem_hover_min_width))
-            .min(px(m.smart_popup_max_width))
-            .min(bounds.size.width);
-        let x = b.origin.x.min(bounds.size.width - width).max(px(0.));
-        let y = b.origin.y + lh;
+            .min(max_width);
+        let x = (bounds.left() + b.left())
+            .min(bounds.right() - width)
+            .max(margin);
+        let y = bounds.top() + b.top();
+        let target = gpui::Bounds::new(point(x, y), gpui::size(px(0.), lh));
+        let height = y.max(viewport.height - target.bottom()) - margin;
         let link = |id: &'static str, label: String, chord: Option<String>| {
             div()
                 .id(id)
                 .flex()
                 .items_center()
+                .min_w_0()
+                .text_color(theme.link)
+                .hover(|style| style.underline())
                 .gap(px(m.problem_hover_chord_gap))
                 .cursor_pointer()
-                .child(
-                    div()
-                        .text_color(theme.link)
-                        .child(SharedString::from(label)),
-                )
-                .children(chord.map(|c| {
+                .child(div().min_w_0().child(crate::label::fitted(label)))
+                .children(chord.filter(|_| hints).map(|c| {
                     div()
                         .text_color(theme.text_tertiary)
                         .child(SharedString::from(c))
@@ -368,25 +366,24 @@ impl EditorView {
                 .h(px(m.problem_hover_line))
                 .whitespace_nowrap()
                 .child(
-                    link("hover-fix", title, primary_chord.clone()).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.problem_tooltip_shown = false;
+                    link("hover-fix", title, primary_chord).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.focus_handle.focus(window, cx);
                             match ix {
-                                Some(ix) => cx.emit(EditorEvent::ApplyProblemFix {
-                                    problem: ix,
-                                    fix: 0,
-                                }),
+                                Some(ix) => this.apply_problem_fix(ix, 0, cx),
                                 None => this.apply_hovered_typo_fix(cx),
                             }
+                            this.hide_problem_hover();
                             cx.notify();
                         },
                     )),
                 )
                 .when(all_fixes, |d| {
                     d.child(
-                        link("hover-all-fixes", "All fixes...".into(), all_chord.clone()).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.problem_tooltip_shown = false;
+                        link("hover-all-fixes", "All fixes...".into(), all_chord)
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus_handle.focus(window, cx);
                                 match ix {
                                     Some(ix) => {
                                         let start =
@@ -402,18 +399,17 @@ impl EditorView {
                                     }
                                     None => this.show_hovered_typo_fixes(cx),
                                 }
-                            }),
-                        ),
+                            })),
                     )
                 })
         });
         let has_docs = docs.is_some();
-        div()
+        let card = div()
             .id("problem-hover")
-            .absolute()
-            .left(x)
-            .top(y)
             .w(width)
+            .max_h(height)
+            .child(self.problem_card.child())
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .occlude()
             .font(theme.ui_font.clone())
             .text_size(px(font))
@@ -423,12 +419,13 @@ impl EditorView {
             .border_color(theme.popup_border)
             .bg(theme.popup_bg)
             .shadow(shadow(theme, m))
-            .overflow_hidden()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .pl(px(m.problem_hover_pad_x))
                     .pr(px(m.problem_hover_pad_x))
                     .pt(px(m.problem_hover_pad_y))
@@ -466,14 +463,20 @@ impl EditorView {
                         div()
                             .px(px(m.problem_hover_pad_x + 1.))
                             .py(px(m.smart_popup_pad_y))
-                            .max_h(px(m.smart_popup_max_height))
-                            .overflow_hidden()
+                            .flex_shrink_0()
                             .flex()
                             .flex_col()
                             .children(Self::markup_lines(&lines, theme, m)),
                     )
-            })
-            .into_any_element()
+            });
+        gpui::deferred(
+            gpui::anchored()
+                .attach(target, gpui::Anchor::BottomLeft)
+                .snap_to_window_with_margin(margin)
+                .child(card),
+        )
+        .with_priority(1)
+        .into_any_element()
     }
 
     // ---- the expanded card -------------------------------------------------------
@@ -544,11 +547,8 @@ impl EditorView {
                                         "Apply Primary Quick Fix",
                                         chord,
                                     ))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(EditorEvent::ApplyProblemFix {
-                                            problem: ix,
-                                            fix: 0,
-                                        });
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_problem_fix(ix, 0, cx);
                                     }))
                                     .child(SharedString::from(first.clone())),
                             )
@@ -572,8 +572,9 @@ impl EditorView {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(colors.bg_hovered))
                                     .tooltip(crate::tooltip::Tooltip::text("All Fixes"))
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         entity.update(cx, |this, cx| {
+                                            this.focus_handle.focus(window, cx);
                                             if this.close_quick_fixes(cx) {
                                                 return;
                                             }
