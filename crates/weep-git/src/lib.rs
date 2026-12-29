@@ -236,6 +236,16 @@ pub enum HunkKind {
     Deleted,
 }
 
+impl HunkKind {
+    fn from_lengths(old: usize, new: usize) -> Self {
+        match (old, new) {
+            (_, 0) => Self::Deleted,
+            (0, _) => Self::Added,
+            _ => Self::Modified,
+        }
+    }
+}
+
 impl Repo {
     /// The file's changed lines against HEAD (index and work tree together,
     /// as Fleet's gutter marks them); an untracked file has none.
@@ -316,109 +326,65 @@ pub fn ops_from_hunks(hunks: &[Hunk], old_len: usize, new_len: usize) -> Option<
     (o == old_len).then_some(ops)
 }
 
+/// A patch adds a newline even to an unterminated line, then marks it
+/// with a separate `\ No newline…` line. Only a real LF can be part of CRLF.
+fn line_body(line: &str, terminated: bool) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    if terminated {
+        line.strip_suffix('\r').unwrap_or(line)
+    } else {
+        line
+    }
+}
+
 /// Parses the `@@ -a,b +c,d @@` lines of a unified diff with no context.
 pub fn parse_hunks(diff: &str) -> Vec<Hunk> {
-    let mut hunks: Vec<Hunk> = Vec::new();
-    for line in diff.lines() {
-        let Some(rest) = line.strip_prefix("@@ -") else {
-            if let Some(old) = line.strip_prefix('-') {
-                if !line.starts_with("---") {
-                    if let Some(h) = hunks.last_mut() {
-                        h.old.push(old.to_string());
-                    }
-                }
-            }
+    let mut hunks = Vec::new();
+    let mut lines = diff.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let Some((_, old_len, start, rows)) = parse_hunk_header(line.as_bytes()) else {
             continue;
         };
-        let Some((old, rest)) = rest.split_once(" +") else {
-            continue;
-        };
-        let Some((new, _)) = rest.split_once(" @@") else {
-            continue;
-        };
-        let range = |s: &str| -> Option<(usize, usize)> {
-            match s.split_once(',') {
-                Some((start, len)) => Some((start.parse().ok()?, len.parse().ok()?)),
-                None => Some((s.parse().ok()?, 1)),
-            }
-        };
-        let (Some((_, old_len)), Some((new_start, new_len))) = (range(old), range(new)) else {
-            continue;
-        };
-        let (kind, row, rows) = if new_len == 0 {
-            // `+c,0`: the lines were removed after line c (c is 0 at the top).
-            (HunkKind::Deleted, new_start, 0)
-        } else if old_len == 0 {
-            (HunkKind::Added, new_start - 1, new_len)
-        } else {
-            (HunkKind::Modified, new_start - 1, new_len)
-        };
+        let row = if rows == 0 { start } else { start - 1 };
+        let mut old = Vec::new();
+        while old.len() < old_len {
+            let Some(line) = lines.next_if(|s| s.starts_with('-')) else {
+                break;
+            };
+            let last = lines.peek().is_some_and(|s| s.starts_with("\\ "));
+            old.push(line_body(&line[1..], !last).to_owned());
+        }
         hunks.push(Hunk {
             row,
             rows,
-            kind,
-            old: Vec::new(),
+            kind: HunkKind::from_lengths(old_len, rows),
+            old,
         });
     }
     hunks
 }
 
-/// The changed runs of `new` against `old` (HEAD's text), as
-/// [`Repo::line_status`] reads them from git's own diff, without git: for a
-/// text with unsaved edits. Lines are compared without their line ends
-/// (a buffer holds none of a file's carriage returns); a text's last line
-/// break ends its last line, it starts no empty one.
+/// The gutter diff for unsaved edits. LF and CRLF compare equal, but
+/// the absence of a final newline changes the last line, as in Git.
 pub fn line_hunks(old: &str, new: &str) -> Vec<Hunk> {
-    fn lines(text: &str) -> Vec<&str> {
-        let mut lines: Vec<&str> = text
-            .split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
-            .collect();
-        if lines.last() == Some(&"") {
-            lines.pop();
-        }
-        lines
+    fn lines(text: &str) -> Vec<(&str, bool)> {
+        text.split_inclusive('\n')
+            .map(|line| {
+                let terminated = line.ends_with('\n');
+                (line_body(line, terminated), terminated)
+            })
+            .collect()
     }
     let (old, new) = (lines(old), lines(new));
-    let mut hunks: Vec<Hunk> = Vec::new();
-    // The run being gathered: the removed lines, the first added row and
-    // how many were added.
-    let mut removed: Vec<String> = Vec::new();
-    let mut added: Option<(usize, usize)> = None;
-    let mut close = |removed: &mut Vec<String>, added: &mut Option<(usize, usize)>, next: usize| {
-        let old = std::mem::take(removed);
-        match added.take() {
-            Some((row, rows)) => hunks.push(Hunk {
-                row,
-                rows,
-                kind: if old.is_empty() {
-                    HunkKind::Added
-                } else {
-                    HunkKind::Modified
-                },
-                old,
-            }),
-            None if !old.is_empty() => hunks.push(Hunk {
-                row: next,
-                rows: 0,
-                kind: HunkKind::Deleted,
-                old,
-            }),
-            None => {}
-        }
-    };
-    for op in diff_lines(&old, &new) {
-        match op {
-            LineOp::Keep(_, y) => close(&mut removed, &mut added, y),
-            LineOp::Remove(x) => removed.push(old[x].to_string()),
-            LineOp::Add(y) => match &mut added {
-                Some((_, rows)) => *rows += 1,
-                None => added = Some((y, 1)),
-            },
-        }
-    }
-    close(&mut removed, &mut added, new.len());
-    hunks
+    changes_from_ops(&diff_lines(&old, &new))
+        .into_iter()
+        .map(|change| Hunk {
+            row: change.new.start,
+            rows: change.new.len(),
+            kind: HunkKind::from_lengths(change.old.len(), change.new.len()),
+            old: old[change.old].iter().map(|&(s, _)| s.to_owned()).collect(),
+        })
+        .collect()
 }
 
 /// One commit of a history (`git/history/*`, `git/file-history`).
@@ -823,13 +789,8 @@ impl PatchHunk {
                 continue;
             };
             let text = std::str::from_utf8(text)?;
-            let text = text.strip_suffix('\n').unwrap_or(text);
             let final_line = self.lines.get(i + 1).is_some_and(|s| s.starts_with(b"\\ "));
-            lines.push(if final_line {
-                text
-            } else {
-                text.strip_suffix('\r').unwrap_or(text)
-            });
+            lines.push(line_body(text, !final_line));
         }
         anyhow::ensure!(lines.len() == self.old_len, "Missing lines in Git patch");
         Ok(lines)
@@ -2049,6 +2010,31 @@ mod tests {
             ]
         );
         assert!(parse_hunks("").is_empty());
+    }
+
+    #[test]
+    fn line_hunks_keep_removed_lines_that_look_like_headers() {
+        let diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1 @@\n--- a/f\r\n----\r\n-\r\n+x\n\
+                    diff --git a/g b/g\n--- a/g\n+++ b/g\n@@ -1 +1 @@\n-old\r\n\\ No newline at end of file\n+new\n";
+        let hunks = parse_hunks(diff);
+        assert_eq!(hunks[0].old, ["-- a/f", "---", ""]);
+        assert_eq!(hunks[1].old, ["old\r"]);
+    }
+
+    #[test]
+    fn line_hunks_count_a_missing_final_newline_as_a_change() {
+        for (old, new, removed, added) in [
+            ("a", "a\n", vec!["a"], 1),
+            ("a\r\n", "a", vec!["a"], 1),
+            ("a", "a\nb", vec!["a"], 2),
+            ("a\nb", "a", vec!["a", "b"], 1),
+        ] {
+            let hunks = line_hunks(old, new);
+            assert_eq!(hunks.len(), 1, "{old:?} -> {new:?}");
+            let h = &hunks[0];
+            assert_eq!((h.row, h.rows, h.kind), (0, added, HunkKind::Modified));
+            assert_eq!(h.old, removed);
+        }
     }
 
     #[test]
