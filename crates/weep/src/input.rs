@@ -100,7 +100,11 @@ fn field_keys() -> impl IntoIterator<Item = KeyBinding> {
         KeyBinding::new("ctrl-insert", InputCopy, ctx),
         KeyBinding::new("shift-insert", InputPaste, ctx),
         #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("shift-delete", InputCut, Some("Input && !RunPopup")),
+        KeyBinding::new(
+            "shift-delete",
+            InputCut,
+            Some("Input && (!RunPopup || InputSelection)"),
+        ),
         KeyBinding::new("escape", InputCancel, ctx),
         KeyBinding::new("tab", InputTab, ctx),
         KeyBinding::new("shift-tab", InputBackTab, ctx),
@@ -912,14 +916,22 @@ impl EntityInputHandler for TextInput {
     }
 }
 
+fn field_context(multiline: bool, selected: bool) -> gpui::KeyContext {
+    let mut context = gpui::KeyContext::default();
+    context.add("Input");
+    if multiline {
+        context.add("Multiline");
+    }
+    if selected {
+        context.add("InputSelection");
+    }
+    context
+}
+
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .key_context(if self.is_multiline() {
-                "Input Multiline"
-            } else {
-                "Input"
-            })
+            .key_context(field_context(self.is_multiline(), self.has_selection()))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::vim_key_down))
             .on_action(cx.listener(Self::left))
@@ -1433,11 +1445,17 @@ mod tests {
             matches[0].action().as_any().type_id()
         };
         assert_eq!(action(&tree, "shift-delete"), TypeId::of::<DeleteFile>());
-        let run = ["Workspace", "Popup RunPopup", "Input"].map(|s| KeyContext::parse(s).unwrap());
+        let mut run = [
+            KeyContext::parse("Workspace").unwrap(),
+            KeyContext::parse("Popup RunPopup").unwrap(),
+            field_context(false, false),
+        ];
         assert_eq!(
             action(&run, "shift-delete"),
             TypeId::of::<RunDeleteConfiguration>()
         );
+        run[2] = field_context(false, true);
+        assert_eq!(action(&run, "shift-delete"), TypeId::of::<InputCut>());
         for (field, enter) in [
             ("Input", TypeId::of::<InputSubmit>()),
             ("Input Multiline", TypeId::of::<InputLineBreak>()),
