@@ -353,12 +353,16 @@ fn bind_keys(cx: &mut App) {
     if BOUND.swap(true, Ordering::SeqCst) {
         return;
     }
-    let ctx = Some("BookmarksTool");
-    cx.bind_keys([
+    cx.bind_keys(bookmark_keys());
+}
+
+fn bookmark_keys() -> [KeyBinding; 3] {
+    let ctx = Some("BookmarksTool && !Input");
+    [
         KeyBinding::new("delete", DeleteBookmark, ctx),
         KeyBinding::new("backspace", DeleteBookmark, ctx),
         KeyBinding::new("f2", RenameBookmark, ctx),
-    ]);
+    ]
 }
 
 /// A list's glyph in the tui skin (JetBrains Mono has it).
@@ -1343,6 +1347,20 @@ impl BookmarksTool {
 mod tests {
     use super::*;
     use crate::bookmarks::{Bookmark, Invalid};
+
+    #[test]
+    fn editing_a_description_keeps_rename_and_delete_off_the_bookmark() {
+        let keys = gpui::Keymap::new(bookmark_keys().into());
+        let stack = [
+            crate::list::context("BookmarksTool"),
+            gpui::KeyContext::parse("Input").unwrap(),
+        ];
+        for key in ["f2", "delete", "backspace"] {
+            let typed = [gpui::Keystroke::parse(key).unwrap()];
+            assert_eq!(keys.bindings_for_input(&typed, &stack[..1]).0.len(), 1);
+            assert!(keys.bindings_for_input(&typed, &stack).0.is_empty());
+        }
+    }
 
     fn mark(path: &str, id: u64, line: usize, text: &str, invalid: bool) -> Row {
         Row::Mark {

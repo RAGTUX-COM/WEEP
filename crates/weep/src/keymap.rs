@@ -21,7 +21,7 @@ use weep_keymap::{Keymap, Platform};
 const EDITOR: Option<&str> = Some("Editor");
 const DIFF_TEXT: Option<&str> = Some("DiffText");
 const WORKSPACE: Option<&str> = Some("Workspace");
-const FILE_DELETE: Option<&str> = Some("Workspace && !Input");
+const FILE_EDIT: Option<&str> = Some("Workspace && !Input");
 /// Alt+2 is also `toggle-bottom-panel`; the Goto preview toggle applies only while
 /// a popup has the focus, as Fleet resolves it by context.
 const POPUP: Option<&str> = Some("Popup");
@@ -349,10 +349,10 @@ action_table! {
     "weep/markdown/toggle-bullet-list" => MdToggleBulletList, EDITOR;
     "weep/markdown/toggle-numbered-list" => MdToggleNumberedList, EDITOR;
     "weep/markdown/toggle-task-list" => MdToggleTaskList, EDITOR;
-    "files/rename" => RenameFile, WORKSPACE;
+    "files/rename" => RenameFile, FILE_EDIT;
     "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
     "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
-    "files/delete" => DeleteFile, FILE_DELETE;
+    "files/delete" => DeleteFile, FILE_EDIT;
     "files/new-folder" => NewFolder, WORKSPACE;
     "toggle-hidden-files" => ToggleHiddenFiles, WORKSPACE;
     "open-in-associated-application" => OpenInAssociatedApplication, WORKSPACE;
@@ -2005,19 +2005,20 @@ mod tests {
     }
 
     #[test]
-    fn file_deletion_stops_at_a_focused_input() {
+    fn file_rename_and_delete_stop_at_a_focused_input() {
         const NONE: &str = r#"{"keymap": []}"#;
-        for (platform, key) in [
-            (Platform::Windows, "shift-delete"),
-            (Platform::Linux, "shift-delete"),
-            (Platform::Mac, "cmd-backspace"),
+        for (platform, key, action) in [
+            (Platform::Windows, "shift-delete", "files/delete"),
+            (Platform::Linux, "shift-delete", "files/delete"),
+            (Platform::Mac, "cmd-backspace", "files/delete"),
+            (Platform::Windows, "f2", "files/rename"),
+            (Platform::Linux, "f2", "files/rename"),
+            (Platform::Mac, "ctrl-r", "files/rename"),
         ] {
             let first = |contexts: &[&str]| heard(platform, None, NONE, key, contexts);
-            assert_eq!(
-                first(&["Workspace", "FileTree"]).as_deref(),
-                Some("files/delete")
-            );
+            assert_eq!(first(&["Workspace", "FileTree"]).as_deref(), Some(action));
             assert_eq!(first(&["Workspace", "FileTree", "Input"]), None);
+            assert_eq!(first(&["Workspace", "BookmarksTool List", "Input"]), None);
             assert_eq!(first(&["Workspace", "Input Multiline"]), None);
         }
     }
