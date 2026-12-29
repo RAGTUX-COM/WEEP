@@ -4,28 +4,33 @@ use crate::diff_words::{source_words, InlineWords, Radii, Tone, Word, WordSpan};
 pub(super) struct Preview {
     pub(super) current: Range<usize>,
     previous: Range<usize>,
+    pub(super) detail: Detail,
+    loading: Option<Task<()>>,
+}
+
+#[derive(Default)]
+pub(super) struct Detail {
     pub(super) columns: usize,
     before: InlineWords,
     after: InlineWords,
 }
 
-impl Preview {
-    pub(super) fn new(hunks: &[Hunk], index: usize, buffer: &Buffer) -> Self {
-        let h = &hunks[index];
-        let current = h.row..h.row + h.rows;
-        let old_row = hunks[..index]
-            .iter()
-            .fold(h.row, |row, change| row + change.old.len() - change.rows);
+impl Detail {
+    fn build(h: &Hunk, rope: &weep_text::Rope, tab: usize) -> Self {
         let (before, after) = if h.kind == HunkKind::Modified {
-            let new = current.clone().map(|r| buffer.line(r)).collect::<Vec<_>>();
+            let new = (h.row..h.row + h.rows)
+                .map(|r| rope.line(r).to_string())
+                .collect::<Vec<_>>();
             source_words(
                 &h.old.iter().map(String::as_str).collect::<Vec<_>>(),
-                &new.iter().map(String::as_str).collect::<Vec<_>>(),
+                &new.iter()
+                    .map(|s| s.strip_suffix('\n').unwrap_or(s))
+                    .collect::<Vec<_>>(),
             )
         } else {
             (Vec::new(), Vec::new())
         };
-        let tab = buffer.indent.width.max(1);
+        let tab = tab.max(1);
         let columns = h
             .old
             .iter()
@@ -37,12 +42,53 @@ impl Preview {
             .max()
             .unwrap_or_default();
         Self {
-            current,
-            previous: old_row..old_row + h.old.len(),
             columns,
             before,
             after,
         }
+    }
+}
+
+impl Preview {
+    fn new(hunks: &[Hunk], index: usize) -> Self {
+        let h = &hunks[index];
+        let old_row = hunks[..index]
+            .iter()
+            .fold(h.row, |row, change| row + change.old.len() - change.rows);
+        Self {
+            current: h.row..h.row + h.rows,
+            previous: old_row..old_row + h.old.len(),
+            detail: Detail::default(),
+            loading: None,
+        }
+    }
+
+    pub(super) fn open(
+        hunks: Arc<[Hunk]>,
+        index: usize,
+        rope: weep_text::Rope,
+        tab: usize,
+        cx: &mut Context<EditorView>,
+    ) -> Self {
+        let mut preview = Self::new(&hunks, index);
+        if !preview.previous.is_empty() {
+            preview.loading = Some(cx.spawn(async move |this, cx| {
+                let detail = cx
+                    .background_spawn(async move { Detail::build(&hunks[index], &rope, tab) })
+                    .await;
+                this.update(cx, |view, cx| {
+                    let Some(p) = view.status_popup.as_mut().and_then(|p| p.preview.as_mut())
+                    else {
+                        return;
+                    };
+                    p.detail = detail;
+                    p.loading = None;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        preview
     }
 
     pub(super) fn reserve(&self, blocks: &mut Vec<(usize, usize)>, toolbar: usize) -> usize {
@@ -215,7 +261,7 @@ pub(in crate::editor) fn paint(
             continues: row.continues,
             origin: point(text_x + px(row.wrap_x), origin + map.top(row.display)),
         };
-        if let Some(spans) = p.after.get(row.row - p.current.start) {
+        if let Some(spans) = p.detail.after.get(row.row - p.current.start) {
             current.push(segment.highlights(spans, lh, m, theme, window));
         }
     }
@@ -238,7 +284,11 @@ pub(in crate::editor) fn paint(
             origin: point(text_x, y),
         };
         let deletion = [(0..source.len(), Tone::Deleted)];
-        let spans = p.before.get(i).map_or(deletion.as_slice(), Vec::as_slice);
+        let spans = if hunk.kind == HunkKind::Deleted {
+            &deletion[..]
+        } else {
+            p.detail.before.get(i).map_or(&[][..], Vec::as_slice)
+        };
         previous.push(segment.highlights(spans, lh - inset, m, theme, window));
         let number = (frame.options.line_numbers != LineNumbers::Off).then(|| {
             let label = (p.previous.start + i + 1).to_string();
@@ -281,7 +331,8 @@ mod tests {
     fn layout(old: &str, new: &str, index: usize) -> (Preview, DisplayMap) {
         let buffer = Buffer::new(new);
         let hunks = weep_git::line_hunks(old, new);
-        let preview = Preview::new(&hunks, index, &buffer);
+        let mut preview = Preview::new(&hunks, index);
+        preview.detail = Detail::build(&hunks[index], buffer.rope(), buffer.indent.width);
         let mut map = DisplayMap {
             lh: 24.,
             ..Default::default()
@@ -344,7 +395,13 @@ mod tests {
     #[test]
     fn source_offsets_preserve_tabs_and_utf8_in_both_versions() {
         let (preview, _) = layout("\tслива\n", "\tяблоко\n", 0);
-        assert_eq!(preview.before[0], [(1.."\tслива".len(), Tone::Modified)]);
-        assert_eq!(preview.after[0], [(1.."\tяблоко".len(), Tone::Modified)]);
+        assert_eq!(
+            preview.detail.before[0],
+            [(1.."\tслива".len(), Tone::Modified)]
+        );
+        assert_eq!(
+            preview.detail.after[0],
+            [(1.."\tяблоко".len(), Tone::Modified)]
+        );
     }
 }

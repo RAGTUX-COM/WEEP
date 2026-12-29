@@ -77,7 +77,7 @@ impl EditorView {
     }
 
     pub(super) fn status_columns(&self) -> usize {
-        self.preview().map_or(0, |p| p.columns)
+        self.preview().map_or(0, |p| p.detail.columns)
     }
 
     pub(super) fn reserve_status_space(&self, blocks: &mut Vec<(usize, usize)>, cx: &App) -> usize {
@@ -121,8 +121,14 @@ impl EditorView {
         if end > doc.buffer.line_count() || row >= doc.buffer.line_count() {
             return;
         }
-        let preview = (self.tm.cell.is_none() && self.embed.is_none())
-            .then(|| Preview::new(&doc.hunks, index, &doc.buffer));
+        let preview = if self.tm.cell.is_none() && self.embed.is_none() {
+            let hunks = doc.hunks.clone();
+            let rope = doc.buffer.rope().clone();
+            let tab = doc.buffer.indent.width;
+            Some(Preview::open(hunks, index, rope, tab, cx))
+        } else {
+            None
+        };
         self.close_status(cx);
         if self.interline.take().is_some() {
             cx.emit(EditorEvent::CloseInterline);

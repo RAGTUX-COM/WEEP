@@ -291,7 +291,7 @@ pub struct Document {
     /// diff of the saved file, read with the git status, and while the text
     /// has unsaved edits the buffer's against HEAD's text
     /// (`document/line_status.rs`), so the bars follow what is typed.
-    pub hunks: Vec<weep_git::Hunk>,
+    pub hunks: std::sync::Arc<[weep_git::Hunk]>,
     line_status: line_status::LineStatus,
     /// M10: git holds the file unmerged (read with the git status): its
     /// editors draw the marker blocks with Fleet's chips (merge-20).
@@ -404,7 +404,7 @@ impl Document {
             indent_source: None,
             disk_modified: None,
             conflict: false,
-            hunks: Vec::new(),
+            hunks: Default::default(),
             line_status: Default::default(),
             merge_conflict: false,
             removed_breakpoints: Removed::default(),

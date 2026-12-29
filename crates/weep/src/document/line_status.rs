@@ -31,7 +31,7 @@ impl Document {
             head,
             ..Default::default()
         };
-        self.hunks.clear();
+        self.hunks = Arc::default();
     }
 
     /// HEAD's text of the file, read with the git status.
@@ -65,8 +65,8 @@ impl Document {
             return;
         }
         let current = self.line_status.version.replace(version) == Some(version);
-        if self.hunks != hunks || (!current && !hunks.is_empty()) {
-            self.hunks = hunks;
+        if *self.hunks != hunks || (!current && !hunks.is_empty()) {
+            self.hunks = hunks.into();
             cx.emit(DocumentEvent::StatusChanged);
             cx.notify();
         }
@@ -150,7 +150,7 @@ mod tests {
     fn diff(doc: &mut Document, head: &str) {
         doc.reset_line_status(Some(Arc::from(head)));
         doc.line_status.version = Some(doc.buffer.version());
-        doc.hunks = weep_git::line_hunks(head, &doc.buffer.text());
+        doc.hunks = weep_git::line_hunks(head, &doc.buffer.text()).into();
     }
 
     #[test]
