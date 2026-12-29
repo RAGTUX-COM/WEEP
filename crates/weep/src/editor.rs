@@ -26,7 +26,8 @@ mod link_fold; // a Markdown link's address drawn as a mark (`weep.markdown.fold
 mod markers; // M10: a conflicted file's marker blocks and their chips
 mod md_select; // the toolbar over a selection in a Markdown file
 mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/...`)
-pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
+pub mod problems;
+pub mod quick_fixes;
 mod read_only; // M10: the read-only card and the big-file empty state
 pub mod rename;
 pub(crate) mod selection_shape;
@@ -161,7 +162,7 @@ pub enum EditorEvent {
     /// (a problem's own go through `ApplyProblemFix`); the problems widget's
     /// sliders button asks for its "Sort by" menu at a window point.
     QuickFixPreview {
-        source: problems::FixSource,
+        source: quick_fixes::FixSource,
         item: usize,
     },
     ApplyQuickFix {

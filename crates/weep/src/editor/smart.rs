@@ -313,7 +313,7 @@ pub struct SmartState {
     /// hovered one, with the actions behind them.
     fixes: ProblemFixes,
     /// M10: the quick fixes popup (`editor/problems.rs`).
-    pub(super) quick_fixes: Option<super::problems::QuickFixPopup>,
+    pub(super) quick_fixes: Option<super::quick_fixes::QuickFixPopup>,
     /// The typo the quick fixes popup is about, when it lists spelling fixes.
     pub(super) spell_fix: Option<super::spell::SpellFix>,
     /// The hovered typo's range, word and suggestions, for its card.

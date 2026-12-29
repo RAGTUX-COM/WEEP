@@ -18,7 +18,7 @@
 //! typing's, so Ctrl+Z gives back the word as typed and the next Ctrl+Z
 //! the typing.
 
-use super::problems::{FixAnchor, FixSource};
+use super::quick_fixes::{FixAnchor, FixSource};
 use super::EditorView;
 use crate::document::{Severity, SpellKind};
 use gpui::Context;

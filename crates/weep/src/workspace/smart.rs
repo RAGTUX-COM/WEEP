@@ -3992,8 +3992,8 @@ impl Workspace {
                     e.show_quick_fixes(
                         header,
                         items,
-                        crate::editor::problems::FixAnchor::Char(caret),
-                        crate::editor::problems::FixSource::Caret,
+                        crate::editor::quick_fixes::FixAnchor::Char(caret),
+                        crate::editor::quick_fixes::FixSource::Caret,
                         cx,
                     )
                 });
@@ -4008,11 +4008,11 @@ impl Workspace {
     fn preview_quick_fix(
         &mut self,
         editor: &Entity<EditorView>,
-        source: crate::editor::problems::FixSource,
+        source: crate::editor::quick_fixes::FixSource,
         item: usize,
         cx: &mut Context<Self>,
     ) {
-        use crate::editor::problems::FixSource;
+        use crate::editor::quick_fixes::FixSource;
         // A problem's fix comes with the answer it was taken from, which
         // its resolved form goes back into.
         let found = match source {
@@ -4089,7 +4089,7 @@ impl Workspace {
         &mut self,
         editor: &Entity<EditorView>,
         server: usize,
-        source: crate::editor::problems::FixSource,
+        source: crate::editor::quick_fixes::FixSource,
         item: usize,
         action: &lsp::CodeAction,
         cx: &mut Context<Self>,
