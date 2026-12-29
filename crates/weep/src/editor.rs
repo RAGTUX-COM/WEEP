@@ -21,6 +21,8 @@ pub(crate) mod corner; // `weep.editor.corner` "ide": the problem counters at th
 pub mod debug; // M8: quick evaluate (agent E)
 mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
+mod horizontal;
+pub(crate) use horizontal::scroll_x_to_show;
 mod inlay;
 mod link_fold; // a Markdown link's address drawn as a mark (`weep.markdown.foldLinks`)
 mod markers; // M10: a conflicted file's marker blocks and their chips
@@ -285,32 +287,6 @@ fn statement_rows(text: &str, driver: &weep_db::Driver) -> Vec<(usize, usize)> {
         }
     }
     rows
-}
-
-/// The sideways scroll that shows a caret `caret` px into its line in a
-/// text area `view` wide: `prev` while the caret is `margin` inside both
-/// edges, else moved only as far as that needs to the right, and to the
-/// left as far as that needs or, where the caret shows from there, to the
-/// line's start. A view too narrow for the margins gives them up.
-pub(crate) fn scroll_x_to_show(prev: f32, caret: f32, view: f32, margin: f32) -> f32 {
-    if view <= 0. {
-        return prev;
-    }
-    let margin = margin.min(view / 4.);
-    let mut x = prev;
-    if caret + margin > x + view {
-        x = caret + margin - view;
-    }
-    if caret - margin < x {
-        // Back at the line's start whenever the caret shows from there
-        // (Home on an indented line shows its indent too).
-        x = if caret + margin <= view {
-            0.
-        } else {
-            caret - margin
-        };
-    }
-    x.max(0.)
 }
 
 fn snap_to(v: f32, pitch: f32) -> f32 {
@@ -1438,6 +1414,7 @@ pub struct EditorView {
     /// The caret moved: the next frame scrolls sideways to show it (the
     /// caret's x is known only from a shaped line, so in prepaint).
     reveal_x: bool,
+    caret_in_view: bool,
     /// M6: the rows of run.json's configurations (row, index) for
     /// the gutter's run icons, per buffer version.
     run_rows: Option<(u64, Vec<(usize, usize)>)>,
@@ -1655,6 +1632,7 @@ impl EditorView {
             soft_wrap_override: None,
             center_pending: false,
             reveal_x: false,
+            caret_in_view: false,
             goals: inlay::Goals::default(),
             expand_history: Vec::new(),
             expand_last: None,
@@ -3155,30 +3133,6 @@ impl EditorView {
         let pinned = self.sticky_rows.iter().filter(|r| **r < row).count();
         let count = header_limit(self.last_bounds.size.height, lh, pinned);
         self.top_inset.max(lh * count as f32)
-    }
-
-    /// Sideways, without soft wrap: scrolls just enough for the caret to be
-    /// in the text area with `EDITOR_SCROLL_MARGIN_COLUMNS` beside it, so
-    /// what is typed at a long line's end stays in view.
-    fn reveal_caret_x(&mut self, window: &mut Window, cx: &App) {
-        let at = self.cursor_position(cx);
-        let doc = self.document.read(cx);
-        let theme = cx.global::<Theme>();
-        let (line, column) = self.map.display_line_at(&doc.buffer, at);
-        let shaped =
-            shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let x = shaped.x_for_index(line.display_byte_for_char(column)) + self.wrap_x_at(at);
-        let view = self.last_bounds.size.width
-            - self.text_offset()
-            - px(self.tm.gutter_width)
-            - px(self.tm.wrap_reserve);
-        let margin = self.space_width() * EDITOR_SCROLL_MARGIN_COLUMNS;
-        self.scroll_x = px(scroll_x_to_show(
-            f32::from(self.scroll_x),
-            f32::from(x),
-            f32::from(view),
-            f32::from(margin),
-        ));
     }
 
     /// Positions a jump even when its destination is already visible.
@@ -6962,12 +6916,21 @@ impl Prepaint {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let primary = self.caret_position(self.cursor);
+        let position = |p| {
+            if p == self.cursor {
+                primary
+            } else {
+                self.caret_position(p)
+            }
+        };
         let target = self
             .options
             .gliding_caret(&self.selections, self.focused, cx.reduce_motion())
-            .and_then(|p| self.caret_position(p));
+            .and_then(position);
         let viewport = window.content_mask().bounds - origin;
         let offset = editor.update(cx, |e, _| {
+            e.caret_in_view = primary.is_some_and(|p| viewport.contains(&p));
             glide_step(&mut e.caret_glide, target, viewport, Instant::now())
         });
         if offset != Point::default() {
@@ -6981,7 +6944,7 @@ impl Prepaint {
         let lh = px(self.tm.line_height);
         let width = px(self.tm.caret_width);
         for (_, head) in &self.selections {
-            let Some(pos) = target.or_else(|| self.caret_position(*head)) else {
+            let Some(pos) = position(*head) else {
                 continue;
             };
             let at = origin + pos + offset;
@@ -7229,6 +7192,9 @@ impl Element for EditorElement {
             hovered,
             gutter_hovered,
         ) = self.editor.update(cx, |editor, cx| {
+            let previous_width = editor.text_area().1;
+            let font_changed =
+                editor.space_px != space_width || editor.tm.font_size != tm.font_size;
             // A zoom or font change keeps the same first line in view.
             if editor.tm != tm {
                 // A new view's map has no rows' height yet (and the gutter
@@ -7289,10 +7255,13 @@ impl Element for EditorElement {
             if editor.scroll_y > max {
                 editor.scroll_y = max;
             }
-            let reveal_x = std::mem::take(&mut editor.reveal_x);
+            let width = editor.text_area().1;
+            let resized = previous_width != width || font_changed;
+            let reveal_x = editor.reveal_x || (resized && editor.caret_in_view);
+            editor.reveal_x = reveal_x && width <= px(0.);
             if !editor.scrolls_sideways() {
                 editor.scroll_x = px(0.);
-            } else if reveal_x && bounds.size.width > px(0.) {
+            } else if reveal_x && width > px(0.) {
                 editor.reveal_caret_x(window, cx);
             }
             editor.advance_column_drag(max, window, cx);
@@ -10291,23 +10260,6 @@ mod tests {
         assert_eq!(file_status_margin(6., 6.), (0., 6.));
         // A zoomed line of 64: the box 22 down, the margin 6 above it.
         assert_eq!(file_status_margin(22., 6.), (16., 6.));
-    }
-
-    #[test]
-    fn the_view_scrolls_sideways_only_as_far_as_the_caret_needs() {
-        // In view with its margins: nothing moves.
-        assert_eq!(scroll_x_to_show(0., 100., 400., 30.), 0.);
-        assert_eq!(scroll_x_to_show(50., 200., 400., 30.), 50.);
-        // Typed past the right edge: the caret keeps the margin there.
-        assert_eq!(scroll_x_to_show(0., 390., 400., 30.), 20.);
-        assert_eq!(scroll_x_to_show(0., 1000., 400., 30.), 630.);
-        // Back to the left: the margin on that side, the line's start at most.
-        assert_eq!(scroll_x_to_show(630., 500., 400., 30.), 470.);
-        assert_eq!(scroll_x_to_show(630., 10., 400., 30.), 0.);
-        assert_eq!(scroll_x_to_show(630., 200., 400., 30.), 0.);
-        // A view narrower than its margins still shows the caret.
-        assert_eq!(scroll_x_to_show(0., 100., 40., 30.), 70.);
-        assert_eq!(scroll_x_to_show(0., 100., 0., 30.), 0.);
     }
 
     #[test]
