@@ -7,12 +7,15 @@
 //! left. The tui skin keeps its own welcome (`render_tui_welcome`), with
 //! the same recent files under its chords (`render_tui_recent`).
 
-use super::{display_path, Workspace};
-use crate::actions::{PopupConfirm, PopupDown, PopupUp};
+use super::{display_path, Pane, Workspace};
 use crate::assets::{file_icon, icon};
 use crate::focus_cycle::{FocusNext, FocusPrev};
+use crate::list::{self, Move};
 use crate::theme::{metrics::RECENT_MAX_ROWS, Metrics, Theme};
-use gpui::{div, prelude::*, px, Context, Div, ElementId, FontWeight, SharedString, Window};
+use crate::tooltip::Tooltip;
+use gpui::{
+    div, prelude::*, px, Context, Div, ElementId, FontWeight, Pixels, SharedString, Size, Window,
+};
 use std::path::{Path, PathBuf};
 
 /// Fleet's three tiles: the action's id (its chord from the keymap) and the
@@ -38,16 +41,36 @@ pub fn recent_rows(recent: &[PathBuf], exists: impl Fn(&Path) -> bool, max: usiz
     rows
 }
 
-/// The selection after Up (`-1`) or Down (`+1`) in a list of `len` rows:
-/// it stops at either end, as Fleet's lists do (the lists' one stepping,
-/// `list.rs`; the startup page's rows step so too).
-pub fn step_selection(selected: usize, delta: isize, len: usize) -> usize {
-    let mv = if delta < 0 {
-        crate::list::Move::Up
-    } else {
-        crate::list::Move::Down
-    };
-    crate::list::step(Some(selected), len, mv, 1).unwrap_or(0)
+#[derive(Default)]
+pub(crate) struct RecentList {
+    pub selected: usize,
+    pub scroll: gpui::ScrollHandle,
+    page: std::cell::Cell<usize>,
+}
+
+impl RecentList {
+    pub fn select(&mut self, ix: usize) {
+        self.selected = ix;
+        self.scroll.scroll_to_item(ix);
+    }
+
+    pub fn step(&mut self, mv: Move, len: usize) {
+        let ix = list::step(Some(self.selected), len, mv, self.page.get()).unwrap_or(0);
+        self.select(ix);
+    }
+
+    pub fn height(&self, room: f32, row: f32, gap: f32) -> f32 {
+        let page = ((room + gap) / (row + gap)).max(1.) as usize;
+        if self.page.replace(page) != page {
+            self.scroll.scroll_to_item(self.selected);
+        }
+        (page as f32 * (row + gap) - gap).min(room.max(0.))
+    }
+
+    pub fn first(&self, visible: usize) -> usize {
+        self.page.set(visible);
+        (self.selected + 1).saturating_sub(visible)
+    }
 }
 
 /// `text` cut to `cols` cells in the middle, a `…` where it was cut: the
@@ -149,47 +172,134 @@ pub fn tile(
         )
 }
 
-impl Workspace {
-    pub(super) fn empty_pane_rows(&self) -> Vec<PathBuf> {
-        recent_rows(&self.recent, |p| p.is_file(), RECENT_MAX_ROWS)
-    }
+fn parent_label(path: &Path, root: &Path) -> String {
+    let path = path.strip_prefix(root).unwrap_or(path);
+    path.parent().map(display_path).unwrap_or_default()
+}
 
-    /// The body of a split with no tab, Fleet's branch.
-    pub(super) fn render_empty_pane(
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TileStyle {
+    Full,
+    Labels,
+    Icons,
+}
+
+struct Welcome {
+    tiles: TileStyle,
+    gap: f32,
+    pad: f32,
+    head: f32,
+    list: f32,
+}
+
+impl Welcome {
+    fn fit(size: Size<Pixels>, m: &Metrics, has_rows: bool, label: f32, chord: f32) -> Self {
+        let w = f32::from(size.width);
+        let h = f32::from(size.height) - m.editor_tab_bar_height;
+        let pad = m
+            .empty_pane_side
+            .min((w - 3. * m.start_row - 2. * m.tile_gap).max(0.) / 2.)
+            .min(w * m.empty_pane_side / m.tiles_width);
+        let gap = m.tile_gap.min((w - 3. * m.start_row).max(0.) / 2.);
+        let tile = ((w - 2. * (pad + gap)).min(m.tiles_width - 2. * gap)) / 3.;
+        let full_head = m.recent_header_gap + m.empty_panel_text_line + m.recent_list_gap;
+        let rows = if has_rows {
+            3. * m.recent_row_height + 2. * m.recent_row_gap
+        } else {
+            m.empty_pane_title_gap
+                + m.empty_panel_title_line
+                + m.empty_panel_text_line
+                + m.empty_pane_hint_gap
+        };
+        let tiles = if tile >= label.max(chord) + 2. * m.tile_pad
+            && h >= rows + m.tile_height + full_head
+        {
+            TileStyle::Full
+        } else if tile >= label + 2. * m.control_border {
+            TileStyle::Labels
+        } else {
+            TileStyle::Icons
+        };
+        let room = h - if tiles == TileStyle::Full {
+            m.tile_height
+        } else {
+            m.recent_row_height
+        };
+        let head = if tiles == TileStyle::Full {
+            full_head
+        } else if room >= m.recent_row_height + 2. * m.tile_gap + m.empty_panel_text_line {
+            2. * m.tile_gap + m.empty_panel_text_line
+        } else {
+            m.tile_gap
+        };
+        Self {
+            tiles,
+            gap,
+            pad,
+            head,
+            list: (room - head - m.empty_pane_top).max(0.),
+        }
+    }
+    fn shortcuts(
         &self,
-        p: usize,
+        pane: &Pane,
+        chords: &[String; 3],
         theme: &Theme,
         m: &Metrics,
         window: &Window,
-        cx: &Context<Self>,
     ) -> Div {
-        let rows = self.empty_pane_rows();
-        let selected = self.panes[p]
-            .recent_selected
-            .min(rows.len().saturating_sub(1));
-        let entity = cx.entity();
-        // The row is 620 wide while the island leaves it room, and shares
-        // what there is among the three tiles alike below that.
-        let tiles = div().w_full().flex().gap(px(m.tile_gap)).children(
-            EDITOR_TILES.iter().enumerate().map(|(k, (action, label))| {
-                let chord = crate::keymap::hint_for(cx, action).unwrap_or_default();
+        div()
+            .w_full()
+            .flex()
+            .gap(px(self.gap))
+            .children(EDITOR_TILES.iter().enumerate().map(|(k, (action, label))| {
                 let action = *action;
-                let handle = &self.panes[p].tile_focus[k];
+                let handle = &pane.tile_focus[k];
                 let focused = handle.is_focused(window);
                 // A tile pressed by a key runs its action as a click does,
                 // from the pane (its keys are the workspace's).
-                let pane_focus = self.panes[p].focus_handle.clone();
-                let tile = tile(
-                    ElementId::Name(format!("empty-tile-{action}").into()),
-                    tile_text(chord)
-                        .text_color(theme.tile_text_hint)
-                        .into_any_element(),
-                    label,
-                    theme,
-                    m,
-                )
+                let pane_focus = pane.focus_handle.clone();
+                let id = ElementId::NamedInteger("recent-action".into(), k as u64);
+                let tile = match self.tiles {
+                    TileStyle::Full => tile(
+                        id,
+                        tile_text(chords[k].clone())
+                            .text_color(theme.tile_text_hint)
+                            .into_any_element(),
+                        label,
+                        theme,
+                        m,
+                    ),
+                    TileStyle::Labels | TileStyle::Icons => {
+                        let path = [
+                            "expui/general/search",
+                            "expui/actions/lightning",
+                            "expui/general/add",
+                        ][k];
+                        div()
+                            .id(id)
+                            .h(px(m.recent_row_height))
+                            .relative()
+                            .rounded(px(m.tile_radius))
+                            .bg(theme.tile_bg)
+                            .border_1()
+                            .border_color(theme.tile_border)
+                            .text_color(theme.tile_text)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(theme.tile_bg_hovered))
+                            .active(|s| s.bg(theme.tile_bg_pressed))
+                            .when(self.tiles == TileStyle::Labels, |d| d.child(*label))
+                            .when(self.tiles == TileStyle::Icons, |d| {
+                                d.child(icon(path, m.icon_size, theme.icon_primary))
+                            })
+                    }
+                }
                 .flex_1()
                 .min_w_0()
+                .tooltip(Tooltip::action(action))
                 .on_click(move |_, window, cx| {
                     if let Some(action) = crate::keymap::action_for(action) {
                         window.dispatch_action(action, cx);
@@ -207,99 +317,100 @@ impl Workspace {
                     theme,
                     m,
                 )
-            }),
-        );
-        let below = if rows.is_empty() {
-            div()
-                .w_full()
-                .pt(px(m.empty_pane_title_gap))
-                .pl(px(m.tile_pad))
-                .flex()
-                .flex_col()
-                .gap(px(m.empty_pane_hint_gap))
-                .child(
-                    div()
-                        .h(px(m.empty_panel_title_line))
-                        .flex()
-                        .items_center()
-                        .text_size(px(m.empty_pane_title_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_primary)
-                        .child(tile_text("No recent files")),
-                )
-                .child(
-                    div()
-                        .h(px(m.empty_panel_text_line))
-                        .flex()
-                        .items_center()
-                        .text_color(theme.text_secondary)
-                        .child(tile_text("Search files with 'Goto' or create a new file")),
-                )
-        } else {
-            div()
-                .w_full()
-                .pt(px(m.recent_header_gap))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .h(px(m.empty_panel_text_line))
-                        .pl(px(m.recent_header_inset))
-                        .flex()
-                        .items_center()
-                        .text_color(theme.text_secondary)
-                        .child("Recent Files"),
-                )
-                .child(div().h(px(m.recent_list_gap)))
-                .child(div().flex().flex_col().gap(px(m.recent_row_gap)).children(
-                    rows.into_iter().enumerate().map(|(ix, path)| {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let entity = entity.clone();
+            }))
+    }
+
+    fn empty(&self, size: Size<Pixels>, theme: &Theme, m: &Metrics, window: &Window) -> Div {
+        div()
+            .w_full()
+            .pt(px(if self.tiles == TileStyle::Full {
+                m.empty_pane_title_gap
+            } else {
+                m.tile_gap
+            }))
+            .pl(px(if self.tiles == TileStyle::Full {
+                m.tile_pad
+            } else {
+                0.
+            }))
+            .flex()
+            .flex_col()
+            .gap(px(m.empty_pane_hint_gap))
+            .child(
+                div()
+                    .h(px(m.empty_panel_title_line))
+                    .flex()
+                    .items_center()
+                    .text_size(px(m.empty_pane_title_size))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary)
+                    .child(tile_text("No recent files")),
+            )
+            .when(
+                self.list >= m.empty_panel_title_line + m.empty_panel_text_line
+                    && f32::from(size.width) - 2. * self.pad
+                        >= theme
+                            .ui_text_width("Search files with 'Goto' or create a new file", window),
+                |d| {
+                    d.child(
                         div()
-                            .id(ElementId::NamedInteger("empty-recent".into(), ix as u64))
-                            .h(px(m.recent_row_height))
-                            .px(px(m.recent_row_pad))
+                            .h(px(m.empty_panel_text_line))
                             .flex()
                             .items_center()
-                            .gap(px(m.popup_row_icon_gap))
-                            .rounded(px(m.popup_row_radius))
-                            .cursor_pointer()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .when(ix == selected, |d| d.bg(theme.list_bg_focused))
-                            .when(ix != selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                            .child(
-                                icon(file_icon(&name), m.icon_size, theme.icon_secondary)
-                                    .flex_shrink_0(),
-                            )
-                            // The path gives way first, cut in its middle
-                            // down to "...", then the name at its end.
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_color(theme.text_primary)
-                                    .child(crate::label::fitted(name).ellipsis(TILE_ELLIPSIS)),
-                            )
-                            .child(div().flex_1().min_w_0().child(middle_truncated(
-                                &display_path(&path),
-                                theme.list_text_secondary,
-                            )))
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.active_pane = p;
-                                    this.panes[p].recent_selected = 0;
-                                    this.edit_path(&path, cx);
-                                });
-                            })
-                    }),
-                ))
+                            .text_color(theme.text_secondary)
+                            .child(tile_text("Search files with 'Goto' or create a new file")),
+                    )
+                },
+            )
+    }
+}
+
+impl Workspace {
+    pub(super) fn empty_pane_rows(&self) -> Vec<PathBuf> {
+        recent_rows(&self.recent, |p| p.is_file(), RECENT_MAX_ROWS)
+    }
+
+    pub(super) fn render_empty_pane(&self, p: usize, m: &Metrics, cx: &Context<Self>) -> Div {
+        let workspace = cx.entity();
+        let metrics = *m;
+        let rows = self.empty_pane_rows();
+        div().absolute().inset_0().child(
+            gpui::container_query(move |size, window, cx| {
+                workspace.update(cx, |this, cx| {
+                    this.welcome(p, size, &rows, &metrics, window, cx)
+                })
+            })
+            .size_full(),
+        )
+    }
+
+    fn welcome(
+        &self,
+        p: usize,
+        size: Size<Pixels>,
+        rows: &[PathBuf],
+        m: &Metrics,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = cx.global::<Theme>();
+        let chords =
+            EDITOR_TILES.map(|(action, _)| crate::keymap::hint_for(cx, action).unwrap_or_default());
+        let label = EDITOR_TILES
+            .iter()
+            .map(|(_, label)| theme.ui_text_width(label, window))
+            .fold(0., f32::max);
+        let chord = chords
+            .iter()
+            .map(|key| theme.ui_text_width(key, window))
+            .fold(0., f32::max);
+        let page = Welcome::fit(size, m, !rows.is_empty(), label, chord);
+        let tiles = page.shortcuts(&self.panes[p], &chords, theme, m, window);
+        let below = if rows.is_empty() {
+            page.empty(size, theme, m, window)
+        } else {
+            self.welcome_files(p, rows, &page, m, window, cx)
         };
-        // 10 from the island's top, then 30 % of what is left above the
-        // column and 70 % under it (`EMPTY_PANE_TOP`).
         let mut above = div();
         above.style().flex_grow = Some(crate::theme::metrics::EMPTY_PANE_TOP_SHARE);
         above.style().flex_shrink = Some(1.);
@@ -309,17 +420,19 @@ impl Workspace {
         under.style().flex_shrink = Some(1.);
         under.style().flex_basis = Some(px(0.).into());
         div()
-            .absolute()
-            .top_0()
-            .left_0()
             .size_full()
             .pt(px(m.empty_pane_top))
-            .px(px(m.empty_pane_side))
+            .px(px(page.pad))
             .flex()
             .flex_col()
             .items_center()
             .overflow_hidden()
             .child(above)
+            .child(
+                div()
+                    .h(px(m.editor_tab_bar_height - m.empty_pane_top))
+                    .flex_shrink_0(),
+            )
             .child(
                 div()
                     .flex_shrink_0()
@@ -334,40 +447,150 @@ impl Workspace {
             .child(under)
     }
 
-    /// Up, Down and Enter on the recent files while the pane has the focus,
-    /// in either skin.
+    fn welcome_files(
+        &self,
+        p: usize,
+        rows: &[PathBuf],
+        page: &Welcome,
+        m: &Metrics,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = cx.global::<Theme>();
+        let selected = self.panes[p]
+            .recents
+            .selected
+            .min(rows.len().saturating_sub(1));
+        let entity = cx.entity();
+        let recent = &self.panes[p].recents;
+        let room = rows.len() as f32 * (m.recent_row_height + m.recent_row_gap) - m.recent_row_gap;
+        let height = recent.height(page.list.min(room), m.recent_row_height, m.recent_row_gap);
+        let fill = if self.panes[p].focus_handle.is_focused(window) {
+            theme.list_bg_focused
+        } else {
+            theme.list_bg_selected
+        };
+        let list = div()
+            .id(("recent-files", p))
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(m.recent_row_gap))
+            .children(rows.iter().cloned().enumerate().map(|(ix, path)| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let entity = entity.clone();
+                let parent = parent_label(&path, &self.root);
+                div()
+                    .id(ElementId::NamedInteger("empty-recent".into(), ix as u64))
+                    .h(px(m.recent_row_height))
+                    .flex_shrink_0()
+                    .px(px(m.recent_row_pad.min(page.pad.max(m.popup_row_icon_gap))))
+                    .tooltip(Tooltip::text(display_path(&path)))
+                    .flex()
+                    .items_center()
+                    .gap(px(m.popup_row_icon_gap))
+                    .rounded(px(m.popup_row_radius))
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .when(ix == selected, |d| d.bg(fill))
+                    .when(ix != selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                    .child(
+                        icon(file_icon(&name), m.icon_size, theme.icon_secondary).flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_color(theme.text_primary)
+                            .child(crate::label::fitted(name).middle()),
+                    )
+                    .when(!parent.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_color(theme.list_text_secondary)
+                                .child(crate::label::fitted(parent).vanishing().middle()),
+                        )
+                    })
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.active_pane = p;
+                            this.panes[p].recents.select(0);
+                            this.edit_path(&path, cx);
+                        });
+                    })
+            }));
+        let title = div()
+            .h(px(page.head))
+            .pl(px(m.recent_header_inset))
+            .pt(px(if page.tiles == TileStyle::Full {
+                m.recent_header_gap
+            } else {
+                m.tile_gap
+            }))
+            .text_color(theme.text_secondary)
+            .when(page.head > m.tile_gap, |d| {
+                d.child(
+                    div()
+                        .h(px(m.empty_panel_text_line))
+                        .flex()
+                        .items_center()
+                        .child(tile_text("Recent Files")),
+                )
+            });
+        div().w_full().flex().flex_col().child(title).child(
+            crate::scrollbar::popup_list(list, ("recent-scroll", p), &recent.scroll, theme, m)
+                .h(px(height)),
+        )
+    }
+
+    /// The pane holds the key context because a child of the focused element
+    /// is outside the dispatch path.
     pub(super) fn recent_keys(p: usize, d: Div, cx: &Context<Self>) -> Div {
-        let (up, down, enter) = (cx.entity(), cx.entity(), cx.entity());
+        let (rows, enter) = (cx.entity(), cx.entity());
         let (next, prev, click) = (cx.entity(), cx.entity(), cx.entity());
-        d.key_context("EmptyPane")
-            // A click in the empty pane gives it the keys (its tiles' Tab).
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                click.update(cx, |this, cx| {
-                    if let Some(pane) = this.panes.get(p) {
-                        if !pane.focus_handle.contains_focused(window, cx) {
-                            pane.focus_handle.focus(window, cx);
-                        }
+        list::scroll_keys(
+            d.key_context(list::context("EmptyPane")),
+            None,
+            move |mv, window, cx| {
+                rows.update(cx, |this, cx| {
+                    let len = this.empty_pane_rows().len();
+                    if let Some(pane) = this.panes.get_mut(p) {
+                        pane.focus_handle.focus(window, cx);
+                        pane.recents.step(mv, len);
+                        cx.notify();
                     }
-                })
+                });
+            },
+        )
+        // A click in the empty pane gives it the keys (its tiles' Tab).
+        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            click.update(cx, |this, cx| {
+                if let Some(pane) = this.panes.get(p) {
+                    if !pane.focus_handle.contains_focused(window, cx) {
+                        pane.focus_handle.focus(window, cx);
+                    }
+                }
             })
-            // Fleet's cycle (the keyboard probe, `v-empty-tabs`): the pane
-            // itself (no ring), then the three tiles, around; the tree is
-            // not in it.
-            .on_action(move |_: &FocusNext, window, cx| {
-                next.update(cx, |this, cx| this.step_empty_pane(p, true, window, cx))
-            })
-            .on_action(move |_: &FocusPrev, window, cx| {
-                prev.update(cx, |this, cx| this.step_empty_pane(p, false, window, cx))
-            })
-            .on_action(move |_: &PopupUp, _, cx| {
-                up.update(cx, |this, cx| this.step_recent(p, -1, cx))
-            })
-            .on_action(move |_: &PopupDown, _, cx| {
-                down.update(cx, |this, cx| this.step_recent(p, 1, cx))
-            })
-            .on_action(move |_: &PopupConfirm, _, cx| {
-                enter.update(cx, |this, cx| this.open_recent(p, cx))
-            })
+        })
+        // Fleet's cycle (the keyboard probe, `v-empty-tabs`): the pane
+        // itself (no ring), then the three tiles, around; the tree is
+        // not in it.
+        .on_action(move |_: &FocusNext, window, cx| {
+            next.update(cx, |this, cx| this.step_empty_pane(p, true, window, cx))
+        })
+        .on_action(move |_: &FocusPrev, window, cx| {
+            prev.update(cx, |this, cx| this.step_empty_pane(p, false, window, cx))
+        })
+        .on_action(move |_: &list::Confirm, _, cx| {
+            enter.update(cx, |this, cx| this.open_recent(p, cx))
+        })
     }
 
     /// The tui welcome's recent files: under the chords, a blank row,
@@ -385,7 +608,8 @@ impl Workspace {
         let cell = crate::skin::Cell::current(cx);
         let rows = self.empty_pane_rows();
         let selected = self.panes[p]
-            .recent_selected
+            .recents
+            .selected
             .min(rows.len().saturating_sub(1));
         let mut out = vec![div()
             .absolute()
@@ -397,7 +621,11 @@ impl Workspace {
             .child("Recent Files")
             .into_any_element()];
         let entity = cx.entity();
-        for (ix, path) in rows.into_iter().enumerate().take(max) {
+        let first = self.panes[p]
+            .recents
+            .first(max)
+            .min(rows.len().saturating_sub(max));
+        for (ix, path) in rows.into_iter().enumerate().skip(first).take(max) {
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -410,7 +638,7 @@ impl Workspace {
                     .id(ElementId::NamedInteger("tui-recent".into(), ix as u64))
                     .absolute()
                     .left(cell.cols(left))
-                    .top(cell.rows(top + 2 + ix))
+                    .top(cell.rows(top + 2 + ix - first))
                     .w(cell.cols(width))
                     .h(px(cell.h))
                     .flex()
@@ -425,7 +653,7 @@ impl Workspace {
                     .on_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.active_pane = p;
-                            this.panes[p].recent_selected = 0;
+                            this.panes[p].recents.select(0);
                             this.edit_path(&path, cx);
                         });
                     })
@@ -454,24 +682,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn step_recent(&mut self, p: usize, delta: isize, cx: &mut Context<Self>) {
-        let len = self.empty_pane_rows().len();
-        if let Some(pane) = self.panes.get_mut(p) {
-            pane.recent_selected = step_selection(pane.recent_selected, delta, len);
-            cx.notify();
-        }
-    }
-
     fn open_recent(&mut self, p: usize, cx: &mut Context<Self>) {
         let rows = self.empty_pane_rows();
         let Some(pane) = self.panes.get(p) else {
             return;
         };
-        let Some(path) = rows.get(pane.recent_selected.min(rows.len().saturating_sub(1))) else {
+        let Some(path) = rows.get(pane.recents.selected.min(rows.len().saturating_sub(1))) else {
             return;
         };
         self.active_pane = p;
-        self.panes[p].recent_selected = 0;
+        self.panes[p].recents.select(0);
         self.edit_path(path, cx);
     }
 }
@@ -479,6 +699,43 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_distinguish_same_named_files_without_repeating_the_filename() {
+        let root = Path::new("/work");
+        assert_eq!(parent_label(Path::new("/work/main.rs"), root), "");
+        assert_eq!(
+            parent_label(Path::new("/work/tests/main.rs"), root),
+            "tests"
+        );
+        assert_eq!(
+            parent_label(Path::new("/other/main.rs"), root),
+            display_path(Path::new("/other"))
+        );
+    }
+
+    #[test]
+    fn recent_files_keep_a_toolbar_and_a_list_in_a_split() {
+        for zoom in [0.7, 1., 1.15, 1.55, 2.] {
+            let m = Metrics::at(zoom);
+            for (width, height, style) in [
+                (160., 194., TileStyle::Icons),
+                (310., 283., TileStyle::Labels),
+                (598., 437., TileStyle::Full),
+            ] {
+                let page = Welcome::fit(
+                    gpui::size(px(width * zoom), px(height * zoom)),
+                    &m,
+                    true,
+                    67. * zoom,
+                    88. * zoom,
+                );
+                assert_eq!(page.tiles, style);
+                assert!(page.list >= m.recent_row_height);
+                assert!(width * zoom - 2. * (page.gap + page.pad) >= 3. * m.start_row);
+            }
+        }
+    }
 
     #[test]
     fn recent_rows_skip_missing_and_repeated_files() {
@@ -516,13 +773,27 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_stops_at_either_end() {
-        assert_eq!(step_selection(0, -1, 3), 0);
-        assert_eq!(step_selection(0, 1, 3), 1);
-        assert_eq!(step_selection(2, 1, 3), 2);
-        // A selection past the rows (they shrank) comes back in first.
-        assert_eq!(step_selection(5, -1, 3), 1);
-        assert_eq!(step_selection(0, 1, 0), 0);
+    fn recent_navigation_moves_by_complete_rows_and_stops_at_the_ends() {
+        let mut rows = RecentList::default();
+        for zoom in [0.7, 1., 1.15, 1.55, 2.] {
+            let m = Metrics::at(zoom);
+            let room = 109. * zoom;
+            let fit = rows.height(room, m.recent_row_height, m.recent_row_gap);
+            assert!((fit - 100. * zoom).abs() < 0.01);
+            rows.step(Move::Home, 10);
+            rows.step(Move::Up, 10);
+            assert_eq!(rows.selected, 0);
+            rows.step(Move::PageDown, 10);
+            assert_eq!(rows.selected, 3);
+            rows.step(Move::End, 10);
+            rows.step(Move::Down, 10);
+            assert_eq!(rows.selected, 9);
+            assert_eq!(rows.first(4), 6);
+            rows.step(Move::Up, 3);
+            assert_eq!(rows.selected, 1);
+            rows.step(Move::Down, 0);
+            assert_eq!(rows.selected, 0);
+        }
     }
 
     #[test]

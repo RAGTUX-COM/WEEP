@@ -211,7 +211,7 @@ action_table! {
     "tabs/close-tabs-to-the-right" => CloseTabsToTheRight, WORKSPACE;
     "tabs/close-saved-tabs" => CloseSavedTabs, WORKSPACE;
     "tabs/reopen-closed-tab" => ReopenClosedTab, WORKSPACE;
-    "close-window" => CloseWindow, WORKSPACE;
+    "close-window" => CloseWindow, WORKSPACE + START_PAGE;
     "goto/go-to-next-tab" | "next-tab" | "tabs/next-tab" => NextTab, WORKSPACE;
     "goto/go-to-previous-tab" | "prev-tab" | "tabs/previous-tab" => PrevTab, WORKSPACE;
     // Ctrl+Tab's "Switch Files" (`switcher.rs`).
@@ -223,7 +223,7 @@ action_table! {
     "hide-all-panels" => HideAllPanels, WORKSPACE;
     "hide-active-panel" => HideActivePanel, WORKSPACE;
     "focus-editor" => FocusEditor, WORKSPACE;
-    "new-file" => NewFile, WORKSPACE;
+    "new-file" => NewFile, WORKSPACE + START_PAGE;
     "split-right" => SplitRight, WORKSPACE;
     // Fleet's id (in its presets' keymaps, no chord in its own).
     "split-down" => SplitDown, WORKSPACE;
@@ -287,7 +287,7 @@ action_table! {
     // WEEP's own: a pack from a folder or a `.zip` (Fleet has no id).
     "weep/install-pack" => InstallPack, WORKSPACE;
     "quit" => Quit, WORKSPACE;
-    "find" => Find, WORKSPACE;
+    "find" => Find, WORKSPACE + START_PAGE;
     "replace" => Replace, WORKSPACE;
     "replace-one" => ReplaceOne, WORKSPACE;
     "replace-all" => ReplaceAll, WORKSPACE;
@@ -2179,7 +2179,14 @@ mod tests {
         assert_eq!(chords(Platform::Linux), vec!["ctrl-f"]);
         assert_eq!(chords(Platform::Windows), vec!["ctrl-f"]);
         assert_eq!(chords(Platform::Mac), vec!["cmd-f"]);
-        assert_eq!(bindings("find").len(), 1);
+        assert_eq!(contexts_of("find"), ["Workspace", "StartPage"]);
+    }
+
+    #[test]
+    fn the_start_page_uses_workspace_shortcuts_for_its_actions() {
+        for id in ["open", "new-file", "close-window"] {
+            assert_eq!(contexts_of(id), ["Workspace", "StartPage"]);
+        }
     }
 
     /// The keyboard navigation lane's ids, with Fleet's chords per platform

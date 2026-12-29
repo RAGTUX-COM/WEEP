@@ -1048,8 +1048,7 @@ struct Pane {
     find: Entity<FindBar>,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<Cell<(usize, usize)>>,
-    /// M10: the selected row of the empty pane's recent files.
-    recent_selected: usize,
+    recents: empty_pane::RecentList,
     /// The empty pane's three tiles as stops (`focus_cycle.rs`).
     tile_focus: [FocusHandle; 3],
     /// The island and its tab row as last laid out, for a dragged tab.
@@ -1071,7 +1070,7 @@ impl Pane {
             focus_handle: cx.focus_handle(),
             find: Workspace::new_find_bar(cx),
             tui_grid: Rc::new(Cell::new((0, 0))),
-            recent_selected: 0,
+            recents: Default::default(),
             tile_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
@@ -2859,7 +2858,15 @@ impl Workspace {
         }
     }
     fn focus_editor(&mut self, _: &FocusEditor, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_editor_now(window, cx);
+        if let Some(pane) = self
+            .panes
+            .get(self.active_pane)
+            .filter(|pane| pane.active_tab().is_none())
+        {
+            pane.focus_handle.focus(window, cx);
+        } else {
+            self.focus_editor_now(window, cx);
+        }
     }
     /// `new-file`: a scratch file when `createScratchOnNewFile` is on, else a
     /// prompt for the name of a file in the Files tree's selected folder (the
@@ -4744,7 +4751,7 @@ impl Workspace {
             .when(pane.active_tab().is_none(), |d| {
                 // The keys on the element that holds the pane's focus: a
                 // key context under it is not on the dispatch path.
-                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, theme, m, window, cx))
+                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, m, cx))
             })
             .into_any_element()
     }

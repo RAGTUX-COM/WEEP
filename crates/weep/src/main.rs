@@ -752,14 +752,6 @@ fn main() {
                 KeyBinding::new("up", actions::PopupUp, Some("SearchTool")),
                 KeyBinding::new("down", actions::PopupDown, Some("SearchTool")),
                 KeyBinding::new("escape", actions::PopupCancel, Some("SearchTool")),
-                // M10: the empty pane's recent files.
-                KeyBinding::new("up", actions::PopupUp, Some("EmptyPane")),
-                KeyBinding::new("down", actions::PopupDown, Some("EmptyPane")),
-                KeyBinding::new("enter", actions::PopupConfirm, Some("EmptyPane")),
-                // M10: the startup page's rows and its field.
-                KeyBinding::new("up", actions::PopupUp, Some("StartPage")),
-                KeyBinding::new("down", actions::PopupDown, Some("StartPage")),
-                KeyBinding::new("enter", actions::PopupConfirm, Some("StartPage")),
                 KeyBinding::new("escape", actions::PopupCancel, Some("StartPage")),
             ]);
             if cfg!(target_os = "macos") {

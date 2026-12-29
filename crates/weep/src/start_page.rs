@@ -17,14 +17,19 @@
 //! default, which Fleet keeps there too when the page is off); on macOS
 //! the app stays without a window, as there.
 
-use crate::actions::{OpenPath, PopupCancel, PopupConfirm, PopupDown, PopupUp, Quit};
+mod fleet;
+
+use crate::actions::{CloseWindow, Find, NewFile, OpenPath, PopupCancel, Quit};
 use crate::assets::icon;
+use crate::focus_cycle::{self, FocusNext, FocusPrev};
 use crate::input::{InputEvent, TextInput};
 use crate::layout::{Layout, Recent};
+use crate::list;
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent};
 use crate::popup::{Prompt, PromptEvent, PromptKind};
 use crate::skin::{Cell, Skin};
 use crate::theme::{Metrics, Theme};
+use crate::workspace::empty_pane::RecentList;
 use crate::workspace::empty_pane::{middle_truncated, tile};
 use gpui::{
     div, point, prelude::*, px, size, AnyWindowHandle, App, Bounds, ClipboardItem, Context,
@@ -224,18 +229,13 @@ pub fn open(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
     .detach();
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FieldMode {
-    /// The search button: a filter over the rows.
-    Filter,
-}
-
 pub struct StartPage {
     focus: FocusHandle,
     window: AnyWindowHandle,
     workspaces: Vec<Recent>,
-    selected: usize,
-    field: Option<(FieldMode, Entity<TextInput>, Subscription)>,
+    recent: RecentList,
+    actions: [FocusHandle; 3],
+    field: Option<(Entity<TextInput>, Subscription)>,
     /// "Open...": the path prompt under the bar.
     prompt: Option<Entity<Prompt>>,
     menu: Option<Entity<ContextMenu>>,
@@ -253,7 +253,8 @@ impl StartPage {
             focus: cx.focus_handle(),
             window: window.window_handle(),
             workspaces: Layout::recent_workspaces(None),
-            selected: 0,
+            recent: Default::default(),
+            actions: std::array::from_fn(|_| cx.focus_handle()),
             field: None,
             prompt: None,
             menu: None,
@@ -261,12 +262,23 @@ impl StartPage {
     }
 
     fn rows(&self, cx: &App) -> Vec<&Recent> {
-        match &self.field {
-            Some((FieldMode::Filter, input, _)) => {
-                filter_rows(&self.workspaces, input.read(cx).text())
-            }
-            _ => self.workspaces.iter().collect(),
+        let query = self
+            .field
+            .as_ref()
+            .map(|(input, _)| input.read(cx).text())
+            .unwrap_or_default();
+        filter_rows(&self.workspaces, query)
+    }
+
+    fn cycle(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut stops = vec![self.focus.clone()];
+        if let Some((input, _)) = &self.field {
+            stops.push(input.read(cx).focus_handle(cx));
         }
+        if Skin::current(cx) == Skin::Fleet {
+            stops.extend(self.actions.iter().cloned());
+        }
+        focus_cycle::step(&stops, forward, window, cx);
     }
 
     /// Opens `root` (with `files`) in a workspace window of this one's
@@ -307,7 +319,7 @@ impl StartPage {
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows(cx).get(self.selected) {
+        if let Some(row) = self.rows(cx).get(self.recent.selected) {
             self.open_root(row.root.clone(), Vec::new(), false, cx);
         }
     }
@@ -322,27 +334,24 @@ impl StartPage {
         self.open_root(dir, Vec::new(), true, cx);
     }
 
-    fn show_field(&mut self, mode: FieldMode, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((open, input, _)) = &self.field {
-            if *open == mode {
-                input.read(cx).focus_handle(cx).focus(window, cx);
-                return;
-            }
+    fn show_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((input, _)) = &self.field {
+            input.read(cx).focus_handle(cx).focus(window, cx);
+            input.update(cx, |input, cx| input.select_all(cx));
+            return;
         }
-        let placeholder = match mode {
-            FieldMode::Filter => "Search",
-        };
-        let input = cx.new(|cx| TextInput::new(placeholder, cx));
+        let input = cx.new(|cx| TextInput::new("Search workspaces", cx));
         let sub = cx.subscribe_in(&input, window, Self::on_field);
         input.read(cx).focus_handle(cx).focus(window, cx);
-        self.field = Some((mode, input, sub));
-        self.selected = 0;
+        self.field = Some((input, sub));
+        self.recent.select(0);
         cx.notify();
     }
 
     fn hide_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.field = None;
-        self.selected = 0;
+        if self.field.take().is_some() {
+            self.recent.select(0);
+        }
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -359,13 +368,13 @@ impl StartPage {
         }
         match event {
             InputEvent::Changed => {
-                self.selected = 0;
+                self.recent.select(0);
                 cx.notify();
             }
             InputEvent::Cancel => self.hide_field(window, cx),
             // The search field's Enter opens the row it leaves selected.
             InputEvent::Submit { .. } => self.open_selected(cx),
-            InputEvent::Tab { .. } => {}
+            InputEvent::Tab { shift } => self.cycle(!shift, window, cx),
         }
     }
 
@@ -407,7 +416,11 @@ impl StartPage {
                     }
                     PromptEvent::Cancel => {
                         this.prompt = None;
-                        this.focus.focus(window, cx);
+                        if let Some((input, _)) = &this.field {
+                            input.read(cx).focus_handle(cx).focus(window, cx);
+                        } else {
+                            this.focus.focus(window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -415,18 +428,26 @@ impl StartPage {
         )
         .detach();
         prompt.read(cx).focus_handle(cx).focus(window, cx);
-        self.field = None;
         self.prompt = Some(prompt);
         cx.notify();
     }
 
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.rows(cx).len();
-        self.selected = crate::workspace::empty_pane::step_selection(self.selected, delta, len);
-        cx.notify();
+    fn menu_at_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.recent.selected;
+        let scroll = &self.recent.scroll;
+        if let (Some(row), Some(bounds)) = (self.rows(cx).get(ix), scroll.bounds_for_item(ix)) {
+            let at = point(bounds.left(), bounds.bottom() + scroll.offset().y);
+            self.show_menu(row.root.clone(), at, window, cx);
+        }
     }
 
-    fn show_menu(&mut self, root: PathBuf, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn show_menu(
+        &mut self,
+        root: PathBuf,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let copy = root.clone();
         let entries = vec![
             MenuEntry::custom("Copy Path", move |_, cx| {
@@ -440,13 +461,15 @@ impl StartPage {
                     page.update(cx, |this, cx| {
                         Layout::remove_recent(&root);
                         this.workspaces.retain(|w| w.root != root);
-                        this.selected = 0;
+                        let last = this.rows(cx).len().saturating_sub(1);
+                        this.recent.select(this.recent.selected.min(last));
                         cx.notify();
                     })
                 }
             }),
         ];
-        let menu = cx.new(|cx| ContextMenu::new(entries, at, Some(self.focus.clone()), cx));
+        let back = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let menu = cx.new(|cx| ContextMenu::new(entries, at, Some(back), cx));
         cx.subscribe(&menu, |this, menu, _: &MenuEvent, cx| {
             if this.menu.as_ref() == Some(&menu) {
                 this.menu = None;
@@ -454,264 +477,9 @@ impl StartPage {
             }
         })
         .detach();
-        let handle = menu.read(cx).focus_handle(cx);
+        menu.read(cx).focus_handle(cx).focus(window, cx);
         self.menu = Some(menu);
-        cx.defer(move |cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, cx| handle.focus(window, cx));
-            }
-        });
         cx.notify();
-    }
-
-    fn render_field(
-        &self,
-        theme: &Theme,
-        m: &Metrics,
-        window: &Window,
-    ) -> Option<gpui::AnyElement> {
-        let (_, input, _) = self.field.as_ref()?;
-        let border = crate::theme::device_line(window, m.input_focus_border);
-        Some(
-            div()
-                .mt(px(m.start_section_gap))
-                .h(px(crate::popup::PROMPT_FIELD_HEIGHT * m.zoom))
-                .px(px(m.find_bar_pad_left))
-                .flex()
-                .items_center()
-                .rounded(px(m.input_radius))
-                .bg(theme.input_bg)
-                .relative()
-                .border(border)
-                .border_color(theme.input_focus_border)
-                .child(crate::dialog::focus_ring(
-                    border,
-                    m.focus_outline,
-                    m.input_radius,
-                    theme.input_focus_outline,
-                ))
-                .child(div().flex_1().min_w_0().h_full().child(input.clone()))
-                .into_any_element(),
-        )
-    }
-
-    fn render_fleet(
-        &self,
-        theme: &Theme,
-        m: &Metrics,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::AnyElement {
-        let page = cx.entity();
-        let rows = self.rows(cx);
-        let selected = self.selected.min(rows.len().saturating_sub(1));
-        let left = div().w(px(m.start_list_width)).flex_shrink_0().child(
-            div()
-                .h(px(m.start_row))
-                .relative()
-                .rounded(px(m.popup_row_radius))
-                .bg(theme.list_bg_selected)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(m.start_list_icon_inset))
-                        .top_0()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .child(icon("weep/folder", m.icon_size, theme.icon_primary)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(m.start_list_label_inset))
-                        .top_0()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .text_color(theme.text_primary)
-                        .child("Workspaces"),
-                ),
-        );
-        let search = page.clone();
-        let title = div()
-            .h(px(m.start_row))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(m.start_title_size))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_primary)
-                    .child("Workspaces"),
-            )
-            .child(
-                crate::toolbar::icon_button("start-search", "expui/general/search", theme, m)
-                    .size(px(m.start_more))
-                    .on_click(move |_, window, cx| {
-                        search.update(cx, |this, cx| {
-                            this.show_field(FieldMode::Filter, window, cx)
-                        })
-                    }),
-            );
-        let (open, new) = (page.clone(), page.clone());
-        let tiles = div()
-            .mt(px(m.start_section_gap))
-            .flex()
-            .gap(px(m.start_tile_gap))
-            .child(
-                tile(
-                    "start-open".into(),
-                    icon("weep/folder", m.icon_size, theme.icon_primary).into_any_element(),
-                    "Open...",
-                    theme,
-                    m,
-                )
-                .flex_1()
-                .min_w_0()
-                .on_click(move |_, window, cx| {
-                    open.update(cx, |this, cx| this.show_open(window, cx))
-                }),
-            )
-            .child(
-                tile(
-                    "start-new-file".into(),
-                    icon("expui/general/add", m.icon_size, theme.icon_primary).into_any_element(),
-                    "New File",
-                    theme,
-                    m,
-                )
-                .flex_1()
-                .min_w_0()
-                .on_click(move |_, _, cx| new.update(cx, |this, cx| this.new_file(cx))),
-            )
-            // Fleet's third tile, "Clone from Git...", holds its place.
-            .child(div().flex_1().min_w_0().px(px(m.tile_pad)));
-        let list = div()
-            .mt(px(m.start_section_gap))
-            .flex()
-            .flex_col()
-            .gap(px(m.start_ws_row_gap))
-            .children(rows.into_iter().enumerate().map(|(ix, row)| {
-                let name = row.name.clone();
-                let path = row.path.clone();
-                let (click, hover, more) = (page.clone(), page.clone(), page.clone());
-                let more_root = row.root.clone();
-                div()
-                    .id(ElementId::NamedInteger("start-ws".into(), ix as u64))
-                    .group("start-ws")
-                    .h(px(m.start_ws_row))
-                    .relative()
-                    .px(px(m.start_ws_pad_x))
-                    .pt(px(m.start_ws_pad_top))
-                    .rounded(px(m.popup_row_radius))
-                    .cursor_pointer()
-                    .when(ix == selected, |d| d.bg(theme.list_bg_focused))
-                    .when(ix != selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                    .on_mouse_move(move |_, _, cx| {
-                        hover.update(cx, |this, cx| {
-                            if this.selected != ix {
-                                this.selected = ix;
-                                cx.notify();
-                            }
-                        })
-                    })
-                    .on_click(move |_, _, cx| {
-                        click.update(cx, |this, cx| {
-                            this.selected = ix;
-                            this.open_selected(cx);
-                        })
-                    })
-                    .child(
-                        div()
-                            .h(px(m.start_ws_line))
-                            .pr(px(m.start_more + m.start_more_right))
-                            .flex()
-                            .items_center()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_color(theme.text_primary)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .h(px(m.start_ws_line))
-                            .flex()
-                            .items_center()
-                            .child(middle_truncated(&path, theme.text_primary)),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::NamedInteger("start-ws-more".into(), ix as u64))
-                            .absolute()
-                            .top(px(m.start_more_top))
-                            .right(px(m.start_more_right))
-                            .size(px(m.start_more))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(m.popup_row_radius))
-                            .hover(|s| s.bg(theme.ghost_hovered))
-                            .child(icon(
-                                "expui/general/moreVertical",
-                                m.icon_size,
-                                theme.icon_primary,
-                            ))
-                            .on_click(move |event, _, cx| {
-                                cx.stop_propagation();
-                                let root = more_root.clone();
-                                more.update(cx, |this, cx| {
-                                    this.show_menu(root, event.position(), cx)
-                                })
-                            }),
-                    )
-            }));
-        let main = div()
-            .w(px(m.tiles_width))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .child(title)
-            .child(tiles)
-            .children(self.render_field(theme, m, window))
-            .child(list);
-        div()
-            .flex_1()
-            .min_h_0()
-            .mx(px(m.island_margin))
-            .mr(px(m.island_margin_right))
-            .bg(theme.island_background)
-            .rounded(px(m.island_radius))
-            .overflow_hidden()
-            .relative()
-            .child(
-                div()
-                    .size_full()
-                    .pt(px(m.start_top))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(px(m.start_column_gap))
-                            .child(left)
-                            .child(main),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(m.start_version_inset))
-                    .bottom(px(m.start_version_bottom))
-                    .text_color(theme.text_secondary)
-                    .child(SharedString::from(format!(
-                        "Version {}",
-                        env!("CARGO_PKG_VERSION")
-                    ))),
-            )
-            .into_any_element()
     }
 
     /// The tui form: a box titled "Workspaces" centred in the window, its
@@ -721,7 +489,7 @@ impl StartPage {
         let cell = Cell::current(cx);
         let page = cx.entity();
         let rows = self.rows(cx);
-        let selected = self.selected.min(rows.len().saturating_sub(1));
+        let selected = self.recent.selected.min(rows.len().saturating_sub(1));
         let cols: usize = 72;
         let list_rows = rows.len().clamp(1, 16);
         let field_rows = usize::from(self.field.is_some()) * 2;
@@ -741,42 +509,41 @@ impl StartPage {
                     .on_click(move |_, _, cx| new.update(cx, |this, cx| this.new_file(cx))),
             );
         let inner = cols - 2;
-        let list =
-            div()
-                .flex()
-                .flex_col()
-                .children(
-                    rows.into_iter()
-                        .enumerate()
-                        .take(list_rows)
-                        .map(|(ix, row)| {
-                            let name = row.name.clone();
-                            let name_cols = Cell::text_cols(&name);
-                            let path = crate::skin::fit_text(
-                                &row.path,
-                                inner.saturating_sub(name_cols + 3),
-                            );
-                            let click = page.clone();
-                            div()
-                                .id(ElementId::NamedInteger("start-ws".into(), ix as u64))
-                                .h(px(cell.h))
-                                .flex()
-                                .whitespace_nowrap()
-                                .cursor_pointer()
-                                .when(ix == selected, |d| d.bg(theme.list_bg_focused))
-                                .child(div().w(cell.cols(1)))
-                                .child(div().text_color(theme.text_primary).child(name))
-                                .child(div().w(cell.cols(2)))
-                                .child(div().text_color(theme.text_tertiary).child(path))
-                                .on_click(move |_, _, cx| {
-                                    click.update(cx, |this, cx| {
-                                        this.selected = ix;
-                                        this.open_selected(cx);
-                                    })
-                                })
-                        }),
-                );
-        let field = self.field.as_ref().map(|(_, input, _)| {
+        let first = self
+            .recent
+            .first(list_rows)
+            .min(rows.len().saturating_sub(list_rows));
+        let list = div().flex().flex_col().children(
+            rows.into_iter()
+                .enumerate()
+                .skip(first)
+                .take(list_rows)
+                .map(|(ix, row)| {
+                    let name = row.name.clone();
+                    let name_cols = Cell::text_cols(&name);
+                    let path =
+                        crate::skin::fit_text(&row.path, inner.saturating_sub(name_cols + 3));
+                    let click = page.clone();
+                    div()
+                        .id(ElementId::NamedInteger("start-ws".into(), ix as u64))
+                        .h(px(cell.h))
+                        .flex()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .when(ix == selected, |d| d.bg(theme.list_bg_focused))
+                        .child(div().w(cell.cols(1)))
+                        .child(div().text_color(theme.text_primary).child(name))
+                        .child(div().w(cell.cols(2)))
+                        .child(div().text_color(theme.text_tertiary).child(path))
+                        .on_click(move |_, _, cx| {
+                            click.update(cx, |this, cx| {
+                                this.recent.selected = ix;
+                                this.open_selected(cx);
+                            })
+                        })
+                }),
+        );
+        let field = self.field.as_ref().map(|(input, _)| {
             div()
                 .flex()
                 .flex_col()
@@ -823,50 +590,71 @@ impl Render for StartPage {
         let body = if tui {
             self.render_tui(&theme, &m, cx)
         } else {
-            self.render_fleet(&theme, &m, window, cx)
+            self.render_fleet(&theme, &m, cx)
         };
-        div()
-            .key_context("StartPage")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &PopupUp, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &PopupDown, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &PopupConfirm, _, cx| this.open_selected(cx)))
-            .on_action(cx.listener(|this, _: &PopupCancel, window, cx| this.hide_field(window, cx)))
-            // `open` (Ctrl+O): "Open..."'s prompt.
-            .on_action(cx.listener(|this, _: &OpenPath, window, cx| this.show_open(window, cx)))
-            // `quit` (Ctrl+Q): the workspace windows' question, if any.
-            .on_action(|_: &crate::actions::CaptionClose, window, _| window.remove_window())
-            .on_action(|_: &Quit, window, cx| {
-                crate::workspace::closing::quit(Some(window.window_handle().window_id()), cx)
-            })
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .bg(theme.background_primary)
-            .map(|d| crate::window_frame::rounded(d, window, cx))
-            .font(if tui {
-                gpui::font(theme.mono_font.clone())
-            } else {
-                theme.ui_font.clone()
-            })
-            .text_size(gpui::rems(1.))
-            .text_color(theme.text_primary)
-            .child(crate::toolbar::render_bare(
-                crate::toolbar::Caption::of(window),
-                cfg!(target_os = "macos") && !window.is_fullscreen(),
-                window.is_maximized(),
-                &theme,
-                &m,
-            ))
-            .child(body)
-            // Fleet keeps the status bar's row, empty.
-            .when(!tui, |d| {
-                d.child(div().h(px(m.status_bar_height)).flex_shrink_0())
-            })
-            .children(self.prompt.clone())
-            .children(self.menu.clone())
-            .children(crate::window_frame::render(&theme, window, cx))
+        let page = cx.entity();
+        list::scroll_keys(
+            div().key_context(list::context("StartPage")),
+            None,
+            move |mv, window, cx| {
+                page.update(cx, |this, cx| {
+                    if this.actions.iter().any(|handle| handle.is_focused(window)) {
+                        this.focus.focus(window, cx);
+                    }
+                    let len = this.rows(cx).len();
+                    this.recent.step(mv, len);
+                    cx.notify();
+                })
+            },
+        )
+        .track_focus(&self.focus)
+        .on_action(cx.listener(|this, _: &list::Confirm, _, cx| this.open_selected(cx)))
+        .on_action(
+            cx.listener(|this, _: &list::ContextMenu, window, cx| {
+                this.menu_at_selection(window, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.cycle(true, window, cx)))
+        .on_action(cx.listener(|this, _: &FocusPrev, window, cx| this.cycle(false, window, cx)))
+        .on_action(cx.listener(|this, _: &Find, window, cx| this.show_field(window, cx)))
+        .on_action(cx.listener(|this, _: &NewFile, _, cx| this.new_file(cx)))
+        .on_action(|_: &CloseWindow, window, _| window.remove_window())
+        .on_action(cx.listener(|this, _: &PopupCancel, window, cx| this.hide_field(window, cx)))
+        // `open` (Ctrl+O): "Open..."'s prompt.
+        .on_action(cx.listener(|this, _: &OpenPath, window, cx| this.show_open(window, cx)))
+        // `quit` (Ctrl+Q): the workspace windows' question, if any.
+        .on_action(|_: &crate::actions::CaptionClose, window, _| window.remove_window())
+        .on_action(|_: &Quit, window, cx| {
+            crate::workspace::closing::quit(Some(window.window_handle().window_id()), cx)
+        })
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .bg(theme.background_primary)
+        .map(|d| crate::window_frame::rounded(d, window, cx))
+        .font(if tui {
+            gpui::font(theme.mono_font.clone())
+        } else {
+            theme.ui_font.clone()
+        })
+        .text_size(gpui::rems(1.))
+        .text_color(theme.text_primary)
+        .child(crate::toolbar::render_bare(
+            crate::toolbar::Caption::of(window),
+            cfg!(target_os = "macos") && !window.is_fullscreen(),
+            window.is_maximized(),
+            &theme,
+            &m,
+        ))
+        .child(body)
+        // Fleet keeps the status bar's row, empty.
+        .when(!tui, |d| {
+            d.child(div().h(px(m.status_bar_height)).flex_shrink_0())
+        })
+        .children(self.prompt.clone())
+        .children(self.menu.clone())
+        .children(crate::window_frame::render(&theme, window, cx))
     }
 }
 
