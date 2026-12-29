@@ -842,6 +842,7 @@ impl EditorView {
         let handle = self.focus_handle.clone();
         let out = cx.on_focus_out(&handle, window, |this, _, _, cx| {
             this.helix_flush(cx);
+            this.close_status(cx);
             this.smart.away = true;
             this.smart.auto_epoch += 1;
             if this.smart.completion.is_some() || this.smart.signature.is_some() {
@@ -929,8 +930,7 @@ impl EditorView {
     /// Escape closes the completion popup first, then the others, then
     /// does what it always did.
     pub(super) fn smart_cancel(&mut self, a: &Cancel, w: &mut Window, cx: &mut Context<Self>) {
-        // M9: the macro expansion goes first.
-        if self.close_macro_expansion(cx) {
+        if self.close_status(cx) || self.close_macro_expansion(cx) {
             return;
         }
         // M10: the quick fixes popup.

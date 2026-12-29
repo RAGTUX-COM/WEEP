@@ -598,10 +598,9 @@ pub mod metrics {
     pub const LINE_STATUS_ACTIVE_WIDTH: f32 = 5.;
     pub const LINE_STATUS_HIT: f32 = 8.;
     pub const LINE_STATUS_DELETION_HEIGHT: f32 = 12.;
-    pub const LINE_STATUS_POPUP_ABOVE: f32 = 39.33;
+    pub const LINE_STATUS_POPUP_ABOVE: f32 = LINE_STATUS_POPUP_HEIGHT + TOOLBAR_GAP;
     pub const LINE_STATUS_POPUP_LEFT: f32 = 6.;
-    pub const LINE_STATUS_POPUP_WIDTH: f32 = 198.;
-    pub const LINE_STATUS_POPUP_HEIGHT: f32 = 35.33;
+    pub const LINE_STATUS_POPUP_HEIGHT: f32 = 32.;
 
     /// M6, batch 11 (twelfth pass). The run icon in run.json's
     /// gutter: WEEP's `run-gutter.svg` (a 10 x 10.67 triangle at 3,2.67 in
@@ -2521,7 +2520,6 @@ scaled_metrics!(
     line_status_deletion_height = LINE_STATUS_DELETION_HEIGHT,
     line_status_popup_above = LINE_STATUS_POPUP_ABOVE,
     line_status_popup_left = LINE_STATUS_POPUP_LEFT,
-    line_status_popup_width = LINE_STATUS_POPUP_WIDTH,
     line_status_popup_height = LINE_STATUS_POPUP_HEIGHT,
     tooltip_shortcut_gap = TOOLTIP_SHORTCUT_GAP,
     run_icon_x = RUN_ICON_X,

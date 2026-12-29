@@ -1,3 +1,5 @@
+mod toolbar;
+
 use super::*;
 use weep_git::{Hunk, HunkKind};
 
@@ -57,6 +59,44 @@ fn bars(
 }
 
 impl EditorView {
+    pub(super) fn close_status(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.status_popup.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn step_status_popup(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(ix) = self.status_popup.and_then(|i| i.checked_add_signed(by)) {
+            self.show_status(ix, cx);
+        }
+    }
+
+    pub(super) fn show_status(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let doc = self.document.read(cx);
+        let Some(hunk) = doc.hunks.get(ix) else {
+            return;
+        };
+        let row = hunk.row;
+        let offset = doc.buffer.line_to_char(row);
+        self.reveal(offset, cx);
+        self.status_popup = Some(ix);
+        self.wheel = None;
+        self.sync_map(cx);
+        let start = self.map.top(self.map.display_row(row, 0));
+        let m = cx.global::<Metrics>();
+        let room = px(m.line_status_popup_above)
+            + self.top_inset
+            + self.line_height() * self.sticky_rows.len() as f32;
+        let bottom = start + self.line_height() * 2.;
+        if start < self.scroll_y + room || bottom > self.scroll_y + self.last_bounds.size.height {
+            let max = self.max_scroll_y(cx);
+            self.scroll_y = (start - room - self.line_height()).clamp(self.min_scroll_y(), max);
+        }
+        cx.notify();
+    }
+
     pub(super) fn can_revert_status(&self, index: usize, cx: &App) -> bool {
         let doc = self.document.read(cx);
         !self.read_only && !doc.is_read_only() && doc.can_revert_hunk(index)

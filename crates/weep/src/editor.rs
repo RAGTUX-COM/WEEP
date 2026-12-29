@@ -218,10 +218,6 @@ pub struct TextMetrics {
     pub line_status_hover_width: f32,
     pub line_status_active_width: f32,
     pub line_status_hit: f32,
-    pub line_status_popup_above: f32,
-    pub line_status_popup_left: f32,
-    pub line_status_popup_width: f32,
-    pub line_status_popup_height: f32,
     /// The blame column (`editor/blame.rs`): its width, where its dates
     /// end and its authors start, all laid out per frame from its text.
     pub blame_width: f32,
@@ -564,10 +560,6 @@ impl TextMetrics {
             line_status_hover_width: m.line_status_hover_width,
             line_status_active_width: m.line_status_active_width,
             line_status_hit: m.line_status_hit,
-            line_status_popup_above: m.line_status_popup_above,
-            line_status_popup_left: m.line_status_popup_left,
-            line_status_popup_width: m.line_status_popup_width,
-            line_status_popup_height: m.line_status_popup_height,
             blame_width: 0.,
             blame_date_width: 0.,
             blame_author_x: 0.,
@@ -4553,17 +4545,16 @@ impl EditorView {
         let shift = event.modifiers.shift;
         let alt = event.modifiers.alt;
         let clicks = event.click_count;
-        if !matches!(hit, Hit::LineStatus(_)) && self.status_popup.take().is_some() {
-            cx.notify();
+        if !matches!(hit, Hit::LineStatus(_)) {
+            self.close_status(cx);
         }
         match hit {
             Hit::LineStatus(ix) => {
-                self.status_popup = if self.status_popup == Some(ix) {
-                    None
+                if self.status_popup == Some(ix) {
+                    self.close_status(cx);
                 } else {
-                    Some(ix)
-                };
-                cx.notify();
+                    self.show_status(ix, cx);
+                }
             }
             Hit::Chevron(row) => {
                 if self.map.fold_at_head(row).is_some() {
@@ -4860,127 +4851,6 @@ impl EditorView {
             .iter()
             .find(|(r, _, span)| *r == row && span.contains(&x))
             .map(|(_, ix, _)| *ix)
-    }
-
-    /// The line-status popup: ↓ and ↑ step through the hunks, Revert puts
-    /// HEAD's lines back, Diff opens the Changed Files tab (M4, later), ×
-    /// closes (ninth pass: a 198 × 35.33 popup-coloured pill 39.33 above the
-    /// hunk, 6 inside the island).
-    fn render_status_popup(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let ix = self.status_popup?;
-        let (row, count) = {
-            let doc = self.document.read(cx);
-            (doc.hunks.get(ix)?.row, doc.hunks.len())
-        };
-        let theme = cx.global::<Theme>().clone();
-        let tm = self.tm;
-        let d = self.map.display_row(row, 0);
-        let top = self.map.top(d) - self.scroll_y - px(tm.line_status_popup_above);
-        let m = *cx.global::<Metrics>();
-        let button = |id: &'static str, label: &'static str, enabled: bool| {
-            div()
-                .id(id)
-                .h_full()
-                .px(px(m.popup_row_pad_x))
-                .flex()
-                .items_center()
-                .rounded(px(m.popup_row_radius))
-                .text_color(if enabled {
-                    theme.popup_text
-                } else {
-                    theme.text_secondary
-                })
-                .when(enabled, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(theme.list_bg_hovered))
-                })
-                .child(label)
-        };
-        let separator = || {
-            div()
-                .w(px(1.))
-                .h(px(m.find_bar_separator_height))
-                .mx(px(m.find_bar_separator_gap_left))
-                .bg(theme.separator)
-        };
-        Some(
-            deferred(
-                div()
-                    .id("line-status-popup")
-                    .occlude()
-                    .absolute()
-                    .top(top)
-                    .left(px(tm.line_status_popup_left))
-                    .w(px(tm.line_status_popup_width))
-                    .h(px(tm.line_status_popup_height))
-                    .px(px(m.popup_pad))
-                    .flex()
-                    .items_center()
-                    .rounded(px(m.popup_radius))
-                    .border_1()
-                    .border_color(theme.popup_border)
-                    .bg(theme.popup_bg)
-                    .map(|d| theme.ui_text(d))
-                    .shadow(vec![BoxShadow {
-                        color: theme.shadow_medium,
-                        offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                        blur_radius: px(m.popup_shadow_blur),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .child(
-                        button("status-next", "↓", ix + 1 < count).on_click(
-                            cx.listener(move |this, _, _, cx| this.step_status_popup(1, cx)),
-                        ),
-                    )
-                    .child(button("status-prev", "↑", ix > 0).on_click(
-                        cx.listener(move |this, _, _, cx| this.step_status_popup(-1, cx)),
-                    ))
-                    .child(separator())
-                    .child(
-                        button("status-revert", "Revert", self.can_revert_status(ix, cx)).on_click(
-                            cx.listener(move |this, _, _, cx| this.revert_status(ix, cx)),
-                        ),
-                    )
-                    .child(
-                        button("status-diff", "Diff", true)
-                            .tooltip(crate::tooltip::Tooltip::text("Show Diff"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.status_popup = None;
-                                cx.emit(EditorEvent::ShowDiff);
-                                cx.notify();
-                            })),
-                    )
-                    .child(separator())
-                    .child(button("status-close", "×", true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.status_popup = None;
-                            cx.notify();
-                        },
-                    ))),
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn step_status_popup(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(ix) = self.status_popup else {
-            return;
-        };
-        let next = ix as isize + by;
-        let (row, count) = {
-            let doc = self.document.read(cx);
-            let Some(h) = doc.hunks.get(next.max(0) as usize) else {
-                return;
-            };
-            (h.row, doc.hunks.len())
-        };
-        if next < 0 || next as usize >= count {
-            return;
-        }
-        self.status_popup = Some(next as usize);
-        let offset = self.document.read(cx).buffer.line_to_char(row);
-        self.reveal(offset, cx);
-        cx.notify();
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -5578,16 +5448,14 @@ impl EditorView {
             )
             .child(
                 button("status-diff", " Diff ", true).on_click(cx.listener(|this, _, _, cx| {
-                    this.status_popup = None;
+                    this.close_status(cx);
                     cx.emit(EditorEvent::ShowDiff);
-                    cx.notify();
                 })),
             )
             .child(gap(1))
             .child(
                 button("status-close", " × ", true).on_click(cx.listener(|this, _, _, cx| {
-                    this.status_popup = None;
-                    cx.notify();
+                    this.close_status(cx);
                 })),
             )
             .into_any_element();
@@ -6242,7 +6110,7 @@ impl EditorView {
                 self.render_problems_tui(cell, window, cx),
             ),
             None => (
-                self.render_status_popup(cx),
+                self.render_status_popup(window, cx),
                 self.render_problems(window, cx),
             ),
         };
