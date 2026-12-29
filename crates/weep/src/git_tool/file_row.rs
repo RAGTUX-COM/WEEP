@@ -89,7 +89,7 @@ impl GitTool {
         &self,
         ix: usize,
         entry: &StatusEntry,
-        selected: bool,
+        compact: bool,
         theme: &Theme,
         m: &Metrics,
         cx: &Context<Self>,
@@ -104,14 +104,31 @@ impl GitTool {
             .size(px(m.git_row_action))
             .tooltip(crate::tooltip::Tooltip::text(label))
         };
-        div()
+        let actions = div()
             .flex_shrink_0()
             .flex()
             .items_center()
-            .mr(px(m.git_rows_gap))
-            .when(!selected, |d| {
-                d.invisible().group_hover("git-file", |s| s.visible())
-            })
+            .mr(px(m.git_rows_gap));
+        if compact {
+            let path = entry.path.clone();
+            return actions.child(
+                button(
+                    "git-file-actions",
+                    "expui/general/moreHorizontal",
+                    "File Actions",
+                )
+                .on_click(cx.listener(
+                    move |_, event: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(GitToolEvent::FileMenu {
+                            path: path.clone(),
+                            at: event.position().into(),
+                        });
+                    },
+                )),
+            );
+        }
+        actions
             .when(show_revert(entry), |d| {
                 let entry = entry.clone();
                 d.child(

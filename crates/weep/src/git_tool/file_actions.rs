@@ -6,6 +6,7 @@ use std::path::Path;
 enum FileAction {
     Add,
     Unstage,
+    Open,
     Revert,
     ShowHead,
 }
@@ -22,6 +23,9 @@ impl FileAction {
         if entry.staged {
             actions.push(Self::Unstage);
         }
+        if entry.status != Status::Deleted {
+            actions.push(Self::Open);
+        }
         if entry.revert_blocker().is_none() {
             actions.push(Self::Revert);
         }
@@ -35,6 +39,7 @@ impl FileAction {
         match self {
             Self::Add => format!("Add `{name}`"),
             Self::Unstage => format!("Unstage `{name}`"),
+            Self::Open => "Open File".into(),
             Self::Revert => format!("Revert `{name}`"),
             Self::ShowHead => "Show Changes from HEAD".into(),
         }
@@ -97,7 +102,7 @@ impl GitTool {
             let tool = cx.weak_entity();
             let shown = entry.clone();
             let head = head.clone();
-            rows.push(MenuEntry::custom(action.label(&name), move |_, cx| {
+            let mut item = MenuEntry::custom(action.label(&name), move |_, cx| {
                 let _ = tool.update(cx, |this, cx| {
                     if this.conflicts() > 0 || !this.entries.contains(&shown) {
                         this.report(Err("The file changed. Review it and try again.".into()), cx);
@@ -110,6 +115,10 @@ impl GitTool {
                                 action == FileAction::Add,
                             )));
                         }
+                        FileAction::Open => {
+                            this.head_open = None;
+                            cx.emit(GitToolEvent::OpenFile(shown.path.clone()));
+                        }
                         FileAction::Revert => cx.emit(GitToolEvent::Revert(shown.clone())),
                         FileAction::ShowHead
                             if this.amend_id_for(&shown.path) == head.as_deref() =>
@@ -121,7 +130,11 @@ impl GitTool {
                         }
                     }
                 });
-            }));
+            });
+            if let (FileAction::Open, MenuEntry::Item(row)) = (action, &mut item) {
+                row.shortcut = crate::keymap::hint_for(cx, "navigate/edit").map(Into::into);
+            }
+            rows.push(item);
         }
         rows
     }
@@ -143,7 +156,7 @@ mod tests {
         };
         assert_eq!(
             FileAction::for_entry(&row, true),
-            [Add, Unstage, Revert, ShowHead]
+            [Add, Unstage, Open, Revert, ShowHead]
         );
         for status in [
             Status::Recreated,
@@ -154,17 +167,21 @@ mod tests {
             row.status = status;
             assert_eq!(
                 FileAction::for_entry(&row, false),
-                [Add, Unstage],
+                if status == Status::Deleted {
+                    vec![Add, Unstage]
+                } else {
+                    vec![Add, Unstage, Open]
+                },
                 "{status:?}"
             );
         }
         row.status = Status::Modified;
         row.unstaged = false;
-        assert_eq!(FileAction::for_entry(&row, false), [Unstage, Revert]);
+        assert_eq!(FileAction::for_entry(&row, false), [Unstage, Open, Revert]);
         row.staged = false;
         row.unstaged = true;
         row.status = Status::Untracked;
-        assert_eq!(FileAction::for_entry(&row, false), [Add, Revert]);
+        assert_eq!(FileAction::for_entry(&row, false), [Add, Open, Revert]);
         row.status = Status::Conflict;
         assert!(FileAction::for_entry(&row, true).is_empty());
     }

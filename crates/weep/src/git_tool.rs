@@ -1367,7 +1367,7 @@ fn compact_caption(ix: usize, file: &StatusEntry, theme: &Theme, m: &Metrics) ->
                 .min_w_0()
                 .overflow_hidden()
                 .text_color(status_text_color(file.status, theme, Skin::Fleet))
-                .child(fitted(name.into_owned()).middle()),
+                .child(fitted(name.into_owned())),
         )
         .into_any_element()
 }
@@ -1863,7 +1863,12 @@ impl GitTool {
                         file_caption(e, theme, m).into_any_element()
                     })
                     .when(!merging && with_box, |d| {
-                        d.child(self.row_actions(ix, e, is_selected, theme, m, cx))
+                        d.child(
+                            self.row_actions(ix, e, layout.narrow, theme, m, cx)
+                                .when(!is_selected, |d| {
+                                    d.invisible().group_hover("git-file", |s| s.visible())
+                                }),
+                        )
                     })
                     .when(!merging && with_box, |d| {
                         d.child(
@@ -2075,32 +2080,35 @@ impl GitTool {
         let check_all_focused = st.check_all.is_focused(window);
         let options_at = st.options_at.clone();
         let options_entity = entity.clone();
-        let header =
-            if merging {
-                section("Resolve conflicts", "Conflicts", conflict_rows, true)
-            } else {
-                let all_entity = entity.clone();
-                let all_press = entity.clone();
-                let check = focus_cycle::stop(
-                    checkbox("git-check-all", all, theme, m).on_click(move |_, _, cx| {
-                        all_entity.update(cx, |this, cx| this.toggle_all(cx))
-                    }),
-                    &st.check_all,
-                    move |_, cx| all_press.update(cx, |this, cx| this.toggle_all(cx)),
-                );
-                section("Changed files", "Changes", count, false)
-                    .child(focus_cycle::reveal(&st.check_all))
-                    .child(div().flex_1())
-                    .child(div().flex_shrink_0().pr(px(check_right)).child(
-                        focus_cycle::check_ring(
+        let header = if merging {
+            section("Resolve conflicts", "Conflicts", conflict_rows, true)
+        } else {
+            let all_entity = entity.clone();
+            let all_press = entity.clone();
+            let check = focus_cycle::stop(
+                checkbox("git-check-all", all, theme, m).on_click(move |_, _, cx| {
+                    all_entity.update(cx, |this, cx| this.toggle_all(cx))
+                }),
+                &st.check_all,
+                move |_, cx| all_press.update(cx, |this, cx| this.toggle_all(cx)),
+            );
+            section("Changed files", "Changes", count, false)
+                .child(focus_cycle::reveal(&st.check_all))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .ml(px(m.git_count_gap))
+                        .pr(px(check_right))
+                        .child(focus_cycle::check_ring(
                             check,
                             check_all_focused,
                             all != CheckState::Off,
                             theme,
                             m,
-                        ),
-                    ))
-            };
+                        )),
+                )
+        };
         let rows_list = div()
             .id("git-rows")
             .track_focus(&self.focus_handle)

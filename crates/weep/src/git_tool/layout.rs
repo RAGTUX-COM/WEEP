@@ -92,6 +92,11 @@ impl Layout {
         } else {
             m.git_name_x
         };
+        let caption = if narrow {
+            caption + m.git_row_action
+        } else {
+            caption
+        };
         let indent_limit = (caption - name - 2. * m.icon_size).max(0.);
         let actions = Actions::fit(width, steps, m);
         let mut files = m.git_header_height + m.git_rows_gap + m.git_row;
