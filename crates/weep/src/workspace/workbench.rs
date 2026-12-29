@@ -3345,13 +3345,22 @@ impl Workspace {
     }
 
     fn new_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<SearchTool> {
+        let side = self.side_showing(Tool::Search).unwrap_or(Side::Left);
+        self.panel_mut(side).seek(|t| t.matches_jump(Tool::Search));
+        self.new_search_in(side, window, cx)
+    }
+
+    pub(super) fn new_search_in(
+        &mut self,
+        side: Side,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SearchTool> {
         let view = Self::make_search_tool(self.root.clone(), window, cx);
         let instance = view.entity_id().as_u64() as usize;
         self.searches.insert(instance, view.clone());
         self.wire_search(instance, window, cx);
-        let side = self.side_showing(Tool::Search).unwrap_or(Side::Left);
         let panel = self.panel_mut(side);
-        panel.seek(|t| t.matches_jump(Tool::Search));
         let ix = panel
             .tools
             .iter()

@@ -97,10 +97,9 @@ impl Workspace {
         )]
     }
 
-    /// A new console of `language` in the bottom panel; its process starts
-    /// now.
     fn new_repl(
         &mut self,
+        side: Side,
         language: &'static ReplLanguage,
         focus: bool,
         window: &mut Window,
@@ -140,7 +139,7 @@ impl Workspace {
         self.next_repl += 1;
         self.repls.push((id, view.clone()));
         self.last_repl = Some(id);
-        let panel = self.panel_mut(Side::Bottom);
+        let panel = self.panel_mut(side);
         panel.tools.push(ToolTab {
             tool: console_tool(language),
             instance: id,
@@ -211,14 +210,15 @@ impl Workspace {
                 .map(|(id, _)| *id))
     }
 
-    fn repl_new_tool(
+    pub(super) fn new_repl_in(
         &mut self,
+        side: Side,
         language: &'static ReplLanguage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.language_here(language) {
-            self.new_repl(language, true, window, cx);
+            self.new_repl(side, language, true, window, cx);
         }
     }
 
@@ -235,7 +235,7 @@ impl Workspace {
         match self.current_repl(language, window, cx) {
             Some(id) => self.show_repl(id, true, window, cx),
             None => {
-                self.new_repl(language, true, window, cx);
+                self.new_repl(Side::Bottom, language, true, window, cx);
             }
         }
     }
@@ -263,7 +263,7 @@ impl Workspace {
                 self.show_repl(id, false, window, cx);
                 id
             }
-            None => self.new_repl(language, false, window, cx),
+            None => self.new_repl(Side::Bottom, language, false, window, cx),
         };
         if let Some(view) = self.repl_view(id).cloned() {
             view.update(cx, |v, cx| {
@@ -366,7 +366,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.repl_new_tool(&PYTHON, window, cx);
+        self.new_repl_in(Side::Bottom, &PYTHON, window, cx);
     }
 
     pub(super) fn python_console_jump_to_tool(
@@ -411,7 +411,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.repl_new_tool(&FSHARP, window, cx);
+        self.new_repl_in(Side::Bottom, &FSHARP, window, cx);
     }
 
     pub(super) fn fsharp_interactive_jump_to_tool(

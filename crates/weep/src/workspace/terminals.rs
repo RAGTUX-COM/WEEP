@@ -175,6 +175,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_terminal_in(Side::Bottom, profile, focus, window, cx);
+    }
+
+    pub(super) fn new_terminal_in(
+        &mut self,
+        side: Side,
+        profile: Option<Profile>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = profile.or_else(|| Self::default_terminal_profile(cx)) else {
             self.notify_error(
                 "No shell found",
@@ -184,7 +195,7 @@ impl Workspace {
             return;
         };
         let id = self.open_shell(profile, self.root.clone(), window, cx);
-        let panel = self.panel_mut(Side::Bottom);
+        let panel = self.panel_mut(side);
         panel.tools.push(ToolTab {
             tool: Tool::Terminal,
             instance: id,

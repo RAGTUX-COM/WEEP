@@ -79,6 +79,7 @@ mod test_icons; // the web pack: run icons from the syntax tree
 mod test_jump; // the test-to-tested jump by name (`weep/goto-test`), any language whose row names its tests
 mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
+mod tool_menu;
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
 mod vim; // vim mode: the keys before the keymap, the effects, the status bar's pill
 mod vim_rc; // vim mode's `weep/vim/edit-rc` and `weep/vim/reload-rc`, the vimrc's errors
@@ -224,6 +225,8 @@ pub enum Tool {
 }
 
 impl Tool {
+    const DEFAULT_LEFT: [Tool; 4] = [Tool::Files, Tool::Search, Tool::Git, Tool::History];
+
     /// Alphabetical, as Fleet's chooser lists them, ignoring case
     /// ("Terminal", "Tests", "TODO").
     pub const ALL: [Tool; 31] = [
@@ -410,8 +413,8 @@ impl ToolTab {
         (self.tool == Tool::Terminal).then_some(self.instance)
     }
 
-    fn has_close_button(&self) -> bool {
-        matches!(self.tool, Tool::Terminal | Tool::Run | Tool::Docked) || self.extra_search()
+    fn has_close_button(&self, side: Side) -> bool {
+        side != Side::Left || !Tool::DEFAULT_LEFT.contains(&self.tool) || self.extra_search()
     }
 
     fn matches_jump(&self, tool: Tool) -> bool {
@@ -1613,11 +1616,7 @@ impl Workspace {
         let name_menu = workspace_menu::NameState::load(&root);
         let locations = Self::load_locations(&root);
         let panels = [
-            Panel::new(
-                layout.left,
-                vec![Tool::Files, Tool::Search, Tool::Git, Tool::History],
-                cx,
-            ),
+            Panel::new(layout.left, Tool::DEFAULT_LEFT.to_vec(), cx),
             Panel::new(layout.bottom, Vec::new(), cx),
             Panel::new(layout.right, Vec::new(), cx),
         ];
@@ -2562,7 +2561,7 @@ impl Workspace {
             if panel
                 .tools
                 .get(panel.active)
-                .is_some_and(ToolTab::has_close_button)
+                .is_some_and(|tab| tab.has_close_button(side))
             {
                 self.close_tool_tab(side, panel.active, window, cx);
                 return;
@@ -3758,63 +3757,6 @@ impl Workspace {
         cx.notify();
     }
 
-    fn tools_open(&self, half: &Half, cx: &App) -> bool {
-        self.menu
-            .as_ref()
-            .is_some_and(|menu| menu.read(cx).opened_from(&half.tool_button))
-    }
-
-    fn toggle_tools(&mut self, side: Side, h: usize, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::menu::{MenuEntry, MenuIcon};
-        let half = &self.panel(side).halves[h];
-        if let Some(menu) = self
-            .menu
-            .as_ref()
-            .filter(|menu| menu.read(cx).opened_from(&half.tool_button))
-        {
-            menu.update(cx, |menu, cx| menu.dismiss(window, cx));
-            return;
-        }
-        let button_focus = half.tools.is_empty().then(|| half.button_focus.clone());
-        let trigger = half.tool_button.clone();
-        let id = half.id;
-        let titles = self.tool_titles();
-        let color = cx.global::<Theme>().icon_primary;
-        let tui = crate::skin::Skin::current(cx) == crate::skin::Skin::Tui;
-        let entries = self
-            .offered_tools()
-            .into_iter()
-            .map(|tool| {
-                let (label, path) = tool_title(&titles, tool);
-                let owner = cx.weak_entity();
-                let mut entry = MenuEntry::custom(label, move |window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        let panel = this.panel_mut(side);
-                        if let Some(h) = panel.half_index(id) {
-                            panel.current = h;
-                            this.choose_tool(side, tool, window, cx);
-                        }
-                    });
-                });
-                if let MenuEntry::Item(row) = &mut entry {
-                    if !tui {
-                        row.icon = Some(MenuIcon {
-                            path: path.into(),
-                            color,
-                            glyph: "",
-                        });
-                    }
-                    if tool == Tool::History {
-                        row.extra.alias = Some("Git History");
-                    }
-                }
-                entry
-            })
-            .collect();
-        let menu = cx.new(|cx| ContextMenu::tools(entries, trigger, button_focus, window, cx));
-        self.show_menu(menu, cx);
-    }
-
     /// The tools the `+` chooser and Goto's Tools list: every one, but for
     /// a tool that stands on a rung of the language ladder no language in
     /// the workspace has (M11, rule 4 of admission: no Tests, Coverage or
@@ -3852,7 +3794,12 @@ impl Workspace {
             return;
         }
         // An open tool stays in the panel and half the user picked.
-        let side = self.side_showing(tool).unwrap_or(side);
+        let showing = self.side_showing(tool);
+        if tool == Tool::Run && showing.is_none() {
+            self.open_run_popup(window, cx);
+            return;
+        }
+        let side = showing.unwrap_or(side);
         let panel = self.panel_mut(side);
         let ix = match panel.seek(|t| t.matches_jump(tool)) {
             Some(ix) => ix,
@@ -4714,7 +4661,7 @@ impl Workspace {
             let entity = entity.clone();
             let menu_entity = cx.entity();
             let close_entity = cx.entity();
-            let closable = tab.has_close_button();
+            let closable = tab.has_close_button(side);
             let label = self.tool_tab_label(*tab, cx);
             let query = tab.tool == Tool::Search
                 && self.searches[&tab.instance]
@@ -5432,7 +5379,7 @@ impl Workspace {
             let dragged = *tab;
             let active = ix == panel.active;
             let focused = active && panel_focused;
-            let closable = tab.has_close_button();
+            let closable = tab.has_close_button(side);
             // A docked editor tab with unsaved edits shows `●` in its close
             // cell until hovered, as in the editor's strip.
             let dirty = tab.tool == Tool::Docked
@@ -7481,7 +7428,16 @@ fn one_per_document<View, Id: PartialEq>(views: impl Iterator<Item = (View, Id)>
 
 #[cfg(test)]
 mod chooser_order_tests {
-    use super::{by_title, Tool, ToolTab, ToolTitles};
+    use super::{by_title, Side, Tool, ToolTab, ToolTitles};
+
+    #[test]
+    fn tools_opened_outside_the_default_strip_can_be_closed_in_place() {
+        let git = ToolTab::single(Tool::Git);
+        assert!(git.has_close_button(Side::Right));
+        assert!(git.has_close_button(Side::Bottom));
+        assert!(!git.has_close_button(Side::Left));
+        assert!(ToolTab::single(Tool::Bookmarks).has_close_button(Side::Left));
+    }
 
     #[test]
     fn search_jump_finds_the_main_tab_even_after_reordering() {
@@ -7490,8 +7446,8 @@ mod chooser_order_tests {
             instance: 1,
         };
         let primary = ToolTab::single(Tool::Search);
-        assert!(extra.has_close_button());
-        assert!(!primary.has_close_button());
+        assert!(extra.has_close_button(Side::Left));
+        assert!(!primary.has_close_button(Side::Left));
         let mut tabs = vec![extra, ToolTab::single(Tool::Files), primary];
         let search = |t: &ToolTab| t.matches_jump(Tool::Search);
         assert_eq!(tabs.iter().position(search), Some(2));

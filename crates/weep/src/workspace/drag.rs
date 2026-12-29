@@ -1201,7 +1201,7 @@ impl Workspace {
 
     // ---- the drop ---------------------------------------------------------------
 
-    fn drop_on(
+    pub(super) fn drop_on(
         &mut self,
         what: Dragged,
         target: Target,
