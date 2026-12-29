@@ -10,6 +10,7 @@
 mod commit_list;
 mod file_actions;
 mod file_row;
+mod layout;
 mod staging;
 mod sync;
 use file_row::file_caption;
@@ -20,6 +21,7 @@ use crate::assets::{file_icon, icon};
 use crate::checkbox::{checkbox, CheckState};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
 use crate::input::{InputEvent, TextInput};
+use crate::label::fitted;
 use crate::scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
@@ -30,6 +32,7 @@ use gpui::{
     FontWeight, ScrollHandle, SharedString, Window,
 };
 use history_details::CommitDetails;
+use layout::{Layout, Sections, SyncForm};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -128,6 +131,7 @@ struct GitStops {
     steps: [FocusHandle; 3],
     options: FocusHandle,
     check_all: FocusHandle,
+    sync_toggle: FocusHandle,
     pull_push: FocusHandle,
     local: FocusHandle,
     local_push: FocusHandle,
@@ -147,6 +151,7 @@ impl GitStops {
             steps: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             options: cx.focus_handle(),
             check_all: cx.focus_handle(),
+            sync_toggle: cx.focus_handle(),
             pull_push: cx.focus_handle(),
             local: cx.focus_handle(),
             local_push: cx.focus_handle(),
@@ -318,11 +323,13 @@ pub struct GitTool {
     file_anchor: crate::list::Anchor,
     /// The upstream side of "Unsynced commits" (tool-02).
     sync: SyncState,
+    sections: Sections,
     /// A refresh is reading on the background executor; one asked for
     /// meanwhile runs after it.
     refreshing: bool,
     refresh_again: bool,
     focus_handle: FocusHandle,
+    changes_scroll: ScrollHandle,
     scroll: ScrollHandle,
     /// Unsynced commits on a branch without an upstream.
     commits_scroll: ScrollHandle,
@@ -653,9 +660,11 @@ impl GitTool {
             writes: Default::default(),
             file_anchor: Default::default(),
             sync: SyncState::default(),
+            sections: Sections::default(),
             refreshing: false,
             refresh_again: false,
             focus_handle: cx.focus_handle(),
+            changes_scroll: ScrollHandle::new(),
             scroll: ScrollHandle::new(),
             commits_scroll: ScrollHandle::new(),
             local_cursor: CommitCursor::new(cx),
@@ -1230,7 +1239,25 @@ impl GitTool {
         if self.conflicts() == 0 && !self.entries.is_empty() {
             out.push(st.check_all.clone());
         }
-        if !rebasing && self.upstream.is_some() {
+        if rebasing {
+            return out;
+        }
+        match self.sections {
+            Sections::All => {}
+            Sections::Changes => {
+                out.push(st.sync_toggle.clone());
+                return out;
+            }
+            Sections::Commits => out = vec![st.sync_toggle.clone()],
+        }
+        out.extend(self.sync_stops());
+        out
+    }
+
+    fn sync_stops(&self) -> Vec<FocusHandle> {
+        let st = &self.stops;
+        let mut out = Vec::new();
+        if self.upstream.is_some() {
             out.push(st.pull_push.clone());
             if !self.sync.outgoing.is_empty() {
                 out.push(st.local.clone());
@@ -1248,7 +1275,7 @@ impl GitTool {
             if !self.sync.visible(Lane::Incoming).is_empty() {
                 out.push(self.incoming_cursor.focus.clone());
             }
-        } else if !rebasing && self.sync.publish.is_some() {
+        } else if self.sync.publish.is_some() {
             out.push(st.remote.clone());
             out.push(st.push.clone());
             if !self.sync.outgoing.is_empty() {
@@ -1257,7 +1284,7 @@ impl GitTool {
             if !self.sync.visible(Lane::Outgoing).is_empty() {
                 out.push(self.local_cursor.focus.clone());
             }
-        } else if !rebasing {
+        } else {
             out.push(st.push.clone());
             out.push(st.chip.clone());
             if !self.commits.is_empty() {
@@ -1267,16 +1294,22 @@ impl GitTool {
         out
     }
 
-    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
-        let stops = self.focus_stops(cx);
-        focus_cycle::step(&stops, true, window, cx);
+    fn step_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        focus_cycle::step(&self.focus_stops(cx), forward, window, cx);
+        if self.changes_scroll.max_offset().y > px(0.)
+            && (self.focus_handle.is_focused(window) || self.stops.check_all.is_focused(window))
+        {
+            self.changes_scroll.scroll_to_bottom();
+        }
         cx.notify();
     }
 
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_focus(true, window, cx);
+    }
+
     fn focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
-        let stops = self.focus_stops(cx);
-        focus_cycle::step(&stops, false, window, cx);
-        cx.notify();
+        self.step_focus(false, window, cx);
     }
 
     pub fn options_anchor(&self) -> crate::list::Anchor {
@@ -1302,6 +1335,35 @@ fn changed_file_item(ix: usize, conflicts: usize, group: FileGroup) -> usize {
 
 fn file_height(m: &Metrics) -> f32 {
     m.git_row - m.git_rows_gap
+}
+
+fn compact_caption(ix: usize, file: &StatusEntry, theme: &Theme, m: &Metrics) -> gpui::AnyElement {
+    let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+    let description = match &file.old_path {
+        Some(old) => format!("{} ({})", file.path.display(), old.display()),
+        None if file.status == Status::Recreated => {
+            format!("{} · Deletion staged", file.path.display())
+        }
+        None => file.path.display().to_string(),
+    };
+    div()
+        .id(("git-caption", ix))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(m.git_rows_gap))
+        .overflow_hidden()
+        .tooltip(crate::tooltip::Tooltip::text(description))
+        .child(status_mark(file.status, theme, m).w(px(m.icon_size)))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(status_text_color(file.status, theme, Skin::Fleet))
+                .child(fitted(name.into_owned()).middle()),
+        )
+        .into_any_element()
 }
 
 fn git_row_shift(top: f32, row: f32, height: f32) -> f32 {
@@ -1627,20 +1689,114 @@ impl Render for GitTool {
         if tui {
             return self.render_tui(window, cx);
         }
+        let tool = cx.entity();
+        gpui::container_query(move |size, window, cx| {
+            tool.update(cx, |this, cx| this.render_fleet(size, window, cx))
+        })
+        .size_full()
+        .into_any_element()
+    }
+}
+
+impl GitTool {
+    fn render_fleet(
+        &mut self,
+        size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let theme = cx.global::<Theme>().clone();
-        let m = Metrics::for_git(window, cx);
+        let mut m = Metrics::for_git(window, cx);
+        let form = if self.rebasing() {
+            SyncForm::Rebase
+        } else if self.sync.publish.is_some() {
+            SyncForm::Publish
+        } else if self.upstream.is_some() {
+            SyncForm::Upstream
+        } else {
+            SyncForm::Local
+        };
+        let steps = self.steps();
+        let widths: Vec<_> = steps
+            .iter()
+            .map(|(step, _)| theme.ui_text_width(step.label(), window).ceil())
+            .collect();
+        let layout = Layout::fit(
+            size,
+            form,
+            &widths,
+            self.entries.is_empty() && self.amend_diff().is_some_and(|d| !d.entries.is_empty()),
+            self.status_error().is_some(),
+            &mut m,
+        );
+        self.sections = match (layout.sections, self.sections) {
+            (Sections::Changes, Sections::Commits) if !self.message.read(cx).is_focused(window) => {
+                Sections::Commits
+            }
+            (Sections::Changes, Sections::All)
+                if self.sync_stops().iter().any(|stop| stop.is_focused(window)) =>
+            {
+                Sections::Commits
+            }
+            _ => layout.sections,
+        };
+        if self.sections == Sections::All && self.stops.sync_toggle.is_focused(window) {
+            self.focus_handle.focus(window, cx);
+        }
+        let mut panel = git_panel(&theme)
+            .key_context("GitTool")
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev));
+        if self.sections != Sections::Commits {
+            panel = panel.child(self.render_changes(&layout, &steps, &theme, &m, window, cx));
+        }
+        if form == SyncForm::Rebase {
+            return panel;
+        }
+        let divider = div()
+            .h(px(m.git_split_gap))
+            .mx(px(m.panel_pad_x))
+            .flex_shrink_0()
+            .bg(theme.background_primary);
+        if self.sections != Sections::All {
+            let toggle = self.sync_toggle(&theme, &m, window, cx);
+            if self.sections == Sections::Changes {
+                return panel.child(divider).child(toggle);
+            }
+            panel = panel.child(toggle);
+        }
+        let sync = if form == SyncForm::Local {
+            self.render_publish(&theme, &m, window, cx)
+        } else {
+            self.render_sync(&theme, &m, &layout, window, cx)
+        };
+        panel
+            .child(divider)
+            .child(sync.when(self.sections == Sections::All, |s| s.min_h(px(layout.sync))))
+    }
+
+    fn render_changes(
+        &self,
+        layout: &Layout,
+        steps: &[(Step, bool)],
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let entity = cx.entity();
         let input = self.message.read(cx);
         let focused = input.is_focused(window);
-        let field_height = m.git_field_height.max(
-            crate::input::multiline_line_height(&m) * input.visible_lines() as f32
-                + 2. * m.control_border,
-        );
+        let message_focus = input.focus_handle(cx);
+        let field_height = layout.message_height(input.visible_lines(), m);
         let can_commit = self.can_commit(cx);
+        let commit_label = if layout.narrow && self.options.amending() {
+            "Amend"
+        } else {
+            self.commit_label()
+        };
         let all = CheckState::of(&self.entries);
-        let check_right = m
-            .git_checkbox_right
-            .max(scrollbar::zone(m.scrollbar_thumb, &m) - m.panel_pad_x);
+        let check_right = layout.check_right;
         let selected = self.selected.clone();
         let selection = if self.focus_handle.is_focused(window) {
             theme.list_bg_focused
@@ -1651,7 +1807,7 @@ impl Render for GitTool {
         let shown: Vec<&StatusEntry> = self.entries.iter().collect();
         let conflict_rows = self.conflicts();
         let merging = conflict_rows > 0;
-        let steps = self.steps();
+        let indent = |depth: usize| px((depth as f32 * m.git_tree_indent).min(layout.indent_limit));
         // One changed file's row, `depth` folders in when grouped; the
         // last commit's files ("Changes from HEAD") have no checkbox.
         let file_row = |ix: usize, e: &StatusEntry, depth: usize, group: FileGroup| {
@@ -1670,12 +1826,12 @@ impl Render for GitTool {
                     .when(!merging && with_box, |row| {
                         self.with_file_menu(row, e, is_selected, cx)
                     })
-                    .h(px(file_height(&m)))
+                    .h(px(file_height(m)))
                     .mb(px(m.git_rows_gap))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .pl(px(depth as f32 * m.git_tree_indent))
+                    .pl(indent(depth))
                     .rounded(px(m.popup_row_radius))
                     .when(is_selected, |d| d.bg(selection))
                     .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
@@ -1695,9 +1851,13 @@ impl Render for GitTool {
                             cx.notify();
                         });
                     })
-                    .child(file_caption(e, &theme, &m))
+                    .child(if layout.narrow && !merging && with_box {
+                        compact_caption(ix, e, theme, m)
+                    } else {
+                        file_caption(e, theme, m).into_any_element()
+                    })
                     .when(!merging && with_box, |d| {
-                        d.child(self.row_actions(ix, e, is_selected, &theme, &m, cx))
+                        d.child(self.row_actions(ix, e, is_selected, theme, m, cx))
                     })
                     .when(!merging && with_box, |d| {
                         d.child(
@@ -1705,8 +1865,8 @@ impl Render for GitTool {
                                 checkbox(
                                     ElementId::NamedInteger("git-check".into(), ix as u64),
                                     CheckState::of([e]),
-                                    &theme,
-                                    &m,
+                                    theme,
+                                    m,
                                 )
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
@@ -1738,12 +1898,12 @@ impl Render for GitTool {
             let state = CheckState::of(files.iter().copied());
             div()
                 .id(ElementId::NamedInteger("git-folder".into(), key as u64))
-                .h(px(file_height(&m)))
+                .h(px(file_height(m)))
                 .mb(px(m.git_rows_gap))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .pl(px(depth as f32 * m.git_tree_indent))
+                .pl(indent(depth))
                 .rounded(px(m.popup_row_radius))
                 .when(is_selected, |d| d.bg(selection))
                 .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
@@ -1773,20 +1933,14 @@ impl Render for GitTool {
                         )),
                 )
                 .child(
-                    div()
-                        .ml(px(m.git_folder_name_gap))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .gap(px(m.git_count_gap))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .child(div().text_color(theme.text_primary).child(label))
-                        .child(
-                            div()
-                                .text_color(theme.text_secondary)
-                                .child(files_label(files.len())),
-                        ),
+                    crate::label::name_and_detail(
+                        label,
+                        Some(fitted(files_label(files.len())).vanishing()),
+                        false,
+                        m.git_count_gap,
+                        theme,
+                    )
+                    .ml(px(m.git_folder_name_gap)),
                 )
                 .when(!merging && with_box, |d| {
                     d.child(
@@ -1794,8 +1948,8 @@ impl Render for GitTool {
                             checkbox(
                                 ElementId::NamedInteger("git-folder-check".into(), key as u64),
                                 state,
-                                &theme,
-                                &m,
+                                theme,
+                                m,
                             )
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
@@ -1848,7 +2002,7 @@ impl Render for GitTool {
         let rows = list(&shown, 0, FileGroup::Changes);
         // A section's header: a 24 px row; "Resolve conflicts" has
         // Fleet's 12 px red circle with a white "!" before it.
-        let section = |title: &'static str, count: usize, alarm: bool| {
+        let section = |title: &'static str, short: &'static str, count: usize, alarm: bool| {
             div()
                 .flex_shrink_0()
                 .h(px(m.git_header_height))
@@ -1874,12 +2028,21 @@ impl Render for GitTool {
                             .child("!"),
                     )
                 })
-                .child(div().text_color(theme.text_primary).child(title))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_color(theme.text_primary)
+                        .child(fitted(title).compact(Some(short.into()))),
+                )
                 .child(
                     div()
                         .ml(px(m.git_count_gap))
+                        .flex_shrink_0()
+                        .max_w(px(3. * m.icon_size))
+                        .overflow_hidden()
                         .text_color(theme.text_secondary)
-                        .child(SharedString::from(count.to_string())),
+                        .child(fitted(count.to_string())),
                 )
         };
         // While a conflict is left: its rows, then "Changed files" as a
@@ -1889,14 +2052,14 @@ impl Render for GitTool {
             let others = rows.len() - conflict_rows;
             rows.insert(
                 conflict_rows,
-                section("Changed files", others, false).into_any_element(),
+                section("Changed files", "Changes", others, false).into_any_element(),
             );
         }
         // Amending: "Changes from HEAD" and the last commit's files under
         // the changed ones, without checkboxes (tool-04).
         let head = self.options.head_files(&self.entries);
         if !head.is_empty() {
-            rows.push(section("Changes from HEAD", head.len(), false).into_any_element());
+            rows.push(section("Changes from HEAD", "HEAD", head.len(), false).into_any_element());
             rows.extend(list(&head, rows.len().max(shown.len()), FileGroup::Head));
         }
         let count = self.entries.len();
@@ -1908,18 +2071,18 @@ impl Render for GitTool {
         let options_entity = entity.clone();
         let header =
             if merging {
-                section("Resolve conflicts", conflict_rows, true)
+                section("Resolve conflicts", "Conflicts", conflict_rows, true)
             } else {
                 let all_entity = entity.clone();
                 let all_press = entity.clone();
                 let check = focus_cycle::stop(
-                    checkbox("git-check-all", all, &theme, &m).on_click(move |_, _, cx| {
+                    checkbox("git-check-all", all, theme, m).on_click(move |_, _, cx| {
                         all_entity.update(cx, |this, cx| this.toggle_all(cx))
                     }),
                     &st.check_all,
                     move |_, cx| all_press.update(cx, |this, cx| this.toggle_all(cx)),
                 );
-                section("Changed files", count, false)
+                section("Changed files", "Changes", count, false)
                     .child(focus_cycle::reveal(&st.check_all))
                     .child(div().flex_1())
                     .child(div().flex_shrink_0().pr(px(check_right)).child(
@@ -1927,8 +2090,8 @@ impl Render for GitTool {
                             check,
                             check_all_focused,
                             all != CheckState::Off,
-                            &theme,
-                            &m,
+                            theme,
+                            m,
                         ),
                     ))
             };
@@ -1943,21 +2106,27 @@ impl Render for GitTool {
                 |d| d.bg(theme.list_bg_selected),
             ))
             .children(rows);
-        let rows_list = git_list(rows_list, "git-rows-bar", &self.scroll, &theme, &m)
+        let rows_list = git_list(rows_list, "git-rows-bar", &self.scroll, theme, m)
             .flex_basis(px(0.))
-            .min_h(px(m.git_row))
+            .min_h(px(layout.files))
             .mt(px(m.git_header_gap));
         let commit_press = entity.clone();
         let options_press = entity.clone();
-        let changes = git_section("git-changes-section", m.focus_outline)
+        git_section("git-changes-section", m.focus_outline)
+            .track_scroll(&self.changes_scroll)
+            .when(self.sections == Sections::All && !self.rebasing(), |s| {
+                s.min_h(px(layout.changes + m.focus_outline))
+            })
+            .child(focus_cycle::scrolls(&self.changes_scroll))
             .child(
                 div()
                     .h(px(field_height))
                     .min_h(px(m.git_field_height))
                     .mt(px(m.git_field_top))
                     .px(px(m.panel_pad_x))
+                    .child(focus_cycle::reveal(&message_focus))
                     .child(
-                        crate::search_tool::frame(focused, window, &theme, &m)
+                        crate::search_tool::frame(focused, window, theme, m)
                             .h_full()
                             .child(
                                 div()
@@ -1975,8 +2144,9 @@ impl Render for GitTool {
                     .mt(px(m.git_button_gap))
                     .px(px(m.panel_pad_x))
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(m.git_button_gap))
+                    .gap(px(layout.actions.gap))
                     .when(steps.is_empty(), |d| {
                         // Keep both states the same width when the stroke grows.
                         let pad = px(m.text_button_pad_x);
@@ -1984,9 +2154,9 @@ impl Render for GitTool {
                             return d.child(
                                 crate::dialog::disabled_button(
                                     "git-commit",
-                                    self.commit_label().into(),
-                                    &theme,
-                                    &m,
+                                    commit_label.into(),
+                                    theme,
+                                    m,
                                 )
                                 .px(pad),
                             );
@@ -1994,11 +2164,11 @@ impl Render for GitTool {
                         d.child(focus_cycle::stop(
                             crate::dialog::button(
                                 "git-commit",
-                                self.commit_label().into(),
+                                commit_label.into(),
                                 crate::dialog::ButtonKind::Secondary,
                                 st.commit.is_focused(window),
-                                &theme,
-                                &m,
+                                theme,
+                                m,
                             )
                             .px(pad)
                             .active(move |s| s.bg(theme.button_secondary_bg_pressed))
@@ -2018,9 +2188,10 @@ impl Render for GitTool {
                             return crate::dialog::disabled_button(
                                 id,
                                 step.label().into(),
-                                &theme,
-                                &m,
-                            );
+                                theme,
+                                m,
+                            )
+                            .px(px(layout.actions.pad));
                         }
                         let handle = &st.steps[step as usize];
                         let press = entity.clone();
@@ -2030,9 +2201,10 @@ impl Render for GitTool {
                                 step.label().into(),
                                 crate::dialog::ButtonKind::Secondary,
                                 handle.is_focused(window),
-                                &theme,
-                                &m,
+                                theme,
+                                m,
                             )
+                            .px(px(layout.actions.pad))
                             .on_click(move |_, _, cx| {
                                 entity.update(cx, |this, cx| this.step(step, cx))
                             }),
@@ -2047,6 +2219,7 @@ impl Render for GitTool {
                                 .id("git-options")
                                 .relative()
                                 .size(px(m.search_sliders_button))
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -2067,8 +2240,8 @@ impl Render for GitTool {
                         ),
                         options_focused,
                         m.button_radius,
-                        &theme,
-                        &m,
+                        theme,
+                        m,
                     )),
             )
             .children(self.status_error().map(|e| {
@@ -2078,37 +2251,17 @@ impl Render for GitTool {
                     .flex_shrink_0()
                     .px(px(m.panel_pad_x))
                     .mt(px(m.git_button_gap))
+                    .line_height(px(m.git_publish_line))
                     .text_color(theme.text_dangerous)
                     .min_w_0()
                     .overflow_hidden()
                     .tooltip(crate::tooltip::Tooltip::with_detail("Git", message.clone()))
                     .child(crate::label::wrapped(message, Some(2)))
             }))
+            .child(focus_cycle::scrolls_end())
             .child(focus_cycle::scrolls(&self.scroll))
             .child(rows_list)
-            .child(focus_cycle::scrolls_end());
-        let panel = git_panel(&theme)
-            .key_context("GitTool")
-            .on_action(cx.listener(Self::focus_next))
-            .on_action(cx.listener(Self::focus_prev))
-            .child(changes);
-        if self.rebasing() {
-            return panel.into_any_element();
-        }
-        panel
-            .child(
-                div()
-                    .h(px(m.git_split_gap))
-                    .mx(px(m.panel_pad_x))
-                    .flex_shrink_0()
-                    .bg(theme.background_primary),
-            )
-            .child(if self.has_sync_rows() {
-                self.render_sync(&theme, &m, window, cx)
-            } else {
-                self.render_publish(&theme, &m, window, cx)
-            })
-            .into_any_element()
+            .child(focus_cycle::scrolls_end())
     }
 }
 
