@@ -510,23 +510,28 @@ impl Focusable for FileTree {
 }
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(tree_keys());
+}
+
+fn tree_keys() -> impl IntoIterator<Item = gpui::KeyBinding> {
     use gpui::KeyBinding;
-    cx.bind_keys([
-        KeyBinding::new("up", TreeUp, Some("FileTree")),
-        KeyBinding::new("down", TreeDown, Some("FileTree")),
-        KeyBinding::new("shift-up", TreeExtendUp, Some("FileTree")),
-        KeyBinding::new("shift-down", TreeExtendDown, Some("FileTree")),
-        KeyBinding::new("left", TreeLeft, Some("FileTree")),
-        KeyBinding::new("right", TreeRight, Some("FileTree")),
-        KeyBinding::new("enter", TreeOpen, Some("FileTree")),
-        KeyBinding::new("space", TreeSelect, Some("FileTree")),
-        KeyBinding::new("home", TreeHome, Some("FileTree")),
-        KeyBinding::new("end", TreeEnd, Some("FileTree")),
-        KeyBinding::new("pageup", TreePageUp, Some("FileTree")),
-        KeyBinding::new("pagedown", TreePageDown, Some("FileTree")),
+    let ctx = Some("FileTree && !Input");
+    [
+        KeyBinding::new("up", TreeUp, ctx),
+        KeyBinding::new("down", TreeDown, ctx),
+        KeyBinding::new("shift-up", TreeExtendUp, ctx),
+        KeyBinding::new("shift-down", TreeExtendDown, ctx),
+        KeyBinding::new("left", TreeLeft, ctx),
+        KeyBinding::new("right", TreeRight, ctx),
+        KeyBinding::new("enter", TreeOpen, ctx),
+        KeyBinding::new("space", TreeSelect, ctx),
+        KeyBinding::new("home", TreeHome, ctx),
+        KeyBinding::new("end", TreeEnd, ctx),
+        KeyBinding::new("pageup", TreePageUp, ctx),
+        KeyBinding::new("pagedown", TreePageDown, ctx),
         // Before the workspace's `focus-editor`: a search's query goes first.
-        KeyBinding::new("escape", TreeEscape, Some("FileTree")),
-    ]);
+        KeyBinding::new("escape", TreeEscape, ctx),
+    ]
 }
 
 impl FileTree {
@@ -2141,6 +2146,22 @@ pub(crate) fn search_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_keys_let_the_inline_name_take_spaces_and_navigation() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+
+        let keys = Keymap::new(Vec::from_iter(tree_keys()));
+        let stack = ["Workspace", "FileTree", "Input"].map(|s| KeyContext::parse(s).unwrap());
+        for key in [
+            "space", "up", "down", "shift-up", "pageup", "pagedown", "enter", "escape",
+        ] {
+            let typed = [Keystroke::parse(key).unwrap()];
+            let bound = |ctx: &[KeyContext]| !keys.bindings_for_input(&typed, ctx).0.is_empty();
+            assert!(bound(&stack[..2]), "{key}");
+            assert!(!bound(&stack), "{key}");
+        }
+    }
 
     #[test]
     fn only_folder_targets_include_children_after_a_refresh() {
