@@ -5,6 +5,11 @@ use super::*;
 use gpui::AnyElement;
 
 impl EditorView {
+    pub(crate) fn can_edit(&self, cx: &App) -> bool {
+        let doc = self.document.read(cx);
+        !self.read_only && !doc.is_read_only() && doc.too_big().is_none()
+    }
+
     /// Whether the document refuses edits: a read-only file (the card comes
     /// up) or one too big to have been read.
     pub(super) fn refuse_edit(&mut self, cx: &mut Context<Self>) -> bool {
@@ -44,33 +49,5 @@ impl EditorView {
         } else {
             crate::file_states::read_only_card(self.last_bounds.size, anchor, theme, &m, window)
         })
-    }
-
-    /// The big-file empty state when the document was too big to read.
-    pub(super) fn render_big_file(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let doc = self.document.read(cx);
-        let bytes = doc.too_big()?;
-        let path = doc.path.clone()?;
-        let focused = self.focus_handle.is_focused(window);
-        let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
-        let theme = cx.global::<Theme>();
-        let m = cx.global::<Metrics>();
-        let state = crate::file_states::big_file(path, bytes, focused, tui, theme, m);
-        Some(
-            div()
-                .key_context("Editor")
-                .track_focus(&self.focus_handle)
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _, window, cx| this.focus_handle.focus(window, cx)),
-                )
-                .size_full()
-                .child(state)
-                .into_any_element(),
-        )
     }
 }

@@ -23,6 +23,7 @@ mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
 mod horizontal;
 pub(crate) use horizontal::scroll_x_to_show;
+mod big_file;
 mod inlay;
 mod link_fold; // a Markdown link's address drawn as a mark (`weep.markdown.foldLinks`)
 mod markers; // M10: a conflicted file's marker blocks and their chips
@@ -30,7 +31,7 @@ mod md_select; // the toolbar over a selection in a Markdown file
 mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/...`)
 pub mod problems;
 pub mod quick_fixes;
-mod read_only; // M10: the read-only card and the big-file empty state
+mod read_only;
 pub mod rename;
 pub(crate) mod selection_shape;
 pub mod smart;
@@ -84,6 +85,7 @@ pub enum EditorEvent {
     Changed,
     Saved,
     Copied(String),
+    PreviewFile,
     /// A right click at this window position: the workspace opens the editor menu.
     ContextMenu(Point<Pixels>),
     /// M8: a right click on the breakpoint on `line` of `path` in the gutter:
@@ -1412,6 +1414,7 @@ pub struct EditorView {
     /// M10: Fleet's read-only card is up, shown when the caret was here
     /// (`editor/read_only.rs`); it goes when the caret moves.
     read_only_hint: Option<usize>,
+    big_file: Option<big_file::FileActions>,
     /// Paints the caret's line in this colour instead of the current line's
     /// (the inline usages' preview washes the usage's line).
     pub line_wash: Option<Hsla>,
@@ -1665,6 +1668,7 @@ impl EditorView {
             space_px: px(0.),
             read_only: false,
             read_only_hint: None,
+            big_file: None,
             run_rows: None,
             sql_driver: None,
             problems_open: false,

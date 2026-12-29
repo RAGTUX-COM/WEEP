@@ -1996,16 +1996,12 @@ impl Workspace {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => text,
                 Err(_) => {
-                    self.notify_error(
-                        "Not a text file",
-                        format!("{} is not UTF-8 text", path.display()),
-                        cx,
-                    );
+                    self.file_error("open", path, "Not a UTF-8 text file".into(), cx);
                     return None;
                 }
             },
             Err(e) => {
-                self.notify_error("Cannot read file", format!("{}: {e}", path.display()), cx);
+                self.file_error("read", path, e.to_string(), cx);
                 return None;
             }
         };
@@ -2104,6 +2100,11 @@ impl Workspace {
                     this.pack_edited(&editor, cx);
                 }
                 EditorEvent::Copied(text) => this.remember_copied(text),
+                EditorEvent::PreviewFile => {
+                    if let Some(path) = editor.read(cx).path(cx) {
+                        this.preview_large_file(&path, cx);
+                    }
+                }
                 EditorEvent::ContextMenu(position) => {
                     this.editor_context_menu(&editor, *position, cx)
                 }
@@ -2165,6 +2166,20 @@ impl Workspace {
         self.markdown_editor_created(&editor, cx);
         self.console_editor_created(&editor, cx);
         editor
+    }
+
+    fn preview_large_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let (title, text) = match crate::file_states::read_preview(path) {
+            Ok(data) => data,
+            Err(error) => {
+                self.file_error("preview", path, error.to_string(), cx);
+                return;
+            }
+        };
+        let document = cx.new(|cx| Document::preview(title, &text, Self::settings(cx)));
+        let editor = self.new_editor(document, cx);
+        self.insert_tab(TabView::Editor(editor.clone()), false, cx);
+        self.focus_later(editor.read(cx).focus_handle(cx), cx);
     }
 
     /// `autoSave`: `autoSave.delay` ms after the last edit, every dirty

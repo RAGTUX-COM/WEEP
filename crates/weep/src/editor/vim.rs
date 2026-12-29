@@ -420,11 +420,7 @@ impl EditorView {
         };
         let before = self.document.read(cx).buffer.version();
         let scroll_before = self.scroll_y;
-        let editable = {
-            let doc = self.document.read(cx);
-            doc.too_big().is_none() && !doc.is_read_only()
-        };
-        let outcome = if editable {
+        let outcome = if self.can_edit(cx) {
             let cursor = &mut self.cursor;
             let document = self.document.clone();
             let view = &mut hview;
@@ -562,11 +558,7 @@ impl EditorView {
         };
         let before = self.document.read(cx).buffer.version();
         let scroll_before = self.scroll_y;
-        let editable = {
-            let doc = self.document.read(cx);
-            doc.too_big().is_none() && !doc.is_read_only()
-        };
-        let outcome = if editable {
+        let outcome = if self.can_edit(cx) {
             let cursor = &mut self.cursor;
             let document = self.document.clone();
             let view = &mut state.view;

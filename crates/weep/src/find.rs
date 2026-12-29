@@ -399,7 +399,7 @@ impl FindBar {
 
     /// `replace-one`: replaces the current match and moves to the next.
     pub fn replace_one(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.replace_target() else {
+        let Some(editor) = self.replace_target(cx) else {
             return;
         };
         let Some(i) = self.current else {
@@ -427,16 +427,15 @@ impl FindBar {
         self.search(SearchFrom::Next, cx);
     }
 
-    fn replace_target(&self) -> Option<Entity<EditorView>> {
+    fn replace_target(&self, cx: &App) -> Option<&Entity<EditorView>> {
         self.editor
             .as_ref()
-            .filter(|_| self.is_open() && self.replace_shown)
-            .cloned()
+            .filter(|e| self.is_open() && self.replace_shown && e.read(cx).can_edit(cx))
     }
 
     /// `replace-all`: every match, last to first, in one undo step.
     pub fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.replace_target() else {
+        let Some(editor) = self.replace_target(cx) else {
             return;
         };
         let Ok(query) = Query::new(&self.query(cx), self.options()) else {
@@ -1182,6 +1181,7 @@ impl FindBar {
             .children(chevron.map(|c| c.mt(px((m.find_bar_height - m.icon_size) / 2.))))
             .child(pair(field, query(row()), buttons(row())));
         let replace_row = self.replace_shown.then(|| {
+            let editable = self.replace_target(cx).is_some();
             let button = |id: &'static str,
                           label: &'static str,
                           enabled,
@@ -1197,10 +1197,13 @@ impl FindBar {
                     .rounded(px(m.button_radius))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.button_secondary_text_disabled)
+                    .when(!editable, |d| {
+                        d.tooltip(Tooltip::text(crate::file_states::READ_ONLY_TEXT))
+                    })
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                         window.prevent_default()
                     })
-                    .when(enabled, |d| {
+                    .when(editable && enabled, |d| {
                         d.cursor_pointer()
                             .text_color(theme.button_secondary_text)
                             .hover(|s| s.bg(theme.ghost_hovered))

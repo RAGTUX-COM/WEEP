@@ -9,11 +9,8 @@
 //!   line, from the text column's start: a lock and "Read-only file.
 //!   Changes cannot be made." It stays until dismissed or the caret moves
 //!   (`editor/read_only.rs` draws it with [`read_only_card`]).
-//! - **Too big** (past `localBigFileMinimumThreshold`): the file is not
-//!   read; the editor area is an empty state, a red error circle, "The file
-//!   is 60 MB and can take some time to open." and two links, "Open in
-//!   <the file manager>" (the focused one, outlined) and "Open in
-//!   associated application". No link opens it in the editor.
+//! - **Too big**: do not load the file. Offer a bounded read-only preview
+//!   alongside the file manager and system application.
 //!
 //! Sizes are `metrics::READ_ONLY_HINT_*` and `metrics::BIG_FILE_*`, measured
 //! on the probe's shots. The tui skin draws the card as a box of three rows
@@ -23,16 +20,15 @@ use crate::assets::icon;
 use crate::skin::Cell;
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    div, point, prelude::*, px, size, AnyElement, App, Bounds, BoxShadow, FontWeight, Pixels,
-    Point, SharedString, Size, Window,
+    div, point, prelude::*, px, size, AnyElement, Bounds, BoxShadow, Pixels, Point, Size, Window,
 };
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The card's words, Fleet's.
 pub const READ_ONLY_TEXT: &str = "Read-only file. Changes cannot be made.";
 
-/// The second link's words, Fleet's.
 pub const OPEN_ASSOCIATED: &str = "Open in associated application";
 
 /// Whether the file cannot be written: no write permission bit is set
@@ -42,21 +38,75 @@ pub fn read_only(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly())
 }
 
-/// A size in Fleet's whole megabytes: the probe's 63 000 000-byte file read
-/// "60 MB", so mebibytes, rounded (estimate between rounding and flooring).
-pub fn size_mb(bytes: u64) -> u64 {
-    (bytes as f64 / (1024. * 1024.)).round() as u64
+pub fn file_size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * KB;
+    let (unit, step) = if bytes >= MB {
+        ("MB", MB)
+    } else if bytes >= KB {
+        ("KB", KB)
+    } else {
+        return format!("{bytes} B");
+    };
+    let value = bytes as f64 / step as f64;
+    if value < 10. && bytes % step != 0 {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
+    }
 }
 
-/// The empty state's sentence, Fleet's words.
 pub fn big_file_text(bytes: u64) -> String {
     format!(
-        "The file is {} MB and can take some time to open.",
-        size_mb(bytes)
+        "The file is {} and can take some time to open.",
+        file_size(bytes)
     )
 }
 
-/// The first link's words: "Open in Dolphin" on the probe's KDE desktop.
+const PREVIEW_BYTES: usize = weep_lang::Text::HEAD;
+
+pub fn preview_label(bytes: u64) -> String {
+    if bytes > PREVIEW_BYTES as u64 {
+        format!("Preview first {}", file_size(PREVIEW_BYTES as u64))
+    } else {
+        "Preview text".into()
+    }
+}
+
+pub fn read_preview(path: &Path) -> io::Result<(String, String)> {
+    let (text, truncated) = preview_text(std::fs::File::open(path)?)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let label = if truncated {
+        format!("First {}", file_size(PREVIEW_BYTES as u64))
+    } else {
+        "Preview".into()
+    };
+    Ok((format!("{label} · {name}"), text))
+}
+
+fn preview_text(file: impl Read) -> io::Result<(String, bool)> {
+    let mut bytes = Vec::new();
+    file.take(PREVIEW_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > PREVIEW_BYTES;
+    bytes.truncate(PREVIEW_BYTES);
+    let binary = || io::Error::new(io::ErrorKind::InvalidData, "Not a UTF-8 text file");
+    if bytes.contains(&0) {
+        return Err(binary());
+    }
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) if truncated && e.utf8_error().error_len().is_none() => {
+            let end = e.utf8_error().valid_up_to();
+            let mut prefix = e.into_bytes();
+            prefix.truncate(end);
+            String::from_utf8(prefix).map_err(|_| binary())?
+        }
+        Err(_) => return Err(binary()),
+    };
+    Ok((text, truncated))
+}
+
 pub fn reveal_text() -> String {
     format!("Open in {}", file_manager_name())
 }
@@ -259,111 +309,25 @@ pub fn read_only_card_tui(at: Point<Pixels>, theme: &Theme, m: Metrics, cell: Ce
         .into_any_element()
 }
 
-/// The big-file empty state: fills the editor's area. `focused` outlines
-/// the first link, as Fleet's focus does.
-pub fn big_file(
-    path: PathBuf,
-    bytes: u64,
-    focused: bool,
-    tui: Option<Cell>,
-    theme: &Theme,
-    m: &Metrics,
-) -> AnyElement {
-    let reveal = path.clone();
-    let open = path;
-    let link = |id: &'static str, label: SharedString, outlined: bool| {
-        div()
-            .id(id)
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .text_color(theme.link)
-            .hover(|s| s.underline())
-            .child(label)
-            .map(|d| match tui {
-                Some(_) => d.when(outlined, |d| d.bg(theme.list_bg_focused)),
-                None => d
-                    .h(px(m.big_file_line))
-                    .flex()
-                    .items_center()
-                    .px(px(m.big_file_link_pad_x))
-                    .border_1()
-                    .rounded(px(m.button_radius / 2.))
-                    .border_color(if outlined {
-                        theme.border_focused
-                    } else {
-                        gpui::transparent_black()
-                    }),
-            })
-    };
-    let first = link("big-file-reveal", reveal_text().into(), focused)
-        .on_click(move |_, _: &mut Window, cx: &mut App| cx.reveal_path(&reveal));
-    let second = link("big-file-open", OPEN_ASSOCIATED.into(), false)
-        .on_click(move |_, _: &mut Window, cx: &mut App| cx.open_with_system(&open));
-    let text: SharedString = big_file_text(bytes).into();
-    match tui {
-        Some(cell) => div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .font_family(theme.mono_font.clone())
-            .text_size(px(cell.font_size))
-            .line_height(px(cell.h))
-            .child(
-                div()
-                    .h(px(cell.h))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.icon_red)
-                    .child("(!)"),
-            )
-            .child(div().h(px(cell.h)))
-            .child(
-                div()
-                    .h(px(cell.h))
-                    .text_color(theme.text_primary)
-                    .child(text),
-            )
-            .child(div().h(px(cell.h)))
-            .child(first)
-            .child(second)
-            .into_any_element(),
-        None => div()
-            .size_full()
-            // The block's centre 1 under the island's (tab row included):
-            // centred in the area under the tab row with the row's height,
-            // less 2, kept free below (matched on the shots).
-            .pb(px((m.editor_tab_bar_height - 2. * m.zoom).max(0.)))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .map(|d| theme.ui_text(d))
-            .child(icon(
-                "expui/status/errorOutline",
-                m.big_file_icon,
-                theme.icon_red,
-            ))
-            .child(
-                div()
-                    .mt(px(m.big_file_icon_gap))
-                    .h(px(m.big_file_line))
-                    .flex()
-                    .items_center()
-                    .whitespace_nowrap()
-                    .text_color(theme.text_primary)
-                    .child(text),
-            )
-            .child(div().mt(px(m.big_file_links_gap)).child(first))
-            .child(second)
-            .into_any_element(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_reads_only_the_prefix_and_stops_before_a_split_character() {
+        let mut bytes = vec![b'x'; PREVIEW_BYTES - 2];
+        bytes.extend("🍎 pears".as_bytes());
+        let mut rest = bytes.as_slice();
+        let (text, partial) = preview_text(&mut rest).unwrap();
+        assert!(partial);
+        assert_eq!(text, "x".repeat(PREVIEW_BYTES - 2));
+        assert_eq!(rest, &bytes[PREVIEW_BYTES + 1..]);
+        let exact = vec![b'y'; PREVIEW_BYTES];
+        assert!(!preview_text(exact.as_slice()).unwrap().1);
+        for invalid in [&b"txt\0dat"[..], b"bad\xffbytes", b"tail\xf0\x9f"] {
+            assert!(preview_text(invalid).is_err());
+        }
+    }
 
     #[test]
     fn read_only_hint_stays_next_to_the_line_inside_the_pane() {
@@ -385,8 +349,12 @@ mod tests {
 
     #[test]
     fn sizes_read_as_fleet_prints_them() {
-        assert_eq!(size_mb(63_000_000), 60);
-        assert_eq!(size_mb(20 * 1024 * 1024), 20);
+        assert_eq!(file_size(0), "0 B");
+        assert_eq!(file_size(6), "6 B");
+        assert_eq!(file_size(1024), "1 KB");
+        assert_eq!(file_size(1536), "1.5 KB");
+        assert_eq!(file_size(2600048), "2.5 MB");
+        assert_eq!(file_size(20 * 1024 * 1024), "20 MB");
         assert_eq!(
             big_file_text(63_000_000),
             "The file is 60 MB and can take some time to open."

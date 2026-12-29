@@ -313,6 +313,7 @@ pub struct Document {
     /// whatever the disk says (`Document::hold_read_only`).
     held_read_only: bool,
     too_big: Option<u64>,
+    preview_title: Option<String>,
 }
 
 fn modified_time(path: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -416,6 +417,7 @@ impl Document {
             read_only: false,
             held_read_only: false,
             too_big: None,
+            preview_title: None,
         };
         doc.read_only = doc
             .path
@@ -486,7 +488,19 @@ impl Document {
         Ok(())
     }
 
+    /// A preview has no backing path, so neither Save All nor a disk
+    /// notification can mistake a prefix for the complete file.
+    pub fn preview(title: String, text: &str, settings: &Settings) -> Self {
+        let mut doc = Self::new(None, text, settings);
+        doc.preview_title = Some(title);
+        doc.read_only = true;
+        doc
+    }
+
     pub fn title(&self) -> String {
+        if let Some(title) = &self.preview_title {
+            return title.clone();
+        }
         self.path
             .as_ref()
             .and_then(|p| p.file_name())
@@ -507,7 +521,7 @@ impl Document {
     /// Only an explicit save can recreate a file that disappeared.
     pub(crate) fn include_in_autosave(&self) -> bool {
         let Some(path) = &self.path else {
-            return true;
+            return !self.read_only;
         };
         // Let the save report I/O errors; skip only a confirmed absence.
         self.disk_modified.is_none() || path.try_exists().unwrap_or(true)
@@ -2416,6 +2430,16 @@ fn move_problems(buffer: &Buffer, at: &mut u64, problems: &mut Vec<Problem>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_cannot_replace_the_file_it_came_from() {
+        let doc = Document::preview("Preview".into(), "head", &Settings::parse("{}").unwrap());
+        assert_eq!(doc.title(), "Preview");
+        assert!(doc.is_read_only());
+        assert!(doc.path.is_none());
+        assert!(!doc.include_in_save_all());
+        assert!(!doc.disk_changed());
+    }
 
     /// M12: a comment's TODO to its line's end paints as `comment.todo`.
     #[test]
