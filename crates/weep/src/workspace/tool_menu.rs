@@ -1,4 +1,3 @@
-use super::drag::Dragged;
 use super::*;
 use crate::tiling::{Target, Zone};
 
@@ -69,7 +68,7 @@ impl Workspace {
         self.show_menu(menu, cx);
     }
 
-    fn tool_to_move(&self, tool: Tool, target: &Half) -> Option<Dragged> {
+    fn tool_to_move(&self, tool: Tool, target: &Half) -> Option<RowTab> {
         if matches!(tool, Tool::Terminal | Tool::Search) || repl::console_language(tool).is_some() {
             return None;
         }
@@ -78,14 +77,14 @@ impl Workspace {
             return None;
         }
         if let Some((pane, ix)) = self.hosted_tool(matches) {
-            return Some(Dragged::Tab(self.panes[pane].tabs[ix].id()));
+            return Some(RowTab::Editor(self.panes[pane].tabs[ix].id()));
         }
         self.panels
             .iter()
             .flat_map(Panel::all_tools)
             .find(|tab| matches(tab))
             .copied()
-            .map(Dragged::Tool)
+            .map(RowTab::Tool)
     }
 
     fn open_tool_here(
