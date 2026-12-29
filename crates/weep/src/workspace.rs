@@ -35,6 +35,7 @@ mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod file_clipboard;
+mod file_conflict;
 pub(crate) use file_clipboard::FileClipboard;
 mod file_create;
 mod file_delete;
@@ -2679,7 +2680,12 @@ impl Workspace {
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.active_editor().cloned() {
-            self.save_editor(&editor, cx);
+            let document = editor.read(cx).document.clone();
+            if document.update(cx, |d, cx| d.would_overwrite(cx)) {
+                self.review_disk_change(editor, cx);
+            } else {
+                self.save_editor(&editor, cx);
+            }
         }
     }
 
@@ -4566,20 +4572,16 @@ impl Workspace {
                     Some(find) => find.clone().into_any_element(),
                     None => div().into_any_element(),
                 };
-                let conflict = editor.read(cx).document.read(cx).conflict;
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child({
-                        let text =
-                            self.editor_with_preview(editor, bar, under, theme, m, window, cx);
-                        // A CSV file's table in the text's place.
-                        self.editor_or_table(editor, text, theme, m, cx)
-                    })
-                    .when(conflict, |d| {
-                        d.child(self.render_banner(editor.clone(), theme, m))
-                    })
+                let body = div().flex_1().min_h_0().relative().child({
+                    let text = self.editor_with_preview(editor, bar, under, theme, m, window, cx);
+                    // A CSV file's table in the text's place.
+                    self.editor_or_table(editor, text, theme, m, cx)
+                });
+                if editor.read(cx).document.read(cx).conflict {
+                    self.with_conflict_banner(body, editor, theme, m, cx)
+                } else {
+                    body
+                }
             }
             TabView::Settings(settings) => {
                 div().flex_1().min_h_0().relative().child(settings.clone())
