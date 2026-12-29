@@ -58,13 +58,13 @@ impl Workspace {
                         row.shortcut = Some("Move here".into());
                     }
                     if tool == Tool::History {
-                        row.extra.alias = Some("Git History");
+                        row.extra.alias = Some("Git History".into());
                     }
                 }
                 entry
             })
             .collect();
-        let menu = cx.new(|cx| ContextMenu::tools(entries, trigger, button_focus, window, cx));
+        let menu = cx.new(|cx| ContextMenu::tab_picker(entries, trigger, button_focus, window, cx));
         self.show_menu(menu, cx);
     }
 

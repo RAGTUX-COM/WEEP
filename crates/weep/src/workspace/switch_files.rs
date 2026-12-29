@@ -15,11 +15,63 @@ pub(super) struct SwitchFiles {
 }
 
 impl Workspace {
-    pub(super) fn tab_rows<'a>(
-        &self,
-        tabs: impl Iterator<Item = &'a Tab>,
-        cx: &App,
-    ) -> Vec<ListRow> {
+    pub(super) fn toggle_tabs(&mut self, p: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::menu::MenuEntry;
+        let pane = &self.panes[p];
+        let button = pane.tab_button.clone();
+        if let Some(menu) = self
+            .menu
+            .as_ref()
+            .filter(|menu| menu.read(cx).opened_from(&button))
+        {
+            menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+            return;
+        }
+        let entries = self
+            .tab_rows(pane.tabs.iter(), cx)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, tab)| {
+                let id = pane.tabs[ix].id();
+                let path = pane.tabs[ix].path(cx);
+                let label = match tab.detail {
+                    Some(folder) => format!("{} · {folder}", tab.text).into(),
+                    None => tab.text,
+                };
+                let workspace = cx.weak_entity();
+                let mut entry = MenuEntry::custom(label, move |window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        if let Some((p, ix)) = this.tab_place(id) {
+                            this.activate_tab(p, ix, window, cx);
+                        }
+                    });
+                });
+                if let MenuEntry::Item(row) = &mut entry {
+                    row.extra.icon_room = true;
+                    if pane.active == Some(ix) {
+                        row.extra.dot = Some(cx.global::<Theme>().border_focused);
+                    }
+                    if let Some(file) = path {
+                        let relative = file.strip_prefix(&self.root).unwrap_or(&file);
+                        row.extra.alias = Some(display_path(relative).into());
+                        row.extra.tooltip = row.extra.alias.clone();
+                    }
+                    if tab.dirty {
+                        row.shortcut = Some("Unsaved".into());
+                    }
+                }
+                entry
+            })
+            .collect();
+        let menu = cx.new(|cx| {
+            ContextMenu::tab_picker(entries, button, None, window, cx)
+                .with_selection(pane.active)
+                .with_max_width(crate::theme::metrics::WORKSPACE_MENU_MAX_WIDTH)
+        });
+        self.show_menu(menu, cx);
+    }
+
+    fn tab_rows<'a>(&self, tabs: impl Iterator<Item = &'a Tab>, cx: &App) -> Vec<ListRow> {
         let mut counts = std::collections::HashMap::new();
         let tabs: Vec<_> = tabs
             .map(|tab| {

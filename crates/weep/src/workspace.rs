@@ -1042,6 +1042,7 @@ struct Pane {
     /// selected tab (`workspace/tab_strip.rs`).
     scroll: ScrollHandle,
     revealed: Rc<Cell<tab_strip::Revealed>>,
+    tab_button: crate::list::Anchor,
     focus_handle: FocusHandle,
     /// The split's find and replace bar, over its active editor.
     find: Entity<FindBar>,
@@ -1066,6 +1067,7 @@ impl Pane {
             active: None,
             scroll: ScrollHandle::new(),
             revealed: Rc::default(),
+            tab_button: Default::default(),
             focus_handle: cx.focus_handle(),
             find: Workspace::new_find_bar(cx),
             tui_grid: Rc::new(Cell::new((0, 0))),
@@ -4099,7 +4101,7 @@ impl Workspace {
         m: &Metrics,
         window: &Window,
         cx: &Context<Self>,
-        tui: Option<crate::skin::Cell>,
+        style: tab_strip::TabStyle,
     ) -> Stateful<Div> {
         let pane = &self.panes[p];
         let tab = &pane.tabs[ix];
@@ -4139,6 +4141,7 @@ impl Workspace {
             None => path_text,
         };
         let close_left = Self::settings(cx).tab_close_button_on_the_left();
+        let show_icon = !style.compact() && (icon_path.is_some() || mark.is_some());
         let entity = cx.entity();
         let ghost_title = title.clone();
         let (bg, border, text) = if focused {
@@ -4172,16 +4175,16 @@ impl Workspace {
                 ix as u64,
             ))
             .group("tab")
-            .map(|d| match tui {
+            .map(|d| match style {
                 // The fill is the label's own; the tab's last cell is the
                 // frame's line between tabs (see the children below).
-                Some(cell) => d
+                tab_strip::TabStyle::Tui(cell) => d
                     .h(px(cell.h))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .cursor_pointer(),
-                None => d
+                _ => d
                     .h(px(m.editor_tab_height))
                     .max_w_full()
                     .pl(px(m.editor_tab_pad_left))
@@ -4250,8 +4253,8 @@ impl Workspace {
                 });
             })
             .tooltip(Tooltip::text(path_text))
-            .map(|d| match tui {
-                Some(cell) => {
+            .map(|d| match style {
+                tab_strip::TabStyle::Tui(cell) => {
                     let (glyph, glyph_color) = match &tab.view {
                         TabView::Editor(_) => crate::skin::file_glyph(&title, theme),
                         TabView::Settings(_) => ("≡", theme.text_secondary),
@@ -4349,8 +4352,8 @@ impl Workspace {
                         d.child(label).child(close_cell)
                     }
                 }
-                None => d
-                    .when(icon_path.is_some() || mark.is_some() || close_left, |d| {
+                _ => d
+                    .when(close_left || show_icon, |d| {
                         d.child(
                             div()
                                 .size(px(m.icon_size))
@@ -4407,9 +4410,18 @@ impl Workspace {
                         )
                     })
                     .child(
-                        crate::tool_tab::file_label(title, selected, window)
-                            .when(preview, |d| d.italic())
-                            .when(gone, |d| d.line_through()),
+                        if style.compact() {
+                            crate::tool_tab::flexible_label(
+                                crate::label::fitted(title),
+                                selected,
+                                window.rem_size(),
+                            )
+                        } else {
+                            crate::tool_tab::file_label(title, selected, window)
+                        }
+                        .flex_grow(1.)
+                        .when(preview, |d| d.italic())
+                        .when(gone, |d| d.line_through()),
                     )
                     // Fleet's dot beside the title, with the × on the left
                     // (`tabCloseButtonOnTheLeft`).
@@ -4484,157 +4496,6 @@ impl Workspace {
                         )
                     }),
             })
-    }
-
-    fn render_tab_row(
-        &self,
-        p: usize,
-        theme: &Theme,
-        m: &Metrics,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let pane = &self.panes[p];
-        // During a drag the dragged tab has left the row and the gap
-        // lies where it would land.
-        let tabs: Vec<gpui::AnyElement> = self
-            .pane_row(p)
-            .into_iter()
-            .enumerate()
-            .map(|(slot, shown)| match shown {
-                crate::tiling::Slot::Tab { index, .. } => self
-                    .render_tab(p, index, slot, theme, m, window, cx, None)
-                    .into_any_element(),
-                crate::tiling::Slot::Gap => {
-                    self.render_gap(&pane.slots, slot, px(m.editor_tab_height))
-                }
-            })
-            .collect();
-        let overflow = pane.scroll.max_offset().x > px(0.);
-        let arrow = |which: &'static str, path: &'static str, delta: f32| {
-            let scroll = pane.scroll.clone();
-            div()
-                .id(which)
-                .size(px(m.editor_tab_scroll_box))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_click(move |_, _, _| {
-                    let o = scroll.offset();
-                    let max = scroll.max_offset().x;
-                    scroll.set_offset(point((o.x + px(delta)).clamp(-max, px(0.)), o.y));
-                })
-                .child(icon(path, m.icon_size, theme.text_tertiary))
-        };
-        let row_menu = cx.entity();
-        let row = div()
-            .id(ElementId::NamedInteger("tab-row".into(), p as u64))
-            .h(px(m.editor_tab_bar_height))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .px(px(m.panel_pad_x))
-            // Past the last tab: the row's own menu (a tab's stops here).
-            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                let position = event.position;
-                row_menu.update(cx, |this, cx| {
-                    this.tab_row_context_menu(p, position, window, cx)
-                });
-            })
-            .when(overflow, |d| {
-                d.child(arrow(
-                    "tabs-left",
-                    "expui/general/chevronLeft",
-                    120. * m.zoom,
-                ))
-            })
-            .child(
-                div()
-                    .id(ElementId::NamedInteger("tabs".into(), p as u64))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&pane.scroll)
-                    .flex()
-                    .items_center()
-                    .gap(px(m.editor_tab_gap))
-                    .when(overflow, |d| d.pl(px(m.editor_tab_gap)))
-                    .children(tabs),
-            )
-            // A row that changes its width keeps its selected tab in view.
-            .child(Self::pane_row_follow(
-                cx.entity_id(),
-                pane,
-                tab_strip::RowFollow {
-                    slot: self.pane_active_slot(p),
-                    pad: 0.,
-                    lead: if overflow { m.editor_tab_gap } else { 0. },
-                    step: None,
-                },
-            ))
-            .when(overflow, |d| {
-                d.child(arrow(
-                    "tabs-right",
-                    "expui/general/chevronRight",
-                    -120. * m.zoom,
-                ))
-            });
-        if !crate::editor::corner::is_ide(cx)
-            || crate::skin::Skin::current(cx) == crate::skin::Skin::Tui
-        {
-            return row.into_any_element();
-        }
-        let workspace = cx.entity();
-        let button = div()
-            .id(ElementId::NamedInteger("tab-row-more".into(), p as u64))
-            .ml(px(m.corner_gap))
-            .size(px(m.md_layout_cell))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(m.md_layout_radius))
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.problems_weak_tag_bg))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(icon(
-                "expui/general/moreVertical",
-                m.icon_size,
-                theme.text_tertiary,
-            ));
-        let more = move |compact: bool| {
-            let tip = if compact {
-                "Preview, Recent Files, Tabs and More"
-            } else {
-                "Recent Files, Tabs and More"
-            };
-            button
-                .tooltip(crate::tooltip::Tooltip::text(tip))
-                .on_click(move |event, window, cx| {
-                    let position = event.position();
-                    workspace.update(cx, |this, cx| {
-                        this.tab_row_more_menu(p, position, compact, window, cx)
-                    });
-                })
-        };
-        let Some(toggles) =
-            self.layout_toggles(pane.active_tab().and_then(Tab::editor), theme, m, cx)
-        else {
-            return row.child(more(false)).into_any_element();
-        };
-        let min_width = px(markdown::layout_width(m, pane.tabs.len() > 1));
-        gpui::container_query(move |size, _, _| {
-            let compact = size.width < min_width;
-            row.w_full()
-                .when(!compact, |row| row.child(toggles))
-                .child(more(compact))
-        })
-        .h(px(m.editor_tab_bar_height))
-        .flex_shrink_0()
-        .into_any_element()
     }
 
     fn render_tab_view(
@@ -4751,7 +4612,7 @@ impl Workspace {
                                             m,
                                             window,
                                             cx,
-                                            Some(cell),
+                                            tab_strip::TabStyle::Tui(cell),
                                         )
                                         .into_any_element(),
                                     crate::tiling::Slot::Gap => {
@@ -4847,7 +4708,17 @@ impl Workspace {
                 |d| d.child(self.zoom_canvas(pane.id, cx)),
             )
             .when(show_tabs, |d| {
-                d.child(self.render_tab_row(p, theme, m, window, cx))
+                let workspace = cx.entity();
+                let metrics = *m;
+                d.child(
+                    gpui::container_query(move |size, window, cx| {
+                        workspace.update(cx, |this, cx| {
+                            this.editor_tabs(p, size.width.into(), &metrics, window, cx)
+                        })
+                    })
+                    .h(px(m.editor_tab_bar_height))
+                    .flex_shrink_0(),
+                )
             })
             .child(body)
             // Fleet's emptied split has a cross where its row began (its

@@ -71,7 +71,7 @@ pub struct RowExtra {
     pub title: bool,
     /// An action above the results, such as Fetch in Remote Branches.
     pub hide_on_search: bool,
-    pub alias: Option<&'static str>,
+    pub alias: Option<SharedString>,
     pub matches: Vec<std::ops::Range<usize>>,
 }
 
@@ -280,7 +280,7 @@ pub fn filter_entries(all: &[MenuEntry], query: &str) -> Vec<MenuEntry> {
                 let matches = search.find_in_line(label);
                 if matches.is_empty()
                     && !matches!(entry, MenuEntry::Item(row)
-                    if row.extra.alias.is_some_and(|alias| !search.find_in_line(alias).is_empty()))
+                    if row.extra.alias.as_deref().is_some_and(|alias| !search.find_in_line(alias).is_empty()))
                 {
                     continue;
                 }
@@ -554,11 +554,15 @@ impl ContextMenu {
             trigger,
             kind: DropdownKind::Options,
         });
+        self.with_selection(index)
+    }
+
+    pub(crate) fn with_selection(mut self, index: Option<usize>) -> Self {
         self.selected = index.filter(|i| self.entries.get(*i).is_some_and(MenuEntry::selectable));
         self
     }
 
-    pub(crate) fn tools(
+    pub(crate) fn tab_picker(
         entries: Vec<MenuEntry>,
         trigger: crate::list::Anchor,
         button_focus: Option<FocusHandle>,
@@ -1653,7 +1657,9 @@ impl Render for ContextMenu {
                                     div()
                                         .overflow_hidden()
                                         // A capped menu cuts the detail, not the name.
-                                        .when(capped, |d| d.flex_shrink_0())
+                                        .when(capped && extra.detail.is_some(), |d| {
+                                            d.flex_shrink_0()
+                                        })
                                         .when_some(label_color, |d, c| d.text_color(c))
                                         .child(
                                             crate::label::fitted(label)
@@ -2264,12 +2270,26 @@ mod tests {
     #[test]
     fn a_tool_matches_its_alias_without_highlighting_unrelated_letters() {
         let mut history = MenuEntry::custom("History", |_, _| {});
-        history.extra_mut().unwrap().alias = Some("Git History");
+        history.extra_mut().unwrap().alias = Some("Git History".into());
         let all = [MenuEntry::custom("Git", |_, _| {}), history];
         let mut filtered = filter_entries(&all, "git");
         assert_eq!(labels(&filtered), ["Git", "History"]);
         assert!(filtered[1].extra_mut().unwrap().matches.is_empty());
         assert_eq!(labels(&filter_entries(&all, "ist")), ["History"]);
+    }
+
+    #[test]
+    fn file_aliases_filter_open_tabs_by_folder() {
+        let entries = ["src", "tests"].map(|dir| {
+            let mut row = MenuEntry::custom("stock.rs", |_, _| {});
+            row.extra_mut().unwrap().alias = Some(format!("{dir}/stock.rs").into());
+            row
+        });
+        let mut filtered = filter_entries(&entries, "tests");
+        assert_eq!(filtered.len(), 1);
+        let extra = filtered[0].extra_mut().unwrap();
+        assert_eq!(extra.alias.as_deref(), Some("tests/stock.rs"));
+        assert!(extra.matches.is_empty());
     }
 
     #[test]

@@ -114,21 +114,8 @@ impl Toggle {
     }
 }
 
-pub(super) fn layout_width(m: &Metrics, multiple: bool) -> f32 {
-    let controls = 4. * m.md_layout_cell + 2. * (m.corner_toggle_gap + m.corner_gap);
-    let arrows = if multiple {
-        2. * m.editor_tab_scroll_box + m.editor_tab_gap
-    } else {
-        0.
-    };
-    // Reserve five em for the filename between the icon and the close button.
-    let tab = 2. * (m.editor_tab_border + m.icon_size)
-        + m.editor_tab_pad_left
-        + m.editor_tab_pad_right
-        + m.editor_tab_icon_gap
-        + m.editor_tab_close_gap
-        + 5. * m.ui_font_size;
-    controls + arrows + tab + 2. * m.panel_pad_x
+pub(super) fn toggles_width(m: &Metrics) -> f32 {
+    3. * m.md_layout_cell + 2. * m.corner_toggle_gap + m.corner_gap
 }
 
 /// The toggle that is on for a preview `shown` (or not) in `layout`.
@@ -1495,17 +1482,6 @@ mod tests {
 
     use gpui::{point, px, size, Bounds};
     use weep_keymap::{Keymap, Platform};
-
-    #[test]
-    fn narrow_rows_keep_space_for_the_name_and_tab_navigation() {
-        for zoom in [0.7, 1., 1.15, 1.55, 2.] {
-            let m = super::Metrics::at(zoom);
-            let one = super::layout_width(&m, false);
-            let many = super::layout_width(&m, true);
-            assert!(one > 200. * zoom && many < 300. * zoom);
-            assert!((many - one - 2. * m.editor_tab_scroll_box - m.editor_tab_gap).abs() < 0.001);
-        }
-    }
 
     #[test]
     fn the_lit_toggle_follows_the_preview() {
