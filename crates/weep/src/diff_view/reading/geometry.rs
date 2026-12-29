@@ -13,7 +13,7 @@ use gpui::{
     canvas, fill, point, prelude::*, px, size, Bounds, FocusHandle, Pixels, Point, ScrollHandle,
     TextLayout, Window,
 };
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 use weep_text::Buffer;
 
 fn expanded_line(buffer: &Buffer, row: usize) -> Option<DisplayLine> {
@@ -320,6 +320,11 @@ impl DiffView {
     }
 }
 
+fn hunk_offset(rows: Range<usize>, height: Pixels, room: Pixels) -> Pixels {
+    let gap = (room - height * rows.len() as f32).max(px(0.)) / 2.;
+    (height * rows.start as f32 - gap).max(px(0.))
+}
+
 impl Viewport {
     pub(in super::super) fn finish_screen(
         &self,
@@ -336,6 +341,18 @@ impl Viewport {
             height,
             ..
         } = &mut *screen;
+        if let Some(rows) = self.hunk.take() {
+            self.reveal.take();
+            let header = px(m.diff_card_header + m.diff_strip + m.diff_card_padding);
+            let view = scroll.bounds();
+            let top = bounds.top() - header + hunk_offset(rows, *height, view.size.height - header);
+            let before = scroll.offset();
+            let y = (before.y + view.top() - top).clamp(-scroll.max_offset().y, px(0.));
+            if before.y != y {
+                scroll.set_offset(point(before.x, y));
+                window.request_animation_frame();
+            }
+        }
         let Some(s) = selection.as_ref() else { return };
         let space = px(self.advance.get());
         let column = &mut lines[usize::from(s.pane.right())];
@@ -420,6 +437,15 @@ impl Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hunk_centers_below_the_header_without_showing_an_earlier_card() {
+        let offset = |rows| hunk_offset(rows, px(20.), px(200.));
+        assert_eq!(offset(0..1), px(0.));
+        assert_eq!(offset(3..6), px(0.));
+        assert_eq!(offset(20..22), px(320.));
+        assert_eq!(offset(20..35), px(400.));
+    }
 
     #[test]
     fn source_columns_round_trip_through_expanded_tabs_and_multibyte_glyphs() {

@@ -22,6 +22,7 @@ pub(super) struct Viewport {
     pub advance: Cell<f32>,
     pub screen: RefCell<Screen>,
     pub reveal: Cell<Option<Range<usize>>>,
+    pub hunk: Cell<Option<Range<usize>>>,
 }
 
 impl Viewport {

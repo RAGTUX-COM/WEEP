@@ -54,6 +54,13 @@ impl ContextLines {
 }
 
 impl DiffRow {
+    pub(super) fn height(&self) -> usize {
+        match self {
+            Self::Fold(f) if f.open => f.len,
+            _ => 1,
+        }
+    }
+
     pub(super) fn context((old, new): (Option<Side>, Option<Side>)) -> Self {
         Self::Pair {
             old,
@@ -67,13 +74,7 @@ impl DiffRow {
 }
 
 pub(super) fn height(rows: &[DiffRow]) -> usize {
-    rows.iter()
-        .map(|row| match row {
-            DiffRow::Fold(f) if f.open => f.len,
-            _ => 1,
-        })
-        .sum::<usize>()
-        .max(1)
+    rows.iter().map(DiffRow::height).sum::<usize>().max(1)
 }
 
 impl SplitRows {
@@ -322,6 +323,7 @@ mod tests {
         ops.extend((32..46).map(|i| Keep(i, i)));
         let build = || SplitRows {
             viewport: Default::default(),
+            new_lines: 46,
             panes: Vec::new(),
             previews: Vec::new(),
             paired: build_rows(&ops, Skin::Fleet, |_| (None, None)),

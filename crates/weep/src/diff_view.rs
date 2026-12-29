@@ -54,6 +54,7 @@ mod line_end;
 mod live;
 mod merge;
 mod reading;
+mod reveal;
 mod single;
 mod staged;
 mod worktree;
@@ -232,6 +233,7 @@ enum CardRows {
 struct SplitRows {
     viewport: Rc<columns::Viewport>,
     paired: Vec<DiffRow>,
+    new_lines: usize,
     panes: Vec<reading::Pane>,
     previews: Vec<staged::Preview>,
     context: Option<Box<fold::ContextLines>>,
@@ -498,7 +500,7 @@ pub struct DiffView {
     /// one asked for meanwhile runs after it.
     refreshing: bool,
     refresh_again: bool,
-    pending_expand: Option<PathBuf>,
+    pending: reveal::Pending,
     highlighter: Highlighter,
     options: ViewOptions,
     focus_handle: FocusHandle,
@@ -669,7 +671,7 @@ impl DiffView {
             load_generation: 0,
             refreshing: false,
             refresh_again: false,
-            pending_expand: None,
+            pending: Default::default(),
             highlighter: Highlighter::new(),
             options: ViewOptions::current(cx),
             focus_handle: cx.focus_handle(),
@@ -820,6 +822,9 @@ impl DiffView {
                     }
                     Err(error) => {
                         this.reads.error = Some(format!("Cannot refresh changes: {error:#}"));
+                        if !this.refresh_again {
+                            this.pending.cancel_hunk();
+                        }
                         cx.notify();
                     }
                 }
@@ -866,12 +871,14 @@ impl DiffView {
             })
             .collect();
         self.replace_live(sources);
-        if let Some(path) = self.pending_expand.take() {
+        if let Some(path) = self.pending.path.take() {
             if let Some(ix) = self.card_for_path(&path) {
                 self.select_card(ix);
                 self.expanded.reveal(&self.sources[ix].key);
             } else if self.refresh_again {
-                self.pending_expand = Some(path);
+                self.pending.path = Some(path);
+            } else {
+                self.pending.hunk = None;
             }
         }
         if self.expanded.is_empty()
@@ -893,6 +900,9 @@ impl DiffView {
         if self.cursor != retained || retained.is_none() {
             self.docs.current = None;
             self.keep_card_at_top(retained);
+        }
+        if retained.is_none() && self.pending.path.is_none() {
+            self.pending.hunk = None;
         }
         self.cursor = retained.or_else(|| (!sources.is_empty()).then_some(0));
         self.sources = sources;
@@ -917,19 +927,19 @@ impl DiffView {
     }
 
     fn enter_card(&mut self, ix: usize, change: Option<usize>) {
-        self.pending_expand = None;
+        self.pending = Default::default();
         self.cursor = Some(ix);
         self.docs.current = change.map(|c| (ix, c));
         self.expanded.keep(&self.sources[ix].key);
     }
 
     pub fn show_changes(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.pending = Default::default();
         let index = file.as_deref().and_then(|path| self.card_for_path(path));
         let Some(ix) = index.filter(|_| self.reads.error.is_none()) else {
-            self.pending_expand = file;
+            self.pending.path = file;
             return self.refresh(cx);
         };
-        self.pending_expand = None;
         self.select_card(ix);
         self.expanded.reveal(&self.sources[ix].key);
         self.schedule_cards(ReadScope::Selected(ix), cx);
@@ -955,7 +965,7 @@ impl DiffView {
     }
 
     fn toggle_expanded(&mut self, key: String, cx: &mut Context<Self>) {
-        self.pending_expand = None;
+        self.pending = Default::default();
         self.docs.current = None;
         self.expanded.toggle(&key);
         if self.revision.is_some() {
@@ -1169,6 +1179,7 @@ impl DiffView {
     ) -> (SplitRows, Vec<Change>) {
         let mut old_lines = old.map(lines).unwrap_or_default();
         let mut new_lines = new.map(lines).unwrap_or_default();
+        let new_len = new_lines.len();
         // Git's own hunks pair the rows for a repository change (Fleet's
         // pairing); a custom diff, or hunks that do not fit, use WEEP's.
         let from_git =
@@ -1228,6 +1239,7 @@ impl DiffView {
             SplitRows {
                 viewport: Rc::default(),
                 paired: rows,
+                new_lines: new_len,
                 panes: reading::Pane::files(old, new),
                 previews: Vec::new(),
                 context,
@@ -1729,7 +1741,7 @@ impl crate::list::ListKeys for DiffView {
         self.cursor
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        self.pending_expand = None;
+        self.pending = Default::default();
         self.docs.current = None;
         self.cursor = Some(ix);
         if Skin::current(cx) == Skin::Tui {
@@ -1903,6 +1915,7 @@ impl Render for DiffView {
             })
             .children(find);
 
+        self.prepare_hunk();
         let cards: Vec<gpui::AnyElement> = self
             .sources
             .iter()
@@ -1966,6 +1979,16 @@ impl Render for DiffView {
                 )),
             )
             .child(focus_cycle::scrolls_end())
+            .when(self.pending.hunk.is_some(), |view| {
+                view.capture_any_mouse_down(cx.listener(|this, _, _, _| this.pending.cancel_hunk()))
+                    .capture_key_down(cx.listener(|this, _, _, _| this.pending.cancel_hunk()))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .on_scroll(cx.listener(|this, _, _, _| this.pending.cancel_hunk())),
+                    )
+            })
             .into_any_element()
     }
 }

@@ -29,6 +29,11 @@ pub(super) struct Reads {
 }
 
 impl Reads {
+    pub fn loading(&self, key: &str) -> bool {
+        self.running.as_ref().is_some_and(|(k, _)| k == key)
+            || self.pending.iter().any(|(_, k)| k == key)
+    }
+
     pub fn invalidate(&mut self, key: &str) {
         if self.running.as_ref().is_some_and(|(k, _)| k == key) {
             self.running = None;
@@ -145,6 +150,8 @@ impl DiffView {
                 }) {
                     this.loaded.insert(key, loaded);
                     this.rebuild_card(ix, cx);
+                    cx.notify();
+                } else if this.pending.hunk.is_some() && here == this.cursor {
                     cx.notify();
                 }
                 this.read_next(cx);
