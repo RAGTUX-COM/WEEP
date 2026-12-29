@@ -1405,8 +1405,7 @@ pub struct EditorView {
     /// scroll), and the one under the pointer.
     lens_boxes: Vec<(usize, usize, Range<Pixels>)>,
     lens_hovered: Option<(usize, usize)>,
-    /// The rows with inlay hints as the last frame drew them.
-    hinted_rows: Vec<inlay::HintedRow>,
+    hover_rows: inlay::HoverRows,
     status_bars: Vec<status::Bar>,
     status_overview: Option<status::Overview>,
     status_hovered: Option<usize>,
@@ -1670,7 +1669,7 @@ impl EditorView {
             gutter_hovered: false,
             breakpoint_menu_row: None,
             lens_boxes: Vec::new(),
-            hinted_rows: Vec::new(),
+            hover_rows: inlay::HoverRows::default(),
             lens_hovered: None,
             hovered_row: None,
             status_bars: Vec::new(),
@@ -1929,25 +1928,18 @@ impl EditorView {
 
     fn hover_offset(&self, position: Point<Pixels>, include_end: bool, cx: &App) -> Option<usize> {
         let bounds = self.last_bounds;
-        if !bounds.contains(&position) {
+        let left = bounds.left() + self.text_offset() + px(self.tm.gutter_width);
+        let top = bounds.top() + self.line_height() * self.sticky_rows.len() as f32;
+        if !bounds.contains(&position)
+            || position.x < left
+            || position.y < top
+            || self.map.version != Some(self.version(cx))
+        {
             return None;
         }
         let y = position.y - bounds.origin.y + self.scroll_y;
-        let display = self.map.hover_row(y)?;
-        let (row, _) = self.map.at(display);
-        let x = position.x - bounds.origin.x - self.text_offset() - px(self.tm.gutter_width)
-            + self.scroll_x;
-        if x < px(0.) {
-            return None;
-        }
-        let col = self.column_under(row, x)?;
-        let doc = self.document.read(cx);
-        if row >= doc.buffer.line_count() {
-            return None;
-        }
-        let line_start = doc.buffer.line_to_char(row);
-        let line_len = doc.buffer.line(row).chars().count();
-        (include_end || col < line_len).then_some(line_start + col.min(line_len))
+        self.hover_rows
+            .offset(&self.map, y, position.x, include_end)
     }
 
     /// Tracks the problem under the pointer; its tooltip shows after
@@ -7390,7 +7382,6 @@ impl Element for EditorElement {
         let lens_hovered = self.editor.read(cx).lens_hovered;
         let mut lenses: Vec<LensLayout> = Vec::new();
         let mut lens_boxes: Vec<(usize, usize, Range<Pixels>)> = Vec::new();
-        let mut hinted_rows: Vec<inlay::HintedRow> = Vec::new();
         let map = folds;
         let mut rows = Vec::new();
         let mut mark_rows = Vec::new();
@@ -8062,13 +8053,6 @@ impl Element for EditorElement {
                     .map(|t| t.start)
                     .filter(|b| shows(*b))
                     .collect();
-                if seg == 0 && !line.hints.is_empty() {
-                    hinted_rows.push(inlay::HintedRow {
-                        row,
-                        line: line.clone(),
-                        shaped: shaped.clone(),
-                    });
-                }
                 rows.push(LaidOutRow {
                     byte_start: seg_byte_start,
                     display: d,
@@ -8241,7 +8225,6 @@ impl Element for EditorElement {
         self.editor.update(cx, |editor, _| {
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
-            editor.hinted_rows = hinted_rows;
             editor.gutter_marks = gutter_marks;
             if tm.cell.is_some() {
                 // What the tui frame's right edge paints: the bar in rows and
@@ -9315,6 +9298,11 @@ impl Element for EditorElement {
             }
         });
 
+        self.editor.update(cx, |editor, _| {
+            editor
+                .hover_rows
+                .take_painted_rows(prepaint, buffer_rows, text_x);
+        });
         let _ = prepaint.cursor;
         let hitbox = prepaint.hitbox.clone();
         let editor = self.editor.clone();
