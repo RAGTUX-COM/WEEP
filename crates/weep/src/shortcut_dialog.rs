@@ -55,14 +55,13 @@ impl Focusable for ShortcutDialog {
 /// The titles of the rows other than `except` bound to `chord`, or to a
 /// sequence `chord` starts, or that start it.
 pub fn conflicts(rows: &[Row], chord: &str, except: &str, platform: Platform) -> Vec<String> {
-    let first = |c: &str| c.split(' ').next().unwrap_or_default().to_string();
     rows.iter()
         .filter(|r| r.id != except)
         .filter(|r| {
             r.chords.iter().any(|c| {
-                weep_keymap::same_chord(c, chord, platform)
-                    || (c.contains(' ') || chord.contains(' '))
-                        && weep_keymap::same_chord(&first(c), &first(chord), platform)
+                c.split_whitespace()
+                    .zip(chord.split_whitespace())
+                    .all(|(a, b)| weep_keymap::same_chord(a, b, platform))
             })
         })
         .map(|r| r.title.clone())
@@ -300,6 +299,24 @@ mod tests {
             title: title.into(),
             chords: chords.iter().map(|c| c.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn shortcut_sequences_can_share_a_prefix() {
+        let rows = vec![
+            row("first", "First", &["ctrl-k"]),
+            row("second", "Second", &["ctrl-k ctrl-b"]),
+            row("third", "Third", &["ctrl-k ctrl-s return"]),
+        ];
+        let os = Platform::Windows;
+        assert_eq!(
+            conflicts(&rows, "ctrl-k ctrl-s", "new", os),
+            ["First", "Third"]
+        );
+        assert_eq!(
+            conflicts(&rows, "ctrl-k ctrl-s numpadenter", "new", os),
+            ["First", "Third"]
+        );
     }
 
     #[test]
