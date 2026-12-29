@@ -455,6 +455,7 @@ struct Half {
     id: usize,
     tools: Vec<ToolTab>,
     active: usize,
+    find: Option<Entity<FindBar>>,
     focus_handle: FocusHandle,
     /// The empty panel's "Open Tool" button, which takes focus when the panel opens.
     button_focus: FocusHandle,
@@ -499,6 +500,7 @@ impl Half {
             id: next_island_id(),
             tools,
             active: 0,
+            find: None,
             focus_handle: cx.focus_handle(),
             button_focus: cx.focus_handle(),
             tool_button: Default::default(),
@@ -1047,14 +1049,6 @@ struct Pane {
 
 impl Pane {
     fn new(cx: &mut Context<Workspace>) -> Pane {
-        let find = cx.new(FindBar::new);
-        cx.subscribe(&find, |this, _, event: &FindBarEvent, cx| match event {
-            FindBarEvent::Closed => this.focus_active_editor(cx),
-            FindBarEvent::Changed => cx.notify(),
-            // The editor's bar searches by itself.
-            FindBarEvent::Query { .. } | FindBarEvent::Step { .. } => {}
-        })
-        .detach();
         Pane {
             id: next_island_id(),
             tabs: Vec::new(),
@@ -1062,7 +1056,7 @@ impl Pane {
             scroll: ScrollHandle::new(),
             revealed: Rc::default(),
             focus_handle: cx.focus_handle(),
-            find,
+            find: Workspace::new_find_bar(cx),
             tui_grid: Rc::new(Cell::new((0, 0))),
             recent_selected: 0,
             tile_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
@@ -3469,48 +3463,83 @@ impl Workspace {
 
     // ---- find and replace ------------------------------------------------------
 
+    fn new_find_bar(cx: &mut Context<Self>) -> Entity<FindBar> {
+        let find = cx.new(FindBar::new);
+        cx.subscribe(&find, |this, bar, event, cx| match event {
+            FindBarEvent::Closed => {
+                if let Some(editor) = bar.read(cx).editor() {
+                    this.focus_later(editor.read(cx).focus_handle(cx), cx);
+                }
+            }
+            FindBarEvent::Changed => cx.notify(),
+            FindBarEvent::Query { .. } | FindBarEvent::Step { .. } => {}
+        })
+        .detach();
+        find
+    }
+
+    fn sync_find_bars(&mut self, cx: &mut Context<Self>) {
+        for pane in &self.panes {
+            let editor = pane.active_tab().and_then(Tab::editor);
+            pane.find.update(cx, |bar, cx| bar.set_editor(editor, cx));
+        }
+        for half in self.panels.iter_mut().flat_map(|p| &mut p.halves) {
+            let editor = half
+                .tools
+                .get(half.active)
+                .filter(|t| t.tool == Tool::Docked)
+                .and_then(|t| self.docked.iter().find(|(id, _)| *id == t.instance))
+                .and_then(|(_, tab)| tab.editor());
+            if editor.is_some() || half.find.is_some() {
+                let find = half.find.get_or_insert_with(|| Self::new_find_bar(cx));
+                find.update(cx, |bar, cx| bar.set_editor(editor, cx));
+            }
+        }
+    }
+
+    fn with_find(
+        &self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut FindBar, &mut Context<FindBar>),
+    ) {
+        if self.active_text_hidden(cx) {
+            return;
+        }
+        let bar = match self.docked_active {
+            Some(id) => self
+                .panel_showing(ToolTab::docked(id))
+                .and_then(|h| h.find.as_ref()),
+            None => Some(&self.panes[self.active_pane].find),
+        };
+        if let Some(bar) = bar.filter(|bar| bar.read(cx).editor() == self.active_editor()) {
+            bar.update(cx, action);
+        }
+    }
+
     fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.show(false, window, cx));
+        self.with_find(cx, |bar, cx| bar.show(false, window, cx));
     }
+
     fn replace(&mut self, _: &Replace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.show(true, window, cx));
+        self.with_find(cx, |bar, cx| bar.show(true, window, cx));
     }
+
     fn replace_one(&mut self, _: &ReplaceOne, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.replace_one(cx));
+        self.with_find(cx, FindBar::replace_one);
     }
+
     fn replace_all(&mut self, _: &ReplaceAll, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.replace_all(cx));
+        self.with_find(cx, FindBar::replace_all);
     }
+
     fn next_occurrence(&mut self, _: &NextOccurrence, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.next(cx));
+        self.with_find(cx, FindBar::next);
     }
+
     fn prev_occurrence(&mut self, _: &PrevOccurrence, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.prev(cx));
+        self.with_find(cx, FindBar::prev);
     }
+
     fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
         self.request_quit(cx);
     }
@@ -5301,10 +5330,12 @@ impl Workspace {
             },
             // An editor tab dropped on a panel: what it showed in its split.
             Tool::Docked => match self.docked_tab(tab.instance) {
-                Some(tab) => self
-                    .render_tab_view(tab, None, theme, m, window, cx)
-                    .size_full()
-                    .into_any_element(),
+                Some(view) => {
+                    let find = self.panel_showing(tab).and_then(|half| half.find.as_ref());
+                    self.render_tab_view(view, find, theme, m, window, cx)
+                        .size_full()
+                        .into_any_element()
+                }
                 None => div().size_full().into_any_element(),
             },
             // M9's tools (`rust_tools.rs`); the rest show their name.
@@ -7070,11 +7101,7 @@ impl Render for Workspace {
                 }
             }
         }
-        // Each split's find bar searches the split's active editor.
-        for pane in &self.panes {
-            let editor = pane.active_tab().and_then(|t| t.editor().cloned());
-            pane.find.update(cx, |bar, cx| bar.set_editor(editor, cx));
-        }
+        self.sync_find_bars(cx);
         // M12: the Symbols in File tool follows the active editor.
         self.follow_structure(cx);
         // The packs answer for the active editor (`workspace/packs.rs`).

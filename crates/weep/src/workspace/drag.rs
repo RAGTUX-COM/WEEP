@@ -1251,6 +1251,9 @@ impl Workspace {
         match from {
             Place::Pane(p, ix) => {
                 let pane = &mut self.panes[p];
+                if pane.active == Some(ix) {
+                    pane.find.update(cx, |bar, cx| bar.set_editor(None, cx));
+                }
                 let tab = pane.tabs.remove(ix);
                 pane.active = match pane.active {
                     _ if pane.tabs.is_empty() => None,
@@ -1269,6 +1272,9 @@ impl Workspace {
             Place::Half(side, h, ix) => {
                 let panel = self.panel_mut(side);
                 let half = &mut panel.halves[h];
+                if let Some(find) = half.find.as_ref().filter(|_| ix == half.active) {
+                    find.update(cx, |bar, cx| bar.set_editor(None, cx));
+                }
                 let tab = half.tools.remove(ix);
                 if half.active > ix || half.active >= half.tools.len() {
                     half.active = half.active.saturating_sub(1);

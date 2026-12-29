@@ -1,8 +1,8 @@
 //! The find and replace bar: Fleet's search field in the editor island's
 //! top-right corner (batch 5, `docs/fleet-probe.md`), a second field under it
 //! for the replacement, the match counter, ↑ ↓, the match-case, whole-words
-//! and regex toggles, and the close box. The bar belongs to a split and
-//! searches the split's active editor; the matches it finds are painted by
+//! and regex toggles, and the close box. Each split or panel half searches
+//! its own active editor. The matches it finds are painted by
 //! the editor (`EditorView::search`), the current one is selected and
 //! scrolled into view.
 //!
@@ -216,30 +216,35 @@ impl FindBar {
         self.find.read(cx).text().to_string()
     }
 
-    /// Points the bar at another editor (the split's active tab changed).
-    pub fn set_editor(&mut self, editor: Option<Entity<EditorView>>, cx: &mut Context<Self>) {
-        if self.editor == editor {
+    pub(crate) fn editor(&self) -> Option<&Entity<EditorView>> {
+        self.editor.as_ref()
+    }
+
+    pub fn set_editor(&mut self, editor: Option<&Entity<EditorView>>, cx: &mut Context<Self>) {
+        if self.editor() == editor {
             return;
         }
         if let Some(old) = &self.editor {
             old.update(cx, |e, cx| {
                 e.set_search(None, cx);
                 e.set_status_top(px(0.), cx);
+                e.set_top_inset(px(0.), cx);
             });
         }
-        self.editor_subscription = editor.as_ref().map(|e| {
+        self.editor_subscription = editor.map(|e| {
             cx.subscribe(e, |this, _, event: &EditorEvent, cx| {
-                if let EditorEvent::Changed = event {
-                    if this.open {
-                        this.search(false, cx);
-                    }
+                if this.open && matches!(event, EditorEvent::Changed) {
+                    this.search(false, cx);
                 }
             })
         });
-        self.editor = editor;
+        self.editor = editor.cloned();
         self.sync_status_top(cx);
         self.in_selection = None;
+        self.current = None;
+        self.matches = SearchMatches::default();
         if self.open {
+            self.origin = self.selection(cx);
             self.search(true, cx);
         }
         cx.notify();
@@ -439,25 +444,32 @@ impl FindBar {
         cx.notify();
     }
 
-    /// `next-occurrence` / `prev-occurrence`: with the bar closed these still
-    /// step through the last query's matches.
-    pub fn next(&mut self, cx: &mut Context<Self>) {
-        if !self.open && !self.matches.is_empty() {
-            self.search(false, cx);
+    fn selection(&self, cx: &mut App) -> Range<usize> {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.update(cx, |e, cx| e.selection_range(cx)))
+            .unwrap_or_default()
+    }
+
+    fn occurrence(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.open && self.host == Host::Editor {
+            self.origin = self.selection(cx);
+            self.search_on_open(cx);
         }
-        self.step(true, cx);
+        self.step(forward, cx);
+    }
+
+    pub fn next(&mut self, cx: &mut Context<Self>) {
+        self.occurrence(true, cx);
     }
 
     pub fn prev(&mut self, cx: &mut Context<Self>) {
-        if !self.open && !self.matches.is_empty() {
-            self.search(false, cx);
-        }
-        self.step(false, cx);
+        self.occurrence(false, cx);
     }
 
     /// `replace-one`: replaces the current match and moves to the next.
     pub fn replace_one(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
+        let Some(editor) = self.replace_target() else {
             return;
         };
         let Some(i) = self.current else {
@@ -485,9 +497,16 @@ impl FindBar {
         self.search(false, cx);
     }
 
+    fn replace_target(&self) -> Option<Entity<EditorView>> {
+        self.editor
+            .as_ref()
+            .filter(|_| self.open && self.replace_shown)
+            .cloned()
+    }
+
     /// `replace-all`: every match, last to first, in one undo step.
     pub fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
+        let Some(editor) = self.replace_target() else {
             return;
         };
         let Ok(query) = Query::new(&self.query(cx), self.options()) else {
