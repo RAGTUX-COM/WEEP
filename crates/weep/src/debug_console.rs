@@ -369,23 +369,16 @@ impl DebugConsole {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let InputEvent::Submit { .. } = event {
-            let text = input.read(cx).text().trim().to_string();
-            if text.is_empty() {
-                return;
-            }
+        let (InputEvent::Submit { .. }, Some(session)) = (event, &self.follow.session) else {
+            return;
+        };
+        let text = input.read(cx).text().trim().to_owned();
+        if session.update(cx, |s, cx| s.evaluate_in_console(&text, cx)) {
             self.history.push(&text);
             input.update(cx, |i, cx| i.set_text_at_end("", cx));
-            self.send(text, cx);
+            self.stick = true;
+            cx.notify();
         }
-    }
-
-    fn send(&mut self, text: String, cx: &mut Context<Self>) {
-        self.stick = true;
-        if let Some(session) = self.session() {
-            session.update(cx, |s, cx| s.evaluate_in_console(text, cx));
-        }
-        cx.notify();
     }
 
     /// A block's "rerun": its input again, as a new block at the bottom.
@@ -416,7 +409,10 @@ impl DebugConsole {
                 let s = s.read(cx);
                 console_items(&s.console, &s.evaluations)
             }
-            None => Vec::new(),
+            None => vec![Item::Line(
+                ConsoleKind::Console,
+                "Start debugging to use the console.".into(),
+            )],
         }
     }
 
@@ -527,8 +523,9 @@ impl DebugConsole {
                 }
             }
         }
-        let prompt_top = m.console_prompt_centre - m.icon_size / 2.;
-        let field_top = m.console_prompt_centre - line_height / 2.;
+        let centre = m.console_prompt_centre.max(line_height / 2.);
+        let prompt_top = centre - m.icon_size / 2.;
+        let field_top = centre - line_height / 2.;
         div()
             .size_full()
             .flex()
@@ -553,6 +550,8 @@ impl DebugConsole {
                 div()
                     .flex_shrink_0()
                     .h(px(m.console_input_height))
+                    .min_h(px(centre * 2.))
+                    .max_h(gpui::relative(0.5))
                     .relative()
                     .bg(theme.background_secondary)
                     .child(

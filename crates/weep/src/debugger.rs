@@ -2957,16 +2957,19 @@ impl DebugSession {
     /// line is an LLDB command ([`weep_dap::Client::command`]), a line after
     /// a leading `?` an expression evaluated as a watch (the bare value with
     /// its type). Each becomes a block, answered in place.
-    pub fn evaluate_in_console(&mut self, line: String, cx: &mut Context<Self>) {
-        self.send_console_line(&line);
+    pub fn evaluate_in_console(&mut self, line: &str, cx: &mut Context<Self>) -> bool {
+        if self.send_console_line(line).is_none() {
+            return false;
+        }
         cx.emit(DebugSessionEvent::Changed);
         cx.notify();
+        true
     }
 
     /// The block's "rerun": its input again, as a new block.
     pub fn rerun_evaluation(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(input) = self.evaluations.get(ix).map(|e| e.input.clone()) {
-            self.evaluate_in_console(input, cx);
+            self.evaluate_in_console(&input, cx);
         }
     }
 
