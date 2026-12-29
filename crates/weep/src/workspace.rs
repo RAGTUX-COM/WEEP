@@ -568,6 +568,12 @@ fn fit_panels(
     m.editor_min_width *= x;
     m.panel_min_height *= y;
     m.editor_min_height *= y;
+    if bottom > 0. {
+        let room = (height - (bottom * m.island_margin).round()).max(0.);
+        let row = m.editor_tab_bar_height + m.editor_line_height;
+        m.editor_min_height = m.editor_min_height.max(row.min(room * 0.5));
+        m.panel_min_height = m.panel_min_height.min(room - m.editor_min_height);
+    }
     m
 }
 
@@ -611,6 +617,14 @@ mod panel_toggle_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_zoomed_editor_keeps_a_whole_row_above_the_bottom_drawer() {
+        let m = Metrics::at(2.);
+        let viewport = gpui::size(px(858.), px(428.));
+        let fitted = fit_panels(m, viewport, [0., 1., 0.], true);
+        assert!(fitted.editor_min_height >= m.editor_tab_bar_height + m.editor_line_height);
     }
 
     #[test]
@@ -6978,8 +6992,11 @@ impl Workspace {
     }
 
     fn panel_metrics(&self, window: &Window, status: bool, cx: &App) -> Metrics {
+        let mut m = Metrics::for_window(window, cx);
+        let zoom = self.panes[self.active_pane].zoom;
+        m.editor_line_height = m.editor_text_at(Self::settings(cx), zoom).1;
         fit_panels(
-            Metrics::for_window(window, cx),
+            m,
             window.viewport_size(),
             self.panels.each_ref().map(|p| p.shown),
             status,
