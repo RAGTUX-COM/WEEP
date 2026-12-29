@@ -223,6 +223,7 @@ impl FittedLayout {
         if self.style.text_align != TextAlign::Left {
             origin.x = px(crate::skin::snap(window, (origin.x + offset).into()));
         }
+        let _ = line.paint_background(origin, self.line_height, TextAlign::Left, None, window, cx);
         let _ = line.paint(origin, self.line_height, TextAlign::Left, None, window, cx);
     }
 }
