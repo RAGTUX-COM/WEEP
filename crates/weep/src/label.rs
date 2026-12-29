@@ -12,6 +12,7 @@
 //! `truncate()`; a box as wide as its text takes `fitted`:
 //! `div().min_w_0().overflow_hidden().child(fitted(text))`.
 
+use crate::theme::{Metrics, Theme};
 use gpui::{
     px, size, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HighlightStyle,
     InspectorElementId, LayoutId, Pixels, ShapedLine, SharedString, Style, TextAlign, TextRun,
@@ -32,6 +33,56 @@ pub(crate) fn wrapped(text: impl gpui::IntoElement, preview_lines: Option<usize>
             d.line_clamp(lines).text_ellipsis()
         })
         .child(text)
+}
+
+pub(crate) fn count_badge(count: usize, theme: &Theme, m: &Metrics) -> gpui::Div {
+    use gpui::prelude::*;
+    gpui::div()
+        .h(px(m.search_badge))
+        .min_w(px(m.search_badge))
+        .px(px(m.search_badge / 4.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.search_counter_bg)
+        .text_color(theme.text_primary)
+        .text_size(px(m.search_badge_font))
+        .child(SharedString::from(count.to_string()))
+}
+
+pub(crate) fn name_and_detail(
+    name: String,
+    detail: Option<Fitted>,
+    bold: bool,
+    gap: f32,
+    theme: &Theme,
+) -> gpui::Div {
+    use gpui::{div, prelude::*, FontWeight};
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(theme.list_text)
+                .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(fitted(name).middle()),
+        )
+        .children(detail.map(|text| {
+            div()
+                .ml(px(gap))
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(theme.list_text_secondary)
+                .child(text)
+        }))
 }
 
 /// What a box may lack of its text's width before the text counts as cut:

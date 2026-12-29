@@ -15,8 +15,8 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, uniform_list, AnyElement, App, Context, Div, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, PathPromptOptions,
-    ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window,
+    EventEmitter, FocusHandle, Focusable, HighlightStyle, PathPromptOptions, ScrollHandle,
+    SharedString, Stateful, UniformListScrollHandle, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1789,23 +1789,6 @@ impl ResultList<'_> {
         fold_key(self.files, row).is_some_and(|k| self.collapsed.contains(&k))
     }
 
-    /// The count badge: a 16 px pill in `search.counter.background`.
-    fn badge(count: usize, theme: &Theme, m: &Metrics) -> Div {
-        div()
-            .h(px(m.search_badge))
-            .min_w(px(m.search_badge))
-            .px(px(m.search_badge / 4.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(theme.search_counter_bg)
-            .text_color(theme.text_primary)
-            .text_size(px(m.search_badge_font))
-            .child(SharedString::from(count.to_string()))
-    }
-
     /// A row in the Fleet skin.
     pub fn row(&self, ix: usize, row: &ResultRow, theme: &Theme, m: &Metrics) -> Stateful<Div> {
         match row {
@@ -1892,35 +1875,17 @@ impl ResultList<'_> {
             Some(dir) => format!("{dir}/{name}"),
             None => name.clone(),
         };
-        let title = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_color(theme.list_text)
-                    .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(crate::label::fitted(name).middle()),
-            )
-            .children(dir.map(|d| {
-                let short = match row {
-                    ResultRow::File { file, .. } => {
-                        self.short_folders.get(*file).cloned().flatten()
-                    }
-                    _ => None,
-                };
-                div()
-                    .ml(px(m.tree_icon_gap))
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_color(theme.list_text_secondary)
-                    .child(crate::label::fitted(d).middle().compact(short).vanishing())
-            }));
+        let detail = dir.map(|dir| {
+            let short = match row {
+                ResultRow::File { file, .. } => self.short_folders.get(*file).cloned().flatten(),
+                _ => None,
+            };
+            crate::label::fitted(dir)
+                .middle()
+                .compact(short)
+                .vanishing()
+        });
+        let title = crate::label::name_and_detail(name, detail, bold, m.tree_icon_gap, theme);
         self.clickable(outer, row, None)
             .tooltip(Tooltip::text(path))
             .child(
@@ -1939,7 +1904,7 @@ impl ResultList<'_> {
                     ))
                     .child(icon(glyph, m.icon_size, theme.icon_primary))
                     .child(title)
-                    .child(Self::badge(count, theme, m)),
+                    .child(crate::label::count_badge(count, theme, m)),
             )
     }
 

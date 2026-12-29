@@ -40,6 +40,7 @@ use crate::bookmarks::{row_text, BookmarkList, BookmarkStore, FileBookmarks};
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
 use crate::input::{InputEvent, TextInput};
+use crate::label::{count_badge, fitted, name_and_detail};
 use crate::menu::{MenuEntry, MenuItem};
 use crate::rust_tools::ToolShell;
 use crate::skin::{self, Cell, RowScroll, Skin};
@@ -867,23 +868,6 @@ impl Render for BookmarksTool {
     }
 }
 
-/// The count's badge, the Search tool's.
-fn badge(count: usize, theme: &Theme, m: &Metrics) -> gpui::Div {
-    div()
-        .h(px(m.search_badge))
-        .min_w(px(m.search_badge))
-        .px(px(m.search_badge / 4.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(theme.search_counter_bg)
-        .text_color(theme.text_primary)
-        .text_size(px(m.search_badge_font))
-        .child(SharedString::from(count.to_string()))
-}
-
 impl BookmarksTool {
     fn render_fleet(
         &mut self,
@@ -962,6 +946,14 @@ impl BookmarksTool {
                             theme.icon_secondary,
                         ))
                 };
+                let tip = match &row {
+                    Row::File { path, .. } => {
+                        Some(crate::debug_tool::relative_path(path, &self.root))
+                    }
+                    Row::Mark { text, .. } => Some(text.clone()),
+                    Row::List { name, .. } => Some(name.clone()),
+                    Row::NewList => None,
+                };
                 let inner = match &row {
                     Row::List {
                         name,
@@ -982,24 +974,14 @@ impl BookmarksTool {
                             inner.child(field())
                         } else {
                             inner
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_color(theme.list_text)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(SharedString::from(name.clone())),
-                                )
-                                .when(*default, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(theme.list_text_secondary)
-                                            .child("default"),
-                                    )
-                                })
-                                .child(div().flex_1().min_w_0())
-                                .child(badge(*count, &theme, &m))
+                                .child(name_and_detail(
+                                    name.clone(),
+                                    default.then(|| fitted("default").hide_if_cut()),
+                                    true,
+                                    m.tree_icon_gap,
+                                    &theme,
+                                ))
+                                .child(count_badge(*count, &theme, &m))
                         }
                     }
                     Row::NewList => inner
@@ -1023,22 +1005,14 @@ impl BookmarksTool {
                         .pl(px(m.search_result_chevron_x + step(*nested)))
                         .child(chevron(*folded, row.key()))
                         .child(icon(file_icon(name), m.icon_size, theme.icon_secondary))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.list_text)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(SharedString::from(name.clone())),
-                        )
-                        .children(dir.clone().map(|d| {
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_color(theme.list_text_secondary)
-                                .child(crate::label::fitted(d))
-                        }))
-                        .child(div().flex_1().min_w_0())
-                        .child(badge(*count, &theme, &m)),
+                        .child(name_and_detail(
+                            name.clone(),
+                            dir.clone().map(|d| fitted(d).middle().vanishing()),
+                            true,
+                            m.tree_icon_gap,
+                            &theme,
+                        ))
+                        .child(count_badge(*count, &theme, &m)),
                     Row::Mark {
                         line,
                         text,
@@ -1076,13 +1050,16 @@ impl BookmarksTool {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .text_color(text_color)
-                                    .child(SharedString::from(text.clone())),
+                                    .child(fitted(text.clone())),
                             )
                         }
                     }
                 };
                 div()
                     .id(ElementId::NamedInteger("bookmark-row".into(), ix as u64))
+                    .when_some(tip.filter(|_| !editing), |d, tip| {
+                        d.tooltip(crate::tooltip::Tooltip::text(tip))
+                    })
                     .h(px(m.search_result_row))
                     .py(px(m.search_result_fill_inset))
                     .flex_shrink_0()
@@ -1447,7 +1424,7 @@ mod tests {
                     folded: false,
                     nested: false,
                 },
-                mark("/w/src/lib.rs", 4, 9, "10: ", false),
+                mark("/w/src/lib.rs", 4, 9, "Line 10", false),
             ]
         );
         // A folded file shows its row alone.
@@ -1516,7 +1493,7 @@ mod tests {
                 "  M 3: gone();",
                 "  M [3] 5: the loop",
                 "F lib.rs 1",
-                "  M 10: ",
+                "  M Line 10",
             ]
         );
     }
@@ -1555,7 +1532,7 @@ mod tests {
                 "  F main.rs 1",
                 "    M 1: fn main() {",
                 "  F lib.rs 1",
-                "    M 10: ",
+                "    M Line 10",
                 "L Parser 2 default",
                 "  F main.rs 2",
                 "    M 3: gone();",

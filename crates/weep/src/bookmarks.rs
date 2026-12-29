@@ -1155,14 +1155,17 @@ pub fn description_field(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// What a bookmark's row says, as both IDEs' tools: `line: description`, or
-/// `line: text` (the line's code without its indent), the line 1-based.
+/// A bookmark's one-based line, with its description or code when available.
 pub fn row_text(line: usize, description: Option<&str>, line_text: Option<&str>) -> String {
     let words = match description {
         Some(d) => d,
         None => line_text.unwrap_or_default().trim(),
     };
-    format!("{}: {words}", line + 1)
+    if words.is_empty() {
+        format!("Line {}", line + 1)
+    } else {
+        format!("{}: {words}", line + 1)
+    }
 }
 
 /// `weep/next-bookmark` (`back` false) and `weep/previous-bookmark` from
@@ -1500,7 +1503,8 @@ mod tests {
     #[test]
     fn a_row_reads_line_colon_text_or_description() {
         assert_eq!(row_text(0, None, Some("    let x = 1;")), "1: let x = 1;");
-        assert_eq!(row_text(11, None, None), "12: ");
+        assert_eq!(row_text(11, None, None), "Line 12");
+        assert_eq!(row_text(12, None, Some("    ")), "Line 13");
         assert_eq!(
             row_text(2, Some("entry point"), Some("fn main() {")),
             "3: entry point"

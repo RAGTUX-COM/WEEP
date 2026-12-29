@@ -211,12 +211,13 @@ fn single_line(text: &str) -> String {
 /// A section's title in the Fleet skin: 13 px semibold `text.primary`.
 pub fn section_title(text: &'static str, theme: &Theme) -> Div {
     div()
-        .flex_shrink_0()
+        .min_w_0()
+        .overflow_hidden()
         .whitespace_nowrap()
         .map(|d| theme.ui_text(d))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text_primary)
-        .child(text)
+        .child(crate::label::fitted(text))
 }
 
 // ---- Processes: the toolbar --------------------------------------------------
