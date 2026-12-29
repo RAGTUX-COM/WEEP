@@ -1568,6 +1568,13 @@ fn fleet_chevron(expanded: Option<bool>, theme: &Theme, m: &Metrics) -> Div {
 }
 
 impl crate::list::ListKeys for DebugTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        match self.part {
+            Part::Threads => crate::list::scroll_page(&self.frames_scroll, cx),
+            Part::Variables => crate::list::scroll_page(&self.tree_scroll, cx),
+            Part::Processes => crate::list::PAGE,
+        }
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.part_rows(cx).0
     }

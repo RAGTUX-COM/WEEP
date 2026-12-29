@@ -1117,8 +1117,10 @@ impl FileTree {
             return self.tui_grid.1.max(1);
         }
         let m = Metrics::for_file_tree(window, cx);
-        let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-        (f32::from(height) / m.tree_row_height).floor().max(1.) as usize
+        crate::list::page_rows(
+            self.scroll.0.borrow().base_handle.bounds().size.height,
+            m.tree_row_height,
+        )
     }
 
     fn home(&mut self, _: &TreeHome, _: &mut Window, cx: &mut Context<Self>) {

@@ -1695,11 +1695,12 @@ impl crate::list::ListKeys for SearchTool {
             let fit = Cell::fit(self.size.get().height, Cell::current(cx).h);
             return self.tui_page_rows(fit, cx);
         }
-        let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-        let rows = (f32::from(height) / Metrics::for_search(window, cx).search_result_row).floor()
-            as usize;
-        rows.saturating_sub(self.tree.layout.context as usize)
-            .max(1)
+        crate::list::page_rows(
+            self.scroll.0.borrow().base_handle.bounds().size.height,
+            Metrics::for_search(window, cx).search_result_row,
+        )
+        .saturating_sub(self.tree.layout.context as usize)
+        .max(1)
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.tree.select(ix);

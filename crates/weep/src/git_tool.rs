@@ -1300,10 +1300,6 @@ fn changed_file_item(ix: usize, conflicts: usize, group: FileGroup) -> usize {
     ix + 1 + usize::from(group == FileGroup::Head || (conflicts > 0 && ix >= conflicts))
 }
 
-fn git_page(height: gpui::Pixels, row: f32) -> usize {
-    (f32::from(height) / row.max(1.)).floor().max(1.) as usize
-}
-
 fn file_height(m: &Metrics) -> f32 {
     m.git_row - m.git_rows_gap
 }
@@ -1380,14 +1376,14 @@ impl crate::list::ListKeys for GitTool {
         }
         let m = Metrics::for_window(window, cx);
         if self.focused_commits.is_none() {
-            return git_page(self.scroll.bounds().size.height, file_height(&m));
+            return crate::list::page_rows(self.scroll.bounds().size.height, file_height(&m));
         }
         let scroll = if self.has_sync_rows() {
             &self.sync_scroll
         } else {
             &self.commits_scroll
         };
-        git_page(scroll.bounds().size.height, m.history_commit_height)
+        crate::list::page_rows(scroll.bounds().size.height, m.history_commit_height)
     }
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
         if self.focused_commits.is_some() {
@@ -2598,7 +2594,7 @@ impl crate::list::ListKeys for HistoryTool {
         if Skin::current(cx) == Skin::Tui {
             return self.tui_visible_commits().max(1);
         }
-        git_page(
+        crate::list::page_rows(
             self.scroll.bounds().size.height,
             Metrics::for_window(window, cx).history_commit_height,
         )
@@ -3949,11 +3945,11 @@ mod tests {
             (203., 3),
             (20., 1),
         ] {
-            let page = git_page(px(height), m.history_commit_height);
+            let page = crate::list::page_rows(px(height), m.history_commit_height);
             assert_eq!(step(Some(0), 16, PageDown, page), Some(to));
             assert_eq!(step(Some(10), 16, PageUp, page), Some(10 - to));
         }
-        let files = git_page(px(263.), file_height(&m));
+        let files = crate::list::page_rows(px(263.), file_height(&m));
         assert_eq!(step(Some(0), 40, PageDown, files), Some(10));
         assert_eq!(step(Some(9), 16, PageDown, files), Some(15));
         assert_eq!(step(Some(3), 16, PageUp, files), Some(0));

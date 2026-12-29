@@ -1606,6 +1606,9 @@ fn quick_look(verb: Verb) -> (&'static str, &'static str, &'static str) {
 }
 
 impl crate::list::ListKeys for DatabaseTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::uniform_page(&self.scroll, cx.global::<Metrics>().tree_row_height, cx)
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.rows(cx).len()
     }

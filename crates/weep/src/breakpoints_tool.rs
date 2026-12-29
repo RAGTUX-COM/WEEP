@@ -742,6 +742,9 @@ impl Render for BreakpointsTool {
 }
 
 impl crate::list::ListKeys for BreakpointsTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.items(cx).len()
     }

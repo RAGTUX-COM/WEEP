@@ -1512,6 +1512,9 @@ fn out_color(kind: OutKind, theme: &Theme) -> Hsla {
 }
 
 impl crate::list::ListKeys for TestTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.tree_scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.rows().len()
     }

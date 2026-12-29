@@ -26,9 +26,29 @@ use std::rc::Rc;
 /// The key context a list's element carries beside its own name.
 pub const CONTEXT: &str = "List";
 
-/// The rows PageUp and PageDown move (the Tests tool's since M9; an
-/// estimate: Fleet's tree fit its view in the probe).
+/// Fallback for lists without a measured viewport.
 pub const PAGE: usize = 10;
+
+pub(crate) fn page_rows(height: Pixels, row: f32) -> usize {
+    (f32::from(height) / row.max(1.)).floor().max(1.) as usize
+}
+
+pub(crate) fn scroll_page(scroll: &ScrollHandle, cx: &App) -> usize {
+    if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+        return PAGE;
+    }
+    let Some(row) = scroll.bounds_for_item(0) else {
+        return PAGE;
+    };
+    page_rows(scroll.bounds().size.height, row.size.height.into())
+}
+
+pub(crate) fn uniform_page(scroll: &gpui::UniformListScrollHandle, row: f32, cx: &App) -> usize {
+    if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+        return PAGE;
+    }
+    page_rows(scroll.0.borrow().base_handle.bounds().size.height, row)
+}
 
 gpui::actions!(
     list,
@@ -513,6 +533,22 @@ mod tests {
         assert_eq!(step(Some(2), 5, Move::Up, PAGE), Some(1));
         assert_eq!(step(Some(2), 5, Move::Home, PAGE), Some(0));
         assert_eq!(step(Some(2), 5, Move::End, PAGE), Some(4));
+    }
+
+    #[test]
+    fn page_keys_follow_the_viewport_and_the_row_height() {
+        for (height, row, count) in [
+            (0., 26., 1),
+            (17., 42., 1),
+            (313., 52., 6),
+            (313., 26., 12),
+            (769., 30., 25),
+        ] {
+            let page = page_rows(px(height), row);
+            let down = step(Some(3), 64, Move::PageDown, page);
+            assert_eq!(down, Some(3 + count));
+            assert_eq!(step(down, 64, Move::PageUp, page), Some(3));
+        }
     }
 
     #[test]

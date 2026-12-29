@@ -614,6 +614,9 @@ fn find(label: &str, query: &str) -> Option<Vec<usize>> {
 }
 
 impl crate::list::ListKeys for DockerTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.rows().len()
     }

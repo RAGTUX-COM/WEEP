@@ -806,6 +806,9 @@ fn remove(path: &Path, id: u64, cx: &mut App) {
 }
 
 impl crate::list::ListKeys for BookmarksTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.rows(cx).len()
     }

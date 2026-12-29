@@ -2979,6 +2979,9 @@ impl SettingsView {
 /// Down select a section or group and bring its part of the page up, Left
 /// and Right hide and show a section's groups.
 impl crate::list::ListKeys for SettingsView {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.tree_scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.tree_rows().len()
     }

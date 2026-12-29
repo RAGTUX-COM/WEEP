@@ -230,6 +230,15 @@ impl PlanView {
 }
 
 impl crate::list::ListKeys for PlanView {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        let m = cx.global::<Metrics>();
+        let row = if self.as_text() {
+            m.terminal_text(&cx.global::<AppSettings>().settings).1
+        } else {
+            m.tree_row_height
+        };
+        crate::list::uniform_page(&self.scroll, row, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         match self.as_text() {
             true => self.plan.raw.lines().count(),

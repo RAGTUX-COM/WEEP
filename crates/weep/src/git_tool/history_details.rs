@@ -215,7 +215,7 @@ impl ListKeys for CommitDetails {
     }
 
     fn list_page(&self, window: &Window, cx: &App) -> usize {
-        git_page(
+        crate::list::page_rows(
             self.scroll.bounds().size.height,
             file_height(&Metrics::for_window(window, cx)),
         )

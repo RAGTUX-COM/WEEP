@@ -496,6 +496,9 @@ impl ProblemsTool {
 }
 
 impl crate::list::ListKeys for ProblemsTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::uniform_page(&self.scroll, cx.global::<Metrics>().tree_row_height, cx)
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.rows(problem_sort(cx)).len()
     }

@@ -385,10 +385,10 @@ impl crate::list::ListKeys for TodoTool {
         if Skin::current(cx) == Skin::Tui {
             return self.shell.tui_grid().1.saturating_sub(1).max(1);
         }
-        let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-        (f32::from(height) / Metrics::for_search(window, cx).search_result_row)
-            .floor()
-            .max(1.) as usize
+        crate::list::page_rows(
+            self.scroll.0.borrow().base_handle.bounds().size.height,
+            Metrics::for_search(window, cx).search_result_row,
+        )
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.tree.select(ix);

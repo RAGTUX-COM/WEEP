@@ -264,6 +264,9 @@ impl CoverageTool {
 }
 
 impl crate::list::ListKeys for CoverageTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.table(cx).0.len()
     }
