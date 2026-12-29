@@ -501,11 +501,16 @@ impl Document {
     /// Save All can trim a clean file, but must not recreate one removed
     /// since it was opened. Check now because the disk poll can lag behind.
     pub(crate) fn include_in_save_all(&self) -> bool {
+        self.is_dirty() || self.include_in_autosave()
+    }
+
+    /// Only an explicit save can recreate a file that disappeared.
+    pub(crate) fn include_in_autosave(&self) -> bool {
         let Some(path) = &self.path else {
             return true;
         };
         // Let the save report I/O errors; skip only a confirmed absence.
-        self.is_dirty() || self.disk_modified.is_none() || path.try_exists().unwrap_or(true)
+        self.disk_modified.is_none() || path.try_exists().unwrap_or(true)
     }
 
     /// The file's path is gone from disk (M10: the tab's title struck through).
@@ -2922,13 +2927,16 @@ mod tests {
         assert_eq!(doc.buffer.text(), text);
         doc.buffer.set_text("edited");
         assert!(doc.include_in_save_all());
+        assert!(!doc.include_in_autosave());
         doc.buffer.set_text(text);
         assert!(!doc.include_in_save_all());
 
         let new = Document::new(Some(path.clone()), "", &settings);
         assert!(new.include_in_save_all());
+        assert!(new.include_in_autosave());
         std::fs::write(&path, text).unwrap();
         assert!(doc.include_in_save_all());
+        assert!(doc.include_in_autosave());
     }
 
     #[test]

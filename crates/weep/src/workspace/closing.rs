@@ -776,7 +776,11 @@ impl Workspace {
         documents.retain(|d| !self.rename_holds_document(*d, cx));
         for document in self.documents.clone() {
             let id = document.entity_id();
-            if documents.contains(&id) && document.update(cx, |d, cx| d.would_overwrite(cx)) {
+            if documents.contains(&id)
+                && document.update(cx, |d, cx| {
+                    !d.include_in_autosave() || d.would_overwrite(cx)
+                })
+            {
                 documents.retain(|d| *d != id);
                 cx.notify();
             }
@@ -792,7 +796,13 @@ impl Workspace {
         let unshown: Vec<Entity<Document>> = self
             .documents
             .iter()
-            .filter(|d| d.read(cx).is_dirty())
+            .filter(|d| {
+                let doc = d.read(cx);
+                doc.is_dirty()
+                    && self
+                        .unwritten
+                        .autosaves(d.entity_id(), doc.buffer.version())
+            })
             .filter(|d| !shown.iter().any(|t| t.document == Some(d.entity_id())))
             .cloned()
             .collect();
@@ -801,7 +811,9 @@ impl Workspace {
         }
         let settings = Self::settings(cx).clone();
         for document in unshown {
-            if document.update(cx, |d, cx| d.would_overwrite(cx)) {
+            if document.update(cx, |d, cx| {
+                !d.include_in_autosave() || d.would_overwrite(cx)
+            }) {
                 continue;
             }
             if let Err(e) = document.update(cx, |d, cx| d.save(&[], &settings, cx)) {
