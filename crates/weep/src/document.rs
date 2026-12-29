@@ -426,20 +426,6 @@ impl Document {
         doc
     }
 
-    /// Git's diff of the saved file against HEAD. While the text has
-    /// unsaved edits and HEAD's text is known, the buffer's own diff stands.
-    pub fn set_hunks(&mut self, hunks: Vec<weep_git::Hunk>, cx: &mut Context<Self>) {
-        if self.is_dirty() && self.line_status.follows() {
-            self.schedule_line_status(cx);
-            return;
-        }
-        if self.hunks != hunks {
-            self.hunks = hunks;
-            cx.emit(DocumentEvent::StatusChanged);
-            cx.notify();
-        }
-    }
-
     /// Whether git holds the file unmerged (M10, merge-20).
     pub fn set_merge_conflict(&mut self, conflict: bool, cx: &mut Context<Self>) {
         if self.merge_conflict != conflict {
@@ -635,6 +621,9 @@ impl Document {
     /// `set_path` without the app: the new path's language and
     /// `.editorconfig`, and nothing computed for the old one kept.
     fn retarget(&mut self, path: Option<PathBuf>) {
+        if self.path != path {
+            self.reset_line_status(None);
+        }
         self.language = path.as_deref().and_then(Language::from_file);
         self.editorconfig = path
             .as_deref()
