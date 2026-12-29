@@ -1825,7 +1825,8 @@ impl DiffView {
         }
         let text = TextMetrics::current(cx);
         let font_size = text.font_size;
-        m.diff_row = text.line_height;
+        m.diff_row = f32::from(window.pixel_snap(px(text.line_height)));
+        let summary_height = header::fit_height(size.height.into(), &mut m);
         self.advance = {
             let text = cx.text_system();
             let id = text.resolve_font(&gpui::font(theme.mono_font.clone()));
@@ -1862,11 +1863,15 @@ impl DiffView {
         let (reserve, height) = find
             .as_ref()
             .map_or((0., 0.), |_| crate::find::diff_bar_space(size, &m));
-        let show_header = count_visible || height > 0.;
+        let show_header = height > 0.
+            || self.ring == Some(DiffStop::CheckAll)
+            || (count_visible && (summary_height > 0. || self.sources.is_empty()));
         let header = div()
             .flex_shrink_0()
             .pr(px(reserve))
-            .min_h(px(height.max(m.diff_card_header + 2. * m.diff_card_inset)))
+            .min_h(px(height
+                .max(summary_height)
+                .max(m.button_height + 2. * m.control_border)))
             .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .when(count_visible, |d| {
                 d.pl(px(m.diff_card_inset + m.diff_card_check_x))
@@ -2287,7 +2292,6 @@ impl DiffView {
             Some(CardRows::File(file)) => self.single_file(ix, file, theme, m, cx),
             Some(CardRows::Split(rows)) => {
                 let mut m = *m;
-                m.diff_row = window.pixel_snap(px(m.diff_row)).into();
                 let half = (width - 2. * m.diff_card_padding - m.diff_separator) / 2.;
                 let gutter = gutter::Columns::fit(
                     half,

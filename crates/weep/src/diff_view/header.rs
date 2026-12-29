@@ -1,6 +1,20 @@
 use super::{DiffSource, Metrics, Status, StatusEntry, Theme};
 use gpui::{canvas, div, point, prelude::*, px, AvailableSpace, Pixels};
 
+pub(super) fn fit_height(height: f32, m: &mut Metrics) -> f32 {
+    let room = height - m.diff_row - 2. * m.diff_card_padding;
+    let summary = room - m.diff_card_header - m.diff_strip;
+    let controls = m.button_height + 2. * m.control_border;
+    if summary >= controls {
+        return summary.min(m.diff_card_header + 2. * m.diff_card_inset);
+    }
+    let header = (room - m.diff_strip).clamp(controls, m.diff_card_header);
+    m.diff_collapsed_row -= m.diff_card_header - header;
+    m.diff_card_header = header;
+    m.diff_strip = (room - header).clamp(0., m.diff_strip);
+    0.
+}
+
 pub(super) struct Layout {
     pub left: f32,
     pub gap: f32,
@@ -173,6 +187,38 @@ pub(super) fn pinned(
 mod tests {
     use super::*;
     use gpui::px;
+
+    #[test]
+    fn short_comparisons_leave_a_line_visible_below_the_pinned_header() {
+        for zoom in [0.8, 1., 1.2, 1.55, 2.] {
+            let mut m = Metrics::at(zoom);
+            m.diff_row = 26. * zoom;
+            let height = 58. * zoom;
+            assert_eq!(fit_height(height, &mut m), 0.);
+            assert!(m.diff_card_header >= m.button_height + 2. * m.control_border);
+            assert!(
+                m.diff_card_header + m.diff_strip + m.diff_row + 2. * m.diff_card_padding
+                    <= height + 0.01
+            );
+            let mut m = Metrics::at(zoom);
+            let header = m.diff_card_header;
+            let strip = m.diff_strip;
+            assert_eq!(fit_height(80. * zoom, &mut m), 0.);
+            assert_eq!((m.diff_card_header, m.diff_strip), (header, strip));
+            assert_eq!(
+                fit_height(170. * zoom, &mut m),
+                header + 2. * m.diff_card_inset
+            );
+        }
+    }
+
+    #[test]
+    fn the_summary_shrinks_before_the_controls_and_numbers() {
+        let mut m = Metrics::at(1.);
+        let first = m.diff_card_header + m.diff_strip + m.diff_row + 2. * m.diff_card_padding;
+        let summary = fit_height(first + 38., &mut m);
+        assert!(summary >= m.checkbox && summary <= 38.);
+    }
 
     #[test]
     fn the_filename_keeps_space_next_to_the_staging_and_edit_buttons() {
