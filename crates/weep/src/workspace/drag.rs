@@ -35,15 +35,8 @@ pub(super) struct HalfDrag {
     pub side: Side,
 }
 
-/// What is dragged: an editor's tab by its identity, or a panel's tab.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Dragged {
-    Tab(EntityId),
-    Tool(ToolTab),
-}
-
 pub(super) struct DragState {
-    what: Dragged,
+    what: RowTab,
     /// Where the button went down.
     press: Point<Pixels>,
     /// The pointer has gone the threshold: the drag shows.
@@ -54,7 +47,7 @@ pub(super) struct DragState {
     pointer: Point<Pixels>,
     /// The tab its row showed before the dragged one became active: the
     /// row shows it again while the dragged tab is out of the row.
-    previous: Option<Dragged>,
+    previous: Option<RowTab>,
     /// The closed panel this drag opened, and the band that asked for it.
     band: Option<(Side, Rect)>,
     ghost: Entity<TabGhost>,
@@ -271,10 +264,10 @@ impl Workspace {
         self.drag.as_ref().filter(|d| d.started)
     }
 
-    fn dragged_place(&self, what: Dragged) -> Option<Place> {
+    fn dragged_place(&self, what: RowTab) -> Option<Place> {
         match what {
-            Dragged::Tab(id) => self.tab_place(id).map(|(p, ix)| Place::Pane(p, ix)),
-            Dragged::Tool(tab) => Side::ALL.into_iter().find_map(|side| {
+            RowTab::Editor(id) => self.tab_place(id).map(|(p, ix)| Place::Pane(p, ix)),
+            RowTab::Tool(tab) => Side::ALL.into_iter().find_map(|side| {
                 let halves = self.panel(side).halves.iter().enumerate();
                 let mut places = halves.filter_map(|(h, half)| {
                     Some(Place::Half(
@@ -294,8 +287,8 @@ impl Workspace {
         let (dragged, gap) = match self.dragging() {
             Some(drag) => (
                 match drag.what {
-                    Dragged::Tab(id) => pane.tabs.iter().position(|t| t.id() == id),
-                    Dragged::Tool(_) => None,
+                    RowTab::Editor(id) => pane.tabs.iter().position(|t| t.id() == id),
+                    RowTab::Tool(_) => None,
                 },
                 match drag.target {
                     Some(Target::PaneRow { pane: id, index }) if id == pane.id => Some(index),
@@ -313,8 +306,8 @@ impl Workspace {
         let (dragged, gap) = match self.dragging() {
             Some(drag) => (
                 match drag.what {
-                    Dragged::Tool(tab) => half.tools.iter().position(|t| *t == tab),
-                    Dragged::Tab(_) => None,
+                    RowTab::Tool(tab) => half.tools.iter().position(|t| *t == tab),
+                    RowTab::Editor(_) => None,
                 },
                 match drag.target {
                     Some(Target::HalfRow {
@@ -454,7 +447,7 @@ impl Workspace {
     /// until the pointer has gone Fleet's 6.
     pub(super) fn drag_pressed(
         &mut self,
-        what: Dragged,
+        what: RowTab,
         width: Option<Pixels>,
         at: Point<Pixels>,
         ghost: Entity<TabGhost>,
@@ -556,7 +549,7 @@ impl Workspace {
                 let pane = &self.panes[self.pane_index(pane)?];
                 let tabs = pane.tabs.iter().enumerate();
                 let covered = tabs
-                    .filter(|(_, t)| what != Dragged::Tab(t.id()))
+                    .filter(|(_, t)| what != RowTab::Editor(t.id()))
                     .map(|(ix, t)| Covered {
                         title: t.title(cx).into(),
                         icon: t.icon(cx),
@@ -571,7 +564,7 @@ impl Workspace {
                 let half = halves.iter().find(|h| h.id == half)?;
                 let tools = half.tools.iter().enumerate();
                 let covered = tools
-                    .filter(|(_, t)| what != Dragged::Tool(**t))
+                    .filter(|(_, t)| what != RowTab::Tool(**t))
                     .map(|(ix, t)| Covered {
                         title: self.tool_tab_label(*t, cx),
                         icon: None,
@@ -658,12 +651,12 @@ impl Workspace {
 
     /// The tab the dragged tab's row shows now, unless it is the dragged
     /// one itself.
-    fn shown_beside(&self, what: Dragged) -> Option<Dragged> {
+    fn shown_beside(&self, what: RowTab) -> Option<RowTab> {
         let shown = match self.dragged_place(what)? {
-            Place::Pane(p, _) => Dragged::Tab(self.panes[p].active_tab()?.id()),
+            Place::Pane(p, _) => RowTab::Editor(self.panes[p].active_tab()?.id()),
             Place::Half(side, h, _) => {
                 let half = &self.panel(side).halves[h];
-                Dragged::Tool(*half.tools.get(half.active)?)
+                RowTab::Tool(*half.tools.get(half.active)?)
             }
         };
         (shown != what).then_some(shown)
@@ -737,7 +730,7 @@ impl Workspace {
         }
     }
 
-    fn activate_dragged(&mut self, what: Dragged, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_dragged(&mut self, what: RowTab, window: &mut Window, cx: &mut Context<Self>) {
         match self.dragged_place(what) {
             Some(Place::Pane(p, ix)) => {
                 self.active_pane = p;
@@ -912,7 +905,7 @@ impl Workspace {
     pub(super) fn drag_released_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = window.mouse_position();
         let torn = self.dragging().and_then(|drag| {
-            let Dragged::Tab(id) = drag.what else {
+            let RowTab::Editor(id) = drag.what else {
                 return None;
             };
             let view = window.viewport_size();
@@ -1203,7 +1196,7 @@ impl Workspace {
 
     pub(super) fn drop_on(
         &mut self,
-        what: Dragged,
+        what: RowTab,
         target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1486,7 +1479,7 @@ impl Workspace {
             tool: Tool::Docked,
             instance: *instance,
         };
-        match self.dragged_place(Dragged::Tool(tab))? {
+        match self.dragged_place(RowTab::Tool(tab))? {
             Place::Half(side, h, ix) => Some((side, h, ix)),
             Place::Pane(..) => None,
         }

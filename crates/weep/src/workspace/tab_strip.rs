@@ -120,23 +120,20 @@ impl Workspace {
     /// Laid after a panel row's tabs: [`row_follow`] with the half's active
     /// tool, which is brought in when it is not the one last shown.
     pub(super) fn tab_row_follow(view: EntityId, half: &Half, row: RowFollow) -> impl IntoElement {
-        let active = half.tools.get(half.active).copied();
+        let active = half.tools.get(half.active).copied().map(RowTab::Tool);
         row_follow(view, &half.tab_scroll, &half.tab_revealed, active, row)
     }
 
-    /// Laid after an editor row's tabs: [`row_follow`] for the row's width
-    /// alone. A tab that becomes the active one is brought in where that
-    /// happens (`scroll_to_item`).
     pub(super) fn pane_row_follow(view: EntityId, pane: &Pane, row: RowFollow) -> impl IntoElement {
-        row_follow(view, &pane.scroll, &pane.revealed, None, row)
+        let active = pane.active_tab().map(|tab| RowTab::Editor(tab.id()));
+        row_follow(view, &pane.scroll, &pane.revealed, active, row)
     }
 }
 
 /// What a row had when it last brought its selected tab into view.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Revealed {
-    /// A panel's active tool; an editor row has none here.
-    tab: Option<ToolTab>,
+    tab: Option<RowTab>,
     /// The width its tabs showed in.
     width: f32,
     /// A search tab can grow under the pointer as the query is typed.
@@ -165,7 +162,7 @@ fn row_follow(
     view: EntityId,
     handle: &ScrollHandle,
     revealed: &Rc<Cell<Revealed>>,
-    active: Option<ToolTab>,
+    active: Option<RowTab>,
     follow: RowFollow,
 ) -> impl IntoElement {
     let handle = handle.clone();
@@ -181,7 +178,7 @@ fn row_follow(
                 let end = start + f32::from(tab.size.width);
                 let was = revealed.get();
                 let tab_width = f32::from(tab.size.width);
-                let resized = active.is_some_and(|tab| tab.tool == Tool::Search)
+                let resized = matches!(active, Some(RowTab::Tool(tab)) if tab.tool == Tool::Search)
                     && was.tab_width != tab_width;
                 to = row.follow(
                     was.width,

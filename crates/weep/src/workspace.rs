@@ -422,6 +422,12 @@ impl ToolTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowTab {
+    Editor(EntityId),
+    Tool(ToolTab),
+}
+
 /// A tab row's tabs as last laid out, in the order shown: each tab's index
 /// in the row less the dragged tab (none for the live gap) and its bounds.
 type Slots = Rc<std::cell::RefCell<Vec<(Option<usize>, Bounds<Pixels>)>>>;
@@ -3978,7 +3984,7 @@ impl Workspace {
                 let at = window.mouse_position();
                 let width = slots.borrow().get(slot).map(|s| s.1.size.width);
                 entity.update(cx, |this, cx| {
-                    let what = drag::Dragged::Tab(tab_id);
+                    let what = RowTab::Editor(tab_id);
                     this.drag_pressed(what, width, at, ghost.clone(), cx)
                 });
                 crate::drag_ghost::snapped(offset, ghost, cx)
@@ -4769,7 +4775,7 @@ impl Workspace {
                     let at = window.mouse_position();
                     let width = slots.borrow().get(slot).map(|s| s.1.size.width);
                     drag_entity.update(cx, |this, cx| {
-                        let what = drag::Dragged::Tool(dragged);
+                        let what = RowTab::Tool(dragged);
                         this.drag_pressed(what, width, at, ghost.clone(), cx)
                     });
                     crate::drag_ghost::snapped(offset, ghost, cx)
@@ -5449,7 +5455,7 @@ impl Workspace {
                         let at = window.mouse_position();
                         let width = slots.borrow().get(slot).map(|s| s.1.size.width);
                         drag_entity.update(cx, |this, cx| {
-                            let what = drag::Dragged::Tool(dragged);
+                            let what = RowTab::Tool(dragged);
                             this.drag_pressed(what, width, at, ghost.clone(), cx)
                         });
                         crate::drag_ghost::snapped(offset, ghost, cx)
