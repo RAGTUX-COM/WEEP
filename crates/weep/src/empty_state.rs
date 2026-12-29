@@ -86,6 +86,21 @@ fn tui_button_cols(label: &str, chord: Option<&str>) -> usize {
     Cell::text_cols(label) + chord.map_or(0, |c| Cell::text_cols(c) + 1) + 4
 }
 
+fn tool_width(width: f32, m: &Metrics) -> f32 {
+    width.min(m.empty_tool_width)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Arrangement {
+    WithIcon,
+    TextFirst,
+    ActionFirst,
+}
+
+fn arrangement(_height: f32, _content: f32, _m: &Metrics) -> Arrangement {
+    Arrangement::WithIcon
+}
+
 /// The Debug tool's "Add Watch" form: a 24 px `button.secondary`, 8 in
 /// each side; the chord one Inter space after the label.
 fn fleet_button(b: EmptyButton, theme: &Theme, m: &Metrics) -> gpui::Stateful<gpui::Div> {
@@ -286,6 +301,37 @@ impl<D: Into<SharedString>> EmptyState<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bookmarks_in_a_short_split_keeps_its_instructions() {
+        let m = Metrics::at(1.55);
+        let height = 195. - m.panel_header_pad_top - m.panel_tab_height - m.panel_header_pad_bottom;
+        let copy = m.empty_panel_title_line + m.empty_tool_gap_title + 3. * m.empty_panel_text_line;
+        assert_eq!(arrangement(height, copy, &m), Arrangement::TextFirst);
+    }
+
+    #[test]
+    fn short_tools_put_the_action_in_reach_and_restore_the_icon_when_resized() {
+        for zoom in [0.8, 1., 1.55, 2.] {
+            let m = Metrics::at(zoom);
+            let content = m.empty_panel_title_line
+                + m.empty_tool_gap_title
+                + 3. * m.empty_panel_text_line
+                + m.empty_tool_gap_text
+                + m.button_height;
+            assert_eq!(arrangement(40. * zoom, content, &m), Arrangement::ActionFirst);
+            assert_eq!(arrangement(120. * zoom, content, &m), Arrangement::TextFirst);
+            assert_eq!(arrangement(220. * zoom, content, &m), Arrangement::WithIcon);
+        }
+    }
+
+    #[test]
+    fn narrow_tools_keep_the_text_inside_the_panel_padding() {
+        let m = Metrics::at(1.55);
+        assert_eq!(tool_width(291., &m), 291. - 2. * m.panel_pad_x);
+        assert_eq!(tool_width(560., &m), m.empty_tool_width);
+        assert_eq!(tool_width(0., &m), 0.);
+    }
 
     #[test]
     fn descriptions_break_where_fleets_do() {
