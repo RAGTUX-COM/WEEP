@@ -103,6 +103,14 @@ impl Workspace {
                 || self.hosted_tool(|t| t.matches_jump(tool)).is_some())
         {
             self.new_search_in(side, window, cx);
+        } else if let Some(ix) = self
+            .panel(side)
+            .tools
+            .iter()
+            .position(|tab| tab.matches_jump(tool))
+        {
+            self.select_tool_tab(side, self.panel(side).current, ix, window, cx);
+            self.save_layout();
         } else if let Some(tab) = self.tool_to_move(tool, self.panel(side)) {
             let target = Target::Half {
                 side,
