@@ -79,11 +79,9 @@ struct Renaming {
     _subscription: Subscription,
 }
 
-/// What a dragged row carries: every selected path.
-#[derive(Clone, Debug)]
-pub struct DraggedPaths {
-    pub paths: Vec<PathBuf>,
-}
+/// The paths at drag start, even if the tree refreshes before the drop.
+#[derive(Default)]
+struct DraggedPaths(std::cell::Cell<Vec<PathBuf>>);
 
 /// The ghost under the pointer while rows are dragged: the first name, and
 /// how many more.
@@ -1569,19 +1567,6 @@ impl FileTree {
             "tree-row".into(),
             tui.map_or(ix, |(_, _, slot)| slot) as u64,
         );
-        let drag_paths = if selected {
-            self.selected_paths()
-                .into_iter()
-                .filter(|p| *p != self.root.path)
-                .collect()
-        } else {
-            vec![row.path.clone()]
-        };
-        let ghost_title: SharedString = if drag_paths.len() > 1 {
-            format!("{} and {} more", first, drag_paths.len() - 1).into()
-        } else {
-            first.clone()
-        };
         let ghost_icon = if row.is_dir {
             "expui/nodes/folder"
         } else {
@@ -1754,9 +1739,27 @@ impl FileTree {
                 }
             })
             .when(!is_root && not_renaming, |d| {
-                d.on_drag(DraggedPaths { paths: drag_paths }, move |_, at, _, cx| {
+                let tree = entity.clone();
+                let path = row.path.clone();
+                d.on_drag(DraggedPaths::default(), move |dragged, at, _, cx| {
+                    let tree = tree.read(cx);
+                    let paths = if tree.is_selected(ix)
+                        && tree.rows.get(ix).is_some_and(|r| r.path == path)
+                    {
+                        let mut paths = tree.selected_paths();
+                        paths.retain(|p| *p != tree.root.path);
+                        paths
+                    } else {
+                        vec![path.clone()]
+                    };
+                    let title = if paths.len() > 1 {
+                        format!("{} and {} more", first, paths.len() - 1).into()
+                    } else {
+                        first.clone()
+                    };
+                    dragged.0.set(paths);
                     let ghost = cx.new(|_| DragGhost {
-                        title: ghost_title.clone(),
+                        title,
                         icon: ghost_icon,
                     });
                     crate::drag_ghost::snapped(at, ghost, cx)
@@ -1780,7 +1783,7 @@ impl FileTree {
                 move |dragged: &DraggedPaths, _, cx| {
                     entity.update(cx, |_, cx| {
                         cx.emit(FileTreeEvent::Move {
-                            paths: dragged.paths.clone(),
+                            paths: dragged.0.take(),
                             folder: folder.clone(),
                         })
                     });
