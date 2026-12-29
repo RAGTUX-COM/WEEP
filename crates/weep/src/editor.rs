@@ -753,6 +753,7 @@ fn wrap_indent_cols(line: &str, tab_width: usize, cols: usize) -> usize {
 /// [`DisplayMap::row_at`]; rows past the end (the overscroll) are `lh`.
 #[derive(Clone, Debug, Default)]
 struct DisplayMap {
+    leading: usize,
     version: Option<u64>,
     wrap_cols: Option<usize>,
     folds: Vec<Folded>,
@@ -957,7 +958,7 @@ impl DisplayMap {
         let old_hints = self.wrapped.take().map(|(_, _, _, hints)| hints);
         let old_hidden = std::mem::take(&mut self.wrapped_hidden);
         let mut rows = Vec::with_capacity(line_count);
-        let mut next = 0;
+        let mut next = self.leading;
         let mut fold_ix = 0;
         let mut hidden_until: Option<usize> = None;
         let folds = &self.folds;
@@ -1102,7 +1103,8 @@ impl DisplayMap {
     }
 
     fn is_identity(&self) -> bool {
-        self.folds.is_empty()
+        self.leading == 0
+            && self.folds.is_empty()
             && self.wrap_cols.is_none()
             && self.blocks.is_empty()
             && self.lens_rows.is_empty()
@@ -1112,7 +1114,7 @@ impl DisplayMap {
     /// Whether display row `d` shows no text: one of an interline block's
     /// rows or a code vision row.
     fn is_gap(&self, d: usize) -> bool {
-        if self.is_lens(d) {
+        if d < self.leading || self.is_lens(d) {
             return true;
         }
         if self.blocks.is_empty() || d >= self.total {
@@ -4284,6 +4286,9 @@ impl EditorView {
                 Some(ix) => Hit::CodeVision(row, ix),
                 None => Hit::Gap,
             };
+        }
+        if self.map.is_gap(d) {
+            return Hit::Gap;
         }
         let (row, seg) = self.map.at(d);
         let x_in = position.x - bounds.origin.x - self.text_offset();
@@ -10371,6 +10376,27 @@ mod tests {
         map.rebuild(&buffer, Some(15));
         let at = map.scroll_to_anchor(&anchor);
         assert_eq!(map.row_at(at), map.display_row(3, 10));
+    }
+
+    #[test]
+    fn leading_space_belongs_to_the_preview_even_with_code_vision() {
+        let mut map = DisplayMap {
+            lh: 24.,
+            lens_h: 16.,
+            lenses: vec![0],
+            leading: 3,
+            ..Default::default()
+        };
+        map.rebuild(&Buffer::new("one\ntwo"), None);
+        assert_eq!(map.display_row(0, 0), 4);
+        assert_eq!(map.lens_at(3), Some(0));
+        assert!((0..4).all(|d| map.is_gap(d)));
+        assert_eq!(map.top(4), px(88.));
+        assert_eq!(map.at(map.row_at(px(112.))), (1, 0));
+        map.lenses.clear();
+        map.rebuild(&Buffer::new("one\ntwo"), None);
+        assert!(!map.is_identity());
+        assert_eq!(map.at(3), (0, 0));
     }
 
     #[test]
