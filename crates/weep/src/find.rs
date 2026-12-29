@@ -890,7 +890,7 @@ impl FindLayout {
     }
 
     fn outside_diff(&self, height: f32, m: &Metrics) -> bool {
-        let first = m.diff_card_header + m.diff_strip + m.diff_row;
+        let first = m.diff_card_header + m.diff_strip + m.diff_row + 2. * m.diff_card_padding;
         self.floating || self.inset(height, first, false, m) == 0.
     }
 
@@ -998,7 +998,11 @@ impl FindBar {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = if self.host == Host::Diff {
+            crate::diff_view::view_metrics(window, cx).0
+        } else {
+            *cx.global::<Metrics>()
+        };
         let entity = cx.entity();
         let find_focused = self.find.read(cx).is_focused(window);
         let replace_focused = self.replace.read(cx).is_focused(window);
@@ -1452,11 +1456,21 @@ impl FindBar {
 
 #[cfg(test)]
 mod tests {
-    use super::{match_at, step_from};
+    use super::{match_at, step_from, FindLayout, Host, Metrics};
+
+    #[test]
+    fn a_diff_find_bar_must_leave_room_for_the_entire_first_line() {
+        let mut m = Metrics::at(1.5);
+        m.diff_row = 48.;
+        let layout = FindLayout::fit(1140., 450., Host::Diff, false, &m);
+        let band = super::find_band(layout.stacked, false, &m);
+        let min = band + m.diff_card_header + m.diff_strip + m.diff_row + 2. * m.diff_card_padding;
+        assert!(layout.outside_diff(min - 1., &m));
+        assert!(!layout.outside_diff(min, &m));
+    }
 
     #[test]
     fn search_in_a_split_comparison_never_covers_the_first_diff_row() {
-        use super::{FindLayout, Host, Metrics};
         for z in [0.8, 1., 1.15, 1.55, 2.] {
             let m = Metrics::at(z);
             let short = FindLayout::fit(505. * z, 86. * z, Host::Diff, false, &m);

@@ -568,8 +568,11 @@ fn fit_panels(
     m.editor_min_height *= y;
     if bottom > 0. {
         let room = (height - (bottom * m.island_margin).round()).max(0.);
-        let row = m.editor_tab_bar_height + m.editor_line_height;
-        m.editor_min_height = m.editor_min_height.max(row.min(room * 0.5));
+        let row = m.editor_tab_bar_height + m.editor_line_height.ceil();
+        let controls = m.panel_tab_height + 2. * m.control_border;
+        let lower_row = row.min(room * 0.5);
+        let editor = (row + controls).min(room - lower_row);
+        m.editor_min_height = m.editor_min_height.max(editor);
         m.panel_min_height = m.panel_min_height.min(room - m.editor_min_height);
     }
     m
@@ -615,6 +618,16 @@ mod panel_toggle_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_short_window_shares_space_between_tool_controls_and_the_editor() {
+        let m = Metrics::at(1.8);
+        let viewport = gpui::size(px(818.), px(437.));
+        let fitted = fit_panels(m, viewport, [1., 1., 1.], true);
+        let row = m.editor_tab_bar_height + m.editor_line_height;
+        assert!(fitted.editor_min_height >= row + m.button_height + 2. * m.control_border);
+        assert!(fitted.panel_min_height >= row);
     }
 
     #[test]

@@ -502,7 +502,9 @@ fn moved<T: ListKeys>(
     let len = this.list_len(cx);
     let at = this.list_cursor(cx);
     let (page, times) = match mv {
-        Move::PageUp | Move::PageDown => (this.list_page_items(mv, this.list_page(window, cx), cx), 1),
+        Move::PageUp | Move::PageDown => {
+            (this.list_page_items(mv, this.list_page(window, cx), cx), 1)
+        }
         _ if times > 1 => (PAGE, this.list_page_items(mv, times, cx)),
         _ => (PAGE, times),
     };

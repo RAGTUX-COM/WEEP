@@ -1826,6 +1826,13 @@ impl Render for DiffView {
     }
 }
 
+pub(crate) fn view_metrics(window: &Window, cx: &App) -> (Metrics, f32) {
+    let text = TextMetrics::current(cx);
+    let mut m = Metrics::for_window(window, cx);
+    m.diff_row = window.pixel_snap(px(text.line_height)).into();
+    (m, text.font_size)
+}
+
 impl DiffView {
     fn render_fleet(
         &mut self,
@@ -1835,15 +1842,15 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let mut m = Metrics::for_window(window, cx);
+        let (mut m, font_size) = view_metrics(window, cx);
         let width = f32::from(size.width) - 2. * m.diff_card_inset;
         if self.zoom != m.zoom {
             self.zoom = m.zoom;
             self.keep_card_at_top(self.cursor);
         }
-        let text = TextMetrics::current(cx);
-        let font_size = text.font_size;
-        m.diff_row = f32::from(window.pixel_snap(px(text.line_height)));
+        let (reserve, height) = find
+            .as_ref()
+            .map_or((0., 0.), |_| crate::find::diff_bar_space(size, &m));
         let summary_height = header::fit_height(size.height.into(), &mut m);
         self.advance = {
             let text = cx.text_system();
@@ -1878,9 +1885,6 @@ impl DiffView {
         let all_entity = entity.clone();
         let merging = self.is_changed_files() && self.merging();
         let count_visible = self.revision.is_none() || self.sources.is_empty();
-        let (reserve, height) = find
-            .as_ref()
-            .map_or((0., 0.), |_| crate::find::diff_bar_space(size, &m));
         let show_header = height > 0.
             || self.ring == Some(DiffStop::CheckAll)
             || (count_visible && (summary_height > 0. || self.sources.is_empty()));
@@ -1897,7 +1901,7 @@ impl DiffView {
             .flex()
             .items_center()
             .justify_end()
-            .when(self.is_changed_files() && !merging, |d| {
+            .when(count_visible && self.is_changed_files() && !merging, |d| {
                 d.gap(px(m.diff_count_gap)).child(focus_cycle::check_ring(
                     focus_cycle::stop(
                         checkbox("diff-check-all", all, &theme, &m).on_click(move |_, _, cx| {
