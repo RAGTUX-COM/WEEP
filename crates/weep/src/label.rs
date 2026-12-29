@@ -94,6 +94,10 @@ pub fn fitted(text: impl Into<SharedString>) -> Fitted {
 }
 
 impl Fitted {
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
     /// Styles over byte ranges of the text, in order and apart, as
     /// `StyledText::with_highlights` takes them.
     pub fn highlights(

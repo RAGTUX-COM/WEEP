@@ -3967,6 +3967,7 @@ impl Workspace {
                     .cursor_pointer(),
                 None => d
                     .h(px(m.editor_tab_height))
+                    .max_w_full()
                     .pl(px(m.editor_tab_pad_left))
                     .pr(px(m.editor_tab_pad_right))
                     .flex_shrink_0()
@@ -4190,7 +4191,7 @@ impl Workspace {
                         )
                     })
                     .child(
-                        crate::tool_tab::label(title, selected)
+                        crate::tool_tab::file_label(title, selected, window)
                             .when(preview, |d| d.italic())
                             .when(gone, |d| d.line_through()),
                     )
@@ -4823,7 +4824,7 @@ impl Workspace {
                 .text_color(text)
                 .cursor_pointer()
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
-                .when(query, |d| d.max_w_full())
+                .when(query || has_icon, |d| d.max_w_full())
                 .when(query || docked.is_some(), |d| {
                     d.tooltip(Tooltip::text(label.clone()))
                 })
@@ -4882,8 +4883,14 @@ impl Workspace {
                     )
                 })
                 // Semibold when selected, at the same width either way.
-                .child(if query {
-                    crate::tool_tab::search_label(label, selected, window)
+                .child(if docked.is_some() {
+                    crate::tool_tab::file_label(label, selected, window)
+                } else if query || has_icon {
+                    crate::tool_tab::flexible_label(
+                        crate::label::fitted(label),
+                        selected,
+                        window.rem_size(),
+                    )
                 } else {
                     crate::tool_tab::panel_label(label, selected, theme, m, window)
                 })
