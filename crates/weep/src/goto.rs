@@ -345,6 +345,56 @@ pub struct GotoItem {
     disabled: bool,
 }
 
+struct ActionQuery<'a> {
+    text: &'a str,
+    command: Option<String>,
+}
+
+impl<'a> ActionQuery<'a> {
+    fn new(text: &'a str) -> Self {
+        let command = text.contains([' ', '/', '-', '_']).then(|| {
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join("-")
+                .replace(['/', '_'], "-")
+                .to_ascii_lowercase()
+        });
+        Self { text, command }
+    }
+
+    fn item(&self, id: &str, title: String) -> Option<GotoItem> {
+        let target = || GotoTarget::Action(id.to_owned());
+        let label = if self.text.contains(['.', '…']) {
+            title.as_str()
+        } else {
+            title.trim_end_matches("...").trim_end_matches('…')
+        };
+        if let Some(m) = fuzzy_match(self.text, label) {
+            return Some(GotoPanel::item(title, &m, target()));
+        }
+        let mut m = if self.text.eq_ignore_ascii_case(id) {
+            fuzzy_match(self.text, id)?
+        } else {
+            let query = self.command.as_deref()?;
+            if !query.chars().any(char::is_alphanumeric) {
+                return None;
+            }
+            let name = id.replace(['/', '_'], "-").to_ascii_lowercase();
+            if !name
+                .match_indices(query)
+                .any(|(i, _)| i == 0 || name[..i].ends_with('-'))
+            {
+                return None;
+            }
+            fuzzy_match(query, &name)?
+        };
+        m.positions.clear();
+        let mut item = GotoPanel::item(title, &m, target());
+        item.detail = Some(id.to_owned().into());
+        Some(item)
+    }
+}
+
 impl GotoItem {
     fn right_label(&self, ix: usize, root: &Path) -> Option<gpui::AnyElement> {
         let label = crate::label::fitted(self.right.clone()?);
@@ -1105,41 +1155,39 @@ impl GotoPanel {
     }
 
     fn action_items(&self, query: &str, cx: &App) -> Vec<GotoItem> {
-        let packs = self.sources.pack_actions.iter().flatten();
-        let pack_items: Vec<GotoItem> = packs
-            .filter_map(|(id, title)| {
-                let m = fuzzy_match(query, title)?;
-                let mut item = Self::item(title.clone(), &m, GotoTarget::Action(id.clone()));
-                if self.sources.show_shortcuts {
-                    item.right = hint_for(cx, id).map(Into::into);
-                }
-                Some(item)
-            })
-            .collect();
-        ACTION_IDS
+        let query = ActionQuery::new(query);
+        let hidden = &self.sources.hidden_actions;
+        let built_in = ACTION_IDS
             .iter()
+            .copied()
             .filter(|id| !is_plain_key(id))
-            .filter(|id| {
-                let hidden = &self.sources.hidden_actions;
-                !hidden.iter().any(|start| id.starts_with(start))
-            })
-            .filter_map(|id| {
+            .filter(|id| !hidden.iter().any(|start| id.starts_with(start)))
+            .map(|id| {
                 let title = self
                     .sources
                     .action_titles
                     .iter()
-                    .find(|(of, _)| **of == **id)
+                    .find(|(of, _)| *of == id)
                     .map(|(_, title)| title.clone())
                     .unwrap_or_else(|| action_title(id));
-                let m = fuzzy_match(query, &title)?;
-                let mut item = Self::item(title, &m, GotoTarget::Action(id.to_string()));
-                item.disabled = self.sources.unavailable_actions.contains(*id);
+                (id, title)
+            });
+        let packs = self
+            .sources
+            .pack_actions
+            .iter()
+            .flatten()
+            .map(|(id, title)| (id.as_str(), title.clone()));
+        built_in
+            .chain(packs)
+            .filter_map(|(id, title)| {
+                let mut item = query.item(id, title)?;
+                item.disabled = self.sources.unavailable_actions.contains(id);
                 if self.sources.show_shortcuts {
                     item.right = hint_for(cx, id).map(Into::into);
                 }
                 Some(item)
             })
-            .chain(pack_items)
             .collect()
     }
 
@@ -1208,11 +1256,12 @@ impl GotoPanel {
     /// through the ones that cannot be used (seen), and the table is a few
     /// hundred rows at most.
     fn sorted_actions(mut items: Vec<GotoItem>) -> Vec<GotoItem> {
-        items.sort_by(|a, b| {
-            a.disabled
-                .cmp(&b.disabled)
-                .then_with(|| b.score.cmp(&a.score))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        items.sort_by_cached_key(|item| {
+            (
+                item.disabled,
+                std::cmp::Reverse(item.score),
+                item.title.to_lowercase(),
+            )
         });
         items
     }
@@ -3441,6 +3490,55 @@ impl GotoPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_actions_from_the_keymap_or_command_name() {
+        for (query, id) in [
+            ("open keymap", "open-keymap"),
+            ("Open-Keymap", "open-keymap"),
+            (
+                "terminal/select-default-profile",
+                "terminal/select-default-profile",
+            ),
+            ("find in path", "find-in-path"),
+            ("select-default", "terminal/select-default-profile"),
+            ("OPEN   SETTINGS", "open-settings"),
+        ] {
+            let item = ActionQuery::new(query).item(id, action_title(id)).unwrap();
+            assert_eq!(item.detail.as_deref(), Some(id));
+            assert!(item.highlights.is_empty());
+        }
+        let title = || "Restart Language Server".to_string();
+        let pack = ActionQuery::new("tools/restart")
+            .item("tools/restart", title())
+            .unwrap();
+        assert_eq!(pack.detail.as_deref(), Some("tools/restart"));
+        assert!(ActionQuery::new("x")
+            .item("extra/restart", title())
+            .is_none());
+        assert!(ActionQuery::new("-")
+            .item("test-command", title())
+            .is_none());
+    }
+
+    #[test]
+    fn keymap_prefers_the_editor_and_preserves_a_title_match() {
+        let items = ["edit-keymap-file", "open-keymap"]
+            .into_iter()
+            .map(|id| {
+                ActionQuery::new("keymap")
+                    .item(id, action_title(id))
+                    .unwrap()
+            })
+            .collect();
+        let items = GotoPanel::sorted_actions(items);
+        assert_eq!(&*items[0].title, "Edit Keymap...");
+        assert_eq!(items[0].detail, None);
+        assert!(!items[0].highlights.is_empty());
+        assert!(ActionQuery::new("edit keymap...")
+            .item("open-keymap", action_title("open-keymap"))
+            .is_some());
+    }
 
     #[test]
     fn a_short_list_uses_the_space_instead_of_showing_only_the_breadcrumb() {
