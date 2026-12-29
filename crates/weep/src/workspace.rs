@@ -5312,6 +5312,7 @@ impl Workspace {
             Tool::Structure => self.structure.clone().into_any_element(),
             Tool::Docker => self.docker.tool.clone().into_any_element(),
             Tool::QueryOutput => self.console.output.clone().into_any_element(),
+            Tool::BuildOutput => self.build_output(theme, m, cx),
             Tool::PythonConsole | Tool::FsharpConsole => match self.repl_view(tab.instance) {
                 Some(view) => view.clone().into_any_element(),
                 None => div().size_full().into_any_element(),

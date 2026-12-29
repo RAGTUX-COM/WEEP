@@ -83,6 +83,8 @@ use weep_cargo::messages::{self as cargo_messages, Fix};
 use weep_cargo::BuildTool;
 use weep_run::RunConfig;
 
+mod output;
+
 /// How many projects of one build tool are read (an estimate: a
 /// repository of fixtures may hold hundreds of manifests no workspace
 /// joins, and each is a process).
@@ -98,6 +100,7 @@ pub(super) struct CargoState {
     read: Vec<(String, Vec<PathBuf>)>,
     /// What the last read said beside its projects (what it left unread).
     read_notes: Vec<String>,
+    errors: Vec<ImportError>,
     /// The read in flight; a later one wins.
     loading: u64,
     /// The manifests' documents whose saves are watched.
@@ -376,16 +379,27 @@ pub(super) struct Read {
     unread: usize,
 }
 
+struct ImportError {
+    manifest: String,
+    message: SharedString,
+    retained: bool,
+}
+
 /// Where the tool stands after a read, and what to say of it: the first
 /// error (with paths in the workspace read short) while nothing else is
 /// said, and the manifests the limit left out.
-pub(super) fn read_status(
+fn read_status(
     workspace: &Path,
-    errors: &[String],
+    errors: &[ImportError],
     unread: usize,
 ) -> (Option<String>, Vec<String>) {
-    let root = format!("{}/", workspace.display());
-    let error = errors.first().map(|e| e.replace(&root, ""));
+    let root = workspace.display();
+    let error = errors.first().map(|failure| {
+        let short = failure.message.replace(&format!("{root}/"), "");
+        #[cfg(windows)]
+        let short = short.replace(&format!("{root}\\"), "");
+        short
+    });
     let mut notes = Vec::new();
     if unread > 0 {
         let s = if unread == 1 { "" } else { "s" };
@@ -600,6 +614,7 @@ impl Workspace {
             .map(|m| (m.tool.id.to_string(), m.paths.clone()))
             .collect();
         self.cargo.loading += 1;
+        self.cargo.errors.clear();
         if found.is_empty() {
             self.cargo.model.status = BuildStatus::NoManifest;
             self.cargo.model.projects.clear();
@@ -645,7 +660,6 @@ impl Workspace {
             .into_iter()
             .zip(std::mem::take(&mut self.cargo.tools))
             .collect();
-        let mut errors = Vec::new();
         let mut unread = 0;
         for one in read {
             unread += one.unread;
@@ -654,14 +668,18 @@ impl Workspace {
                 let project = match loaded {
                     Ok(project) => project,
                     Err(e) => {
-                        errors.push(e);
                         // What was read before stays while its manifest
                         // does not read.
                         let dir = manifest.parent().unwrap_or(Path::new(""));
-                        if let Some((old, tool)) = before
-                            .iter()
-                            .find(|(old, tool)| tool.id == one.tool.id && old.project.root() == dir)
-                        {
+                        let previous = before.iter().find(|(old, tool)| {
+                            tool.id == one.tool.id && old.project.root() == dir
+                        });
+                        self.cargo.errors.push(ImportError {
+                            manifest: project_title(&self.root, &manifest),
+                            message: e.into(),
+                            retained: previous.is_some(),
+                        });
+                        if let Some((old, tool)) = previous {
                             self.cargo.model.projects.push(old.clone());
                             self.cargo.tools.push(tool.clone());
                             first = false;
@@ -702,7 +720,7 @@ impl Workspace {
                 self.cargo.tools.push(one.tool.clone());
             }
         }
-        let (error, notes) = read_status(&self.root, &errors, unread);
+        let (error, notes) = read_status(&self.root, &self.cargo.errors, unread);
         self.cargo.model.status = match error {
             Some(e) => BuildStatus::Failed(leak(e)),
             None => BuildStatus::Ready,
@@ -728,6 +746,9 @@ impl Workspace {
         self.rust_tools
             .cargo
             .update(cx, |tool, cx| tool.set_model(model, cx));
+        if self.in_front(|tab| tab.tool == Tool::BuildOutput) {
+            cx.notify();
+        }
     }
 
     /// Whether the project at `ix` is the one the settings keys and
@@ -1553,13 +1574,31 @@ mod tests {
         assert_eq!(project_title(w, Path::new("/elsewhere")), "/elsewhere");
     }
 
+    fn import_error(message: &'static str) -> ImportError {
+        ImportError {
+            manifest: "app/Cargo.toml".into(),
+            message: message.into(),
+            retained: false,
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn import_errors_show_workspace_paths_with_native_separators() {
+        let message = r"failed: C:\src\project\app\Cargo.toml";
+        let errors = [import_error(message)];
+        let (error, _) = read_status(Path::new(r"C:\src\project"), &errors, 0);
+        assert_eq!(error.as_deref(), Some(r"failed: app\Cargo.toml"));
+        assert_eq!(errors[0].message.as_ref(), message);
+    }
+
     #[test]
     fn a_read_says_its_first_error_and_what_it_left() {
         let w = Path::new("/w");
         assert_eq!(read_status(w, &[], 0), (None, Vec::new()));
         let errors = vec![
-            "error: failed to parse manifest at `/w/app/Cargo.toml`".to_string(),
-            "second".to_string(),
+            import_error("error: failed to parse manifest at `/w/app/Cargo.toml`"),
+            import_error("second"),
         ];
         let (error, notes) = read_status(w, &errors, 2);
         assert_eq!(
