@@ -678,21 +678,17 @@ impl Workspace {
     /// The caret goes to the line's first column (batch 13: Fleet's status
     /// bar 6:1 where the frame's column is 5).
     fn show_stopped_line(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
-        match self.find_tab(&path, cx) {
+        let editor = match self.find_tab(&path, cx) {
             Some((p, ix)) => {
                 self.active_pane = p;
                 self.panes[p].active = Some(ix);
                 self.panes[p].tabs[ix].preview = false;
                 self.panes[p].scroll.scroll_to_item(ix);
                 self.touch_recent(&path);
+                self.panes[p].tabs[ix].editor().cloned()
             }
-            // A big file asks first: no editor of it yet, no caret to move.
-            None => self.open_path(path.clone(), false, cx),
-        }
-        let editor = self
-            .active_editor()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-            .cloned();
+            None => self.open_path(&path, cx),
+        };
         if let Some(editor) = editor {
             editor.update(cx, |e, cx| e.goto(line, 0, cx));
         }

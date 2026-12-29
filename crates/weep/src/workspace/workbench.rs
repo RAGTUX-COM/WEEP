@@ -1184,7 +1184,9 @@ impl Workspace {
                 let edit = view.read(cx).git_edit(path);
                 this.edit_git_file(edit, cx);
             }
-            DiffViewEvent::Open(path) => this.edit_path(path, cx),
+            DiffViewEvent::Open(path) => {
+                this.edit_path(path, cx);
+            }
             DiffViewEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
             DiffViewEvent::RevertChange { path, shown, text } => {
                 this.revert_change_in_document(&view, path, shown, text, cx)
@@ -1441,8 +1443,7 @@ impl Workspace {
     }
 
     fn toggle_file_blame(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.open_path(path.to_owned(), false, cx);
-        let Some(editor) = self.editor_for_path(path, cx) else {
+        let Some(editor) = self.open_path(path, cx) else {
             return;
         };
         if editor.read(cx).document.read(cx).too_big().is_some() {
@@ -3097,7 +3098,7 @@ impl Workspace {
                 editor.read(cx).focus_handle(cx)
             })
         } else {
-            self.open_at(path, false, cx, place)
+            self.open_at(path, cx, place)
         };
         match handle {
             Some(handle) => handle.focus(window, cx),
@@ -3285,10 +3286,13 @@ impl Workspace {
                 cx.defer(move |cx| {
                     crate::open_workspace_window(root, Vec::new(), false, (1280., 800.), cx)
                 });
+                self.focus_active_editor(cx);
                 true
             }
             crate::open_path::Target::File(path) => {
-                self.open_path(path, false, cx);
+                if self.edit_path(&path, cx).is_none() {
+                    self.focus_active_editor(cx);
+                }
                 true
             }
             crate::open_path::Target::Missing => false,
@@ -3963,20 +3967,8 @@ impl Workspace {
                     let chars = e.document.read(cx).buffer.search_range(*row, range.clone());
                     e.select_range(chars, cx);
                 };
-                let docked = self
-                    .docked
-                    .iter()
-                    .find(|(_, tab)| tab.path(cx).as_deref() == Some(path.as_path()))
-                    .and_then(|(_, tab)| tab.editor().cloned());
-                if let Some(editor) = docked {
-                    if self.show_docked(editor.entity_id(), Some(tab), cx) {
-                        editor.update(cx, select);
-                    }
-                    return;
-                }
-                let pane = self.find_tab(path, cx).map_or(self.active_pane, |(p, _)| p);
-                if self.can_show_from(Some(tab), self.panes[pane].id) {
-                    self.open_at(path, Self::settings(cx).editor_preview_tab(), cx, select);
+                if let Some(editor) = self.preview_path(path, tab, cx) {
+                    editor.update(cx, select);
                 }
             }
             SearchToolEvent::OpenMatch {

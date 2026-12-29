@@ -1496,22 +1496,34 @@ impl Workspace {
         preview_from: Option<ToolTab>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((side, h, ix)) = self.docked_place(id) else {
-            return false;
-        };
-        if !self.can_show_from(preview_from, self.panel(side).halves[h].id) {
+        if !self.activate_docked(id, preview_from, cx) {
             return false;
         }
-        let panel = self.panel_mut(side);
-        panel.open = true;
-        panel.current = h;
-        panel.active = ix;
         if preview_from.is_none() {
             if let Some(tab) = self.every_tab().find(|tab| tab.id() == id) {
                 let handle = tab.focus_handle(cx);
                 self.focus_later(handle, cx);
             }
         }
+        true
+    }
+
+    pub(super) fn activate_docked(
+        &mut self,
+        id: EntityId,
+        from: Option<ToolTab>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((side, h, ix)) = self.docked_place(id) else {
+            return false;
+        };
+        if !self.can_show_from(from, self.panel(side).halves[h].id) {
+            return false;
+        }
+        let panel = self.panel_mut(side);
+        panel.open = true;
+        panel.current = h;
+        panel.active = ix;
         self.save_layout();
         cx.notify();
         true

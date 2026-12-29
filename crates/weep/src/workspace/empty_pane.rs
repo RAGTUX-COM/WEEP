@@ -258,7 +258,6 @@ impl Workspace {
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default();
                         let entity = entity.clone();
-                        let open = path.clone();
                         div()
                             .id(ElementId::NamedInteger("empty-recent".into(), ix as u64))
                             .h(px(m.recent_row_height))
@@ -290,12 +289,10 @@ impl Workspace {
                                 theme.list_text_secondary,
                             )))
                             .on_click(move |_, _, cx| {
-                                let open = open.clone();
                                 entity.update(cx, |this, cx| {
                                     this.active_pane = p;
                                     this.panes[p].recent_selected = 0;
-                                    this.open_path(open, false, cx);
-                                    this.focus_active_editor(cx);
+                                    this.edit_path(&path, cx);
                                 });
                             })
                     }),
@@ -426,12 +423,10 @@ impl Workspace {
                     .child(div().w(cell.cols(2)).flex_shrink_0())
                     .child(div().text_color(theme.text_tertiary).child(shown))
                     .on_click(move |_, _, cx| {
-                        let open = path.clone();
                         entity.update(cx, |this, cx| {
                             this.active_pane = p;
                             this.panes[p].recent_selected = 0;
-                            this.open_path(open, false, cx);
-                            this.focus_active_editor(cx);
+                            this.edit_path(&path, cx);
                         });
                     })
                     .into_any_element(),
@@ -477,8 +472,7 @@ impl Workspace {
         };
         self.active_pane = p;
         self.panes[p].recent_selected = 0;
-        self.open_path(path.clone(), false, cx);
-        self.focus_active_editor(cx);
+        self.edit_path(path, cx);
     }
 }
 

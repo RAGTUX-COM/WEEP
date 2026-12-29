@@ -413,9 +413,7 @@ impl Workspace {
                 match answer {
                     Ok(text) => {
                         let file = super::http::inspection_file_name(&name);
-                        if this.open_kept_text(&failed, &file, &text, cx).is_some() {
-                            this.focus_active_editor(cx);
-                        }
+                        this.open_kept_text(&failed, &file, &text, cx);
                     }
                     Err(error) => this.notify_error(&failed, error.text(), cx),
                 }

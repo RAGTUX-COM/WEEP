@@ -993,12 +993,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_path(path.clone(), false, cx);
-        let Some(editor) = self
-            .active_editor()
-            .cloned()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-        else {
+        let Some(editor) = self.open_path(&path, cx) else {
             return;
         };
         self.set_table(&editor, true, window, cx);

@@ -49,7 +49,7 @@ impl Workspace {
             move |this, result, cx| match result.ok().as_ref().and_then(clangd::counterpart) {
                 Some(found) => {
                     this.record_history(cx);
-                    this.open_path(found, false, cx);
+                    this.edit_path(&found, cx);
                 }
                 None => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();

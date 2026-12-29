@@ -178,14 +178,8 @@ impl Workspace {
         cx.subscribe(&tool, |this, tool, event: &ProblemsEvent, cx| match event {
             ProblemsEvent::Open { path, line, column } => {
                 this.record_history(cx);
-                this.open_path(path.clone(), false, cx);
-                let shown = this.active_editor().cloned().filter(|e| {
-                    let document = e.read(cx).document.read(cx);
-                    document.path.as_deref() == Some(path.as_path())
-                });
-                if let Some(editor) = shown {
+                if let Some(editor) = this.edit_path(path, cx) {
                     editor.update(cx, |e, cx| e.goto(*line as usize, *column as usize, cx));
-                    this.focus_active_editor(cx);
                 }
             }
             ProblemsEvent::SortMenu { at } => {

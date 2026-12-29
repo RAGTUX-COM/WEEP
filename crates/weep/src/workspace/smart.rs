@@ -3078,7 +3078,7 @@ impl Workspace {
         range: Range<usize>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(handle) = self.open_at(&path, false, cx, |e, cx| e.select_range(range, cx)) {
+        if let Some(handle) = self.open_at(&path, cx, |e, cx| e.select_range(range, cx)) {
             self.focus_later(handle, cx);
         }
     }

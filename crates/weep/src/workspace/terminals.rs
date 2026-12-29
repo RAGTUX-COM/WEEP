@@ -371,18 +371,15 @@ impl Workspace {
         match target {
             Target::Url(url) => cx.open_url(&url),
             Target::File { path, position } => {
-                self.open_path(path.clone(), true, cx);
-                // A big file asks first: no editor of it yet, no caret to move.
-                let editor = self
-                    .active_editor()
-                    .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-                    .cloned();
-                if let (Some(editor), Some((line, column))) = (editor, position) {
+                let Some(editor) = self.show_path(&path, true, None, cx) else {
+                    return;
+                };
+                if let Some((line, column)) = position {
                     editor.update(cx, |e, cx| {
                         e.goto(line.saturating_sub(1), column.saturating_sub(1), cx)
                     });
                 }
-                self.focus_active_editor(cx);
+                self.focus_later(editor.read(cx).focus_handle(cx), cx);
             }
         }
     }

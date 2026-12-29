@@ -1085,7 +1085,7 @@ impl Workspace {
                 e.goto(line, 0, cx);
             }
         };
-        if let Some(handle) = self.open_at(path, false, cx, place) {
+        if let Some(handle) = self.open_at(path, cx, place) {
             self.focus_later(handle, cx);
         }
     }

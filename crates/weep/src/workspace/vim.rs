@@ -326,8 +326,7 @@ impl Workspace {
             Effect::Edit {
                 path: Some(path), ..
             } => {
-                self.open_path(self.vim_path(&path), false, cx);
-                self.focus_editor_now(window, cx);
+                self.vim_open_path(&self.vim_path(&path), None, None, window, cx);
             }
             Effect::Edit { path: None, force } => {
                 let document = editor.read(cx).document.clone();
@@ -351,8 +350,7 @@ impl Workspace {
                 };
                 self.vim_split(edge, window, cx);
                 if let Some(path) = path {
-                    self.open_path(self.vim_path(&path), false, cx);
-                    self.focus_editor_now(window, cx);
+                    self.vim_open_path(&self.vim_path(&path), None, None, window, cx);
                 }
             }
             Effect::SplitAlone { vertical, open } => {
@@ -380,7 +378,7 @@ impl Workspace {
                 let place = |e: &mut EditorView, cx: &mut Context<EditorView>| {
                     e.select_range(offset..offset, cx)
                 };
-                match self.open_at(Path::new(&path), false, cx, place) {
+                match self.open_at(Path::new(&path), cx, place) {
                     Some(handle) => handle.focus(window, cx),
                     None => self.focus_editor_now(window, cx),
                 }
@@ -400,8 +398,7 @@ impl Workspace {
             }
             Effect::Buffer(arg) => self.vim_buffer(editor, &arg, window, cx),
             Effect::NewTab(Some(path)) => {
-                self.open_path(self.vim_path(&path), false, cx);
-                self.focus_editor_now(window, cx);
+                self.vim_open_path(&self.vim_path(&path), None, None, window, cx);
             }
             // `new-file`'s way: a scratch file, or its prompt for a name.
             Effect::NewTab(None) => self.new_file(&NewFile, window, cx),
@@ -447,9 +444,21 @@ impl Workspace {
         let Some(path) = self.vim_find_file(editor, name, cx) else {
             return;
         };
-        self.open_path(path.clone(), false, cx);
-        self.vim_place(&path, line, column, cx);
-        self.focus_editor_now(window, cx);
+        self.vim_open_path(&path, line, column, window, cx);
+    }
+
+    fn vim_open_path(
+        &mut self,
+        path: &Path,
+        line: Option<usize>,
+        column: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.open_path(path, cx) {
+            Self::vim_place(&editor, line, column, cx);
+            editor.read(cx).focus_handle(cx).focus(window, cx);
+        }
     }
 
     /// The file `name` means in `editor`'s text (`gf`); none is said.
@@ -477,20 +486,13 @@ impl Workspace {
         found
     }
 
-    /// The caret of `path`'s editor, just opened, put on the line and column
-    /// its name came with.
     fn vim_place(
-        &mut self,
-        path: &Path,
+        opened: &Entity<EditorView>,
         line: Option<usize>,
         column: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        let opened = self
-            .active_editor()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path))
-            .cloned();
-        if let (Some(line), Some(opened)) = (line, opened) {
+        if let Some(line) = line {
             opened.update(cx, |e, cx| {
                 let at = effects::line_column(&e.document.read(cx).buffer, line, column);
                 e.select_range(at..at, cx);
@@ -612,16 +614,11 @@ impl Workspace {
         let Some((_, target)) = rows.into_iter().find(|(row, _)| row.number == number) else {
             return;
         };
-        match target.read(cx).path(cx) {
-            Some(path) => self.open_path(path, false, cx),
-            None => {
-                let place = self.vim_tab_id(&target).and_then(|id| self.tab_place(id));
-                if let Some((p, ix)) = place {
-                    self.activate_tab(p, ix, window, cx);
-                }
-            }
+        if let Some(path) = target.read(cx).path(cx) {
+            self.vim_open_path(&path, None, None, window, cx);
+        } else if let Some((p, ix)) = self.vim_tab_id(&target).and_then(|id| self.tab_place(id)) {
+            self.activate_tab(p, ix, window, cx);
         }
-        self.focus_editor_now(window, cx);
     }
 
     /// `:q`, Ctrl+W c: the editor's tab closes as any close does, asking
@@ -686,14 +683,12 @@ impl Workspace {
         let from = self.panes[self.active_pane].id;
         let new = self.insert_pane(self.active_pane, edge, cx);
         self.active_pane = new;
-        self.open_path_unchecked(path.clone(), false, cx);
-        if self.panes[new].tabs.is_empty() {
-            // It cannot be shown (said by who tried).
+        if let Some(editor) = self.open_in_new_tab(&path, false, cx) {
+            Self::vim_place(&editor, line, column, cx);
+        } else {
             let pane = self.panes.remove(new);
             self.splits.remove(pane.id);
             self.active_pane = self.pane_index(from).unwrap_or(0);
-        } else {
-            self.vim_place(&path, line, column, cx);
         }
         self.focus_editor_now(window, cx);
         cx.notify();

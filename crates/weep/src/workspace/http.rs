@@ -787,23 +787,16 @@ impl Workspace {
             return;
         };
         let name = response_file_name(&name);
-        let Some(path) = self.open_kept_text("Cannot open the response", &name, &text, cx) else {
+        let Some(editor) = self.open_kept_text("Cannot open the response", &name, &text, cx) else {
             return;
         };
-        let editor = self
-            .active_editor()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-            .cloned();
-        if let Some(editor) = editor {
-            let rows = status_rows(&text);
-            editor.update(cx, |e, cx| {
-                for row in rows.into_iter().rev() {
-                    e.fold_at_row(row, cx);
-                }
-                e.goto(0, 0, cx);
-            });
-        }
-        self.focus_active_editor(cx);
+        let rows = status_rows(&text);
+        editor.update(cx, |e, cx| {
+            for row in rows.into_iter().rev() {
+                e.fold_at_row(row, cx);
+            }
+            e.goto(0, 0, cx);
+        });
     }
 
     /// Opens `text` as a response document is opened: a read-only file of
@@ -815,7 +808,7 @@ impl Workspace {
         name: &str,
         text: &str,
         cx: &mut Context<Self>,
-    ) -> Option<PathBuf> {
+    ) -> Option<Entity<EditorView>> {
         let Some(dir) = responses_dir() else {
             let why = "WEEP has no cache folder to keep it in".to_string();
             self.notify_error(failed, why, cx);
@@ -824,8 +817,7 @@ impl Workspace {
         match write_response(&dir, name, text) {
             Ok(path) => {
                 self.record_history(cx);
-                self.open_path(path.clone(), false, cx);
-                Some(path)
+                self.edit_path(&path, cx)
             }
             Err(e) => {
                 self.notify_error(failed, format!("{}: {e}", dir.display()), cx);
@@ -974,15 +966,10 @@ impl Workspace {
             .and_then(|chosen| weep_http::env::declared(&path, &self.root, chosen, &used.name));
         if let Some(declared) = from_environment {
             self.record_history(cx);
-            self.open_path(declared.path.clone(), false, cx);
-            let opened = self
-                .active_editor()
-                .filter(|e| e.read(cx).path(cx).as_deref() == Some(declared.path.as_path()))
-                .cloned();
-            if let (Some(opened), Some(name)) = (opened, declared.name) {
-                opened.update(cx, |e, cx| e.select_range(name, cx));
+            if let (Some(editor), Some(name)) = (self.edit_path(&declared.path, cx), declared.name)
+            {
+                editor.update(cx, |e, cx| e.select_range(name, cx));
             }
-            self.focus_active_editor(cx);
             return true;
         }
         match edit::declared_in_file(&text, &used.name) {

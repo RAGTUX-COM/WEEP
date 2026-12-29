@@ -1622,9 +1622,10 @@ impl Workspace {
             &file_tree,
             |this, _tree, event: &FileTreeEvent, cx| match event {
                 FileTreeEvent::Open { path, preview } => {
-                    this.open_path(path.clone(), *preview, cx);
-                    if !preview {
-                        this.focus_active_editor(cx);
+                    if *preview {
+                        this.preview_path(path, ToolTab::single(Tool::Files), cx);
+                    } else {
+                        this.edit_path(path, cx);
                     }
                 }
                 other => this.on_file_tree_event(other, cx),
@@ -1888,7 +1889,7 @@ impl Workspace {
         })
         .detach();
         for path in open {
-            this.open_path(path, false, cx);
+            this.open_path(&path, cx);
         }
         if scratch {
             this.open_scratch(cx);
@@ -2190,30 +2191,67 @@ impl Workspace {
             .filter(|len| *len as f64 >= threshold * 1024. * 1024.)
     }
 
-    /// Opens `path` in the active split: in a preview tab (replacing the
-    /// current preview) when `preview`, else in a tab of its own. An already
-    /// open file is activated instead, and promoted when `preview` is false.
-    pub fn open_path(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
-        // A file whose tab was dropped on a panel is shown there.
+    fn preview_path(
+        &mut self,
+        path: &Path,
+        from: ToolTab,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        self.show_path(
+            path,
+            Self::settings(cx).editor_preview_tab(),
+            Some(from),
+            cx,
+        )
+    }
+
+    fn edit_path(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Entity<EditorView>> {
+        let editor = self.open_path(path, cx)?;
+        self.focus_later(editor.read(cx).focus_handle(cx), cx);
+        Some(editor)
+    }
+
+    fn open_at(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+        place: impl FnOnce(&mut EditorView, &mut Context<EditorView>),
+    ) -> Option<FocusHandle> {
+        let editor = self.open_path(path, cx)?;
+        editor.update(cx, place);
+        Some(editor.read(cx).focus_handle(cx))
+    }
+
+    fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Entity<EditorView>> {
+        self.show_path(path, false, None, cx)
+    }
+
+    // Focus can still belong to the previous tab until the next frame.
+    fn show_path(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        from: Option<ToolTab>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
         let docked = self
             .docked
             .iter()
-            .find(|(_, tab)| tab.path(cx).as_deref() == Some(path.as_path()))
-            .and_then(|(_, tab)| self.docked_place(tab.id()));
-        if let Some((side, h, ix)) = docked {
-            self.begin_revision(cx);
-            let panel = self.panel_mut(side);
-            panel.open = true;
-            panel.current = h;
-            panel.active = ix;
-            if let Some(tab) = self.docked_tab(self.panel(side).tools[ix].instance) {
-                let handle = tab.focus_handle(cx);
-                self.focus_later(handle, cx);
+            .find(|(_, tab)| tab.path(cx).as_deref() == Some(path))
+            .and_then(|(_, tab)| tab.editor().cloned());
+        if let Some(editor) = docked {
+            if !self.activate_docked(editor.entity_id(), from, cx) {
+                return None;
             }
-            cx.notify();
-            return;
+            self.begin_revision(cx);
+            return Some(editor);
         }
-        if let Some((p, ix)) = self.find_tab(&path, cx) {
+        let existing = self.find_tab(path, cx);
+        let p = existing.map_or(self.active_pane, |(p, _)| p);
+        if !self.can_show_from(from, self.panes[p].id) {
+            return None;
+        }
+        if let Some((p, ix)) = existing {
             self.active_pane = p;
             self.panes[p].active = Some(ix);
             if !preview {
@@ -2221,17 +2259,21 @@ impl Workspace {
             }
             self.panes[p].scroll.scroll_to_item(ix);
             self.after_activate(cx);
-            return;
+            return self.panes[p].tabs[ix].editor().cloned();
         }
-        self.open_path_unchecked(path, preview, cx);
+        self.open_in_new_tab(path, preview, cx)
     }
 
-    fn open_path_unchecked(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
-        let Some(document) = self.document_for(&path, cx) else {
-            return;
-        };
+    fn open_in_new_tab(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        let document = self.document_for(path, cx)?;
         let editor = self.new_editor(document, cx);
-        self.insert_tab(TabView::Editor(editor), preview, cx);
+        self.insert_tab(TabView::Editor(editor.clone()), preview, cx);
+        Some(editor)
     }
 
     fn insert_tab(&mut self, view: TabView, preview: bool, cx: &mut Context<Self>) {
@@ -2257,19 +2299,23 @@ impl Workspace {
     }
 
     /// Opens a file WEEP owns (settings, keymap), creating it with `template` first.
-    fn open_own_file(&mut self, path: Option<PathBuf>, template: &str, cx: &mut Context<Self>) {
-        let Some(path) = path else { return };
+    fn open_own_file(
+        &mut self,
+        path: Option<PathBuf>,
+        template: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        let path = path?;
         if !path.exists() {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             if let Err(e) = std::fs::write(&path, template) {
                 self.notify_error("Cannot create file", format!("{}: {e}", path.display()), cx);
-                return;
+                return None;
             }
         }
-        self.open_path(path, false, cx);
-        self.focus_active_editor(cx);
+        self.edit_path(&path, cx)
     }
 
     /// After a tab became active: the tree follows (`files.selectOpenedFile`).
@@ -2687,8 +2733,9 @@ impl Workspace {
             .slot
             .and_then(|(id, ix)| self.pane_index(id).map(|p| (p, ix)));
         let Some((p, at)) = target else {
-            self.open_path(file.path, false, cx);
-            self.focus_editor_now(window, cx);
+            if let Some(editor) = self.open_path(&file.path, cx) {
+                editor.read(cx).focus_handle(cx).focus(window, cx);
+            }
             return;
         };
         let ix = if let Some(ix) = self.panes[p].file_index(&file.path, cx) {
@@ -2835,7 +2882,7 @@ impl Workspace {
     /// `--scratch` and `createScratchOnNewFile`: a fresh `scratch_N.txt`.
     fn open_scratch(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.new_scratch(cx) {
-            self.open_path(path, false, cx);
+            self.open_path(&path, cx);
         }
     }
 
@@ -2875,7 +2922,9 @@ impl Workspace {
             .map_err(|e| e.to_string())?;
         self.files_changed(cx);
         match kind {
-            file_create::Kind::File => self.open_path(path, false, cx),
+            file_create::Kind::File => {
+                self.open_path(&path, cx);
+            }
             file_create::Kind::Folder => {
                 self.file_tree.update(cx, |tree, _| tree.reveal_path(&path));
             }
@@ -2966,7 +3015,6 @@ impl Workspace {
                             return;
                         }
                         this.prompt = None;
-                        this.focus_active_editor(cx);
                         cx.notify();
                         return;
                     }
@@ -3150,7 +3198,7 @@ impl Workspace {
         match event {
             crate::debug_tool::DebugViewEvent::Open { path, line, focus } => {
                 let focused = window.focused(cx);
-                let shown = self.open_at(path, false, cx, |e, cx| e.goto(*line, 0, cx));
+                let shown = self.open_at(path, cx, |e, cx| e.goto(*line, 0, cx));
                 if *focus {
                     if let Some(handle) = shown {
                         self.focus_later(handle, cx);

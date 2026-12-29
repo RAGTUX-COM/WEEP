@@ -93,8 +93,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         self.open_files(cx).check(&edit.path)?;
-        self.open_path(edit.path.clone(), false, cx);
-        let Some(editor) = self.editor_for_path(&edit.path, cx) else {
+        let Some(editor) = self.open_path(&edit.path, cx) else {
             anyhow::bail!("Cannot open the file for editing");
         };
         let text = Self::replacement_text(editor.read(cx).document.read(cx))?;

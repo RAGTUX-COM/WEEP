@@ -859,8 +859,7 @@ impl Workspace {
                 doc.check_file(cx);
             });
         }
-        self.open_path(path, false, cx);
-        self.focus_active_editor(cx);
+        self.edit_path(&path, cx);
     }
 
     /// `weep/database/reveal`: the object named at the active SQL file's
@@ -982,8 +981,7 @@ impl Workspace {
                 .update(cx, |store, cx| store.reload_now(cx));
             self.files_changed(cx);
         }
-        self.open_path(path, false, cx);
-        self.focus_active_editor(cx);
+        self.edit_path(&path, cx);
     }
 }
 
