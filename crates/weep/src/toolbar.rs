@@ -74,36 +74,13 @@ pub fn render_bare(
             })
             .child(div().flex_1())
             .when(caption.shown(), |d| {
-                d.child(caption_group(caption, &m).children([
-                    caption_button(
-                        "caption-minimize",
-                        "weep/caption-minimize",
-                        WindowControlArea::Min,
-                        caption,
-                        &theme,
-                        &m,
-                    ),
-                    caption_button(
-                        "caption-maximize",
-                        if maximized {
-                            "weep/caption-restore"
-                        } else {
-                            "weep/caption-maximize"
-                        },
-                        WindowControlArea::Max,
-                        caption,
-                        &theme,
-                        &m,
-                    ),
-                    caption_button(
-                        "caption-close",
-                        "weep/caption-close",
-                        WindowControlArea::Close,
-                        caption,
-                        &theme,
-                        &m,
-                    ),
-                ]))
+                d.child(caption_group(
+                    caption,
+                    maximized,
+                    &theme,
+                    &m,
+                    window.scale_factor(),
+                ))
             })
             .into_any_element()
     })
@@ -358,6 +335,7 @@ fn caption_button(
     caption: Caption,
     theme: &Theme,
     m: &Metrics,
+    scale: f32,
 ) -> Stateful<Div> {
     let close = matches!(area, WindowControlArea::Close);
     if caption == Caption::Linux {
@@ -407,9 +385,12 @@ fn caption_button(
         .h_full()
         .flex_shrink_0()
         .flex()
-        .pt(px((crate::theme::metrics::TOOLBAR_HEIGHT
-            - m.caption_glyph)
-            / 2.))
+        .items_center()
+        .pt(px(center_remainder(
+            m.toolbar_height,
+            m.caption_glyph,
+            scale,
+        )))
         .justify_center()
         .occlude()
         .hover(|s| s.bg(hover_bg))
@@ -477,8 +458,30 @@ fn caption_clicked(area: WindowControlArea, window: &mut Window, cx: &mut App) {
 }
 
 /// The box the three caption buttons sit in, at the bar's right end.
-fn caption_group(caption: Caption, m: &Metrics) -> Div {
-    let group = div().flex().items_center().h_full().gap_0().flex_shrink_0();
+fn caption_group(caption: Caption, maximized: bool, theme: &Theme, m: &Metrics, scale: f32) -> Div {
+    let button = |id, path: &str, area| caption_button(id, path, area, caption, theme, m, scale);
+    let maximize = if maximized {
+        "weep/caption-restore"
+    } else {
+        "weep/caption-maximize"
+    };
+    let group = div()
+        .flex()
+        .items_center()
+        .h_full()
+        .gap_0()
+        .flex_shrink_0()
+        .child(button(
+            "caption-minimize",
+            "weep/caption-minimize",
+            WindowControlArea::Min,
+        ))
+        .child(button("caption-maximize", maximize, WindowControlArea::Max))
+        .child(button(
+            "caption-close",
+            "weep/caption-close",
+            WindowControlArea::Close,
+        ));
     if caption == Caption::Linux {
         group
             .gap(px(crate::theme::metrics::LINUX_CAPTION_GAP * m.zoom))
@@ -1550,36 +1553,13 @@ fn render_fleet(
         })
         .when(state.caption.shown(), |d| {
             d.child(div().w(px(caption_lead(state.caption, m))).flex_shrink_0())
-                .child(caption_group(state.caption, m).children([
-                    caption_button(
-                        "caption-minimize",
-                        "weep/caption-minimize",
-                        WindowControlArea::Min,
-                        state.caption,
-                        theme,
-                        m,
-                    ),
-                    caption_button(
-                        "caption-maximize",
-                        if state.maximized {
-                            "weep/caption-restore"
-                        } else {
-                            "weep/caption-maximize"
-                        },
-                        WindowControlArea::Max,
-                        state.caption,
-                        theme,
-                        m,
-                    ),
-                    caption_button(
-                        "caption-close",
-                        "weep/caption-close",
-                        WindowControlArea::Close,
-                        state.caption,
-                        theme,
-                        m,
-                    ),
-                ]))
+                .child(caption_group(
+                    state.caption,
+                    state.maximized,
+                    theme,
+                    m,
+                    scale,
+                ))
         })
 }
 
