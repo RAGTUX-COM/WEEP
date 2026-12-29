@@ -93,32 +93,39 @@ pub struct LogLine {
     pub tone: LineTone,
 }
 
-/// The log's entries as the lines painted, in order.
-pub fn log_lines(entries: &[LogEntry]) -> Vec<LogLine> {
-    let mut out = Vec::new();
-    for (ix, entry) in entries.iter().enumerate() {
-        let mut first = true;
-        let mut push = |text: &str, tone: LineTone| {
-            out.push(LogLine {
-                entry: ix,
-                time: std::mem::take(&mut first).then(|| entry.time.clone()),
-                text: text.to_string(),
-                tone,
-            });
-        };
-        if let Some(heading) = &entry.heading {
-            push(heading, LineTone::Heading);
-        }
-        let tone = if entry.failed {
+impl LogEntry {
+    fn rows(&self) -> impl Iterator<Item = (&str, LineTone)> {
+        let tone = if self.failed {
             LineTone::Error
         } else {
             LineTone::Words
         };
-        for line in entry.lines.iter().flat_map(|l| l.lines()) {
-            push(line, tone);
-        }
-        for line in entry.notices.iter().flat_map(|l| l.lines()) {
-            push(line, LineTone::Notice);
+        let heading = self.heading.as_deref().map(|h| (h, LineTone::Heading));
+        let words = self
+            .lines
+            .iter()
+            .flat_map(|l| l.lines())
+            .map(move |l| (l, tone));
+        let notices = self
+            .notices
+            .iter()
+            .flat_map(|l| l.lines())
+            .map(|l| (l, LineTone::Notice));
+        heading.into_iter().chain(words).chain(notices)
+    }
+}
+
+/// The log's entries as the lines painted, in order.
+pub fn log_lines(entries: &[LogEntry]) -> Vec<LogLine> {
+    let mut out = Vec::new();
+    for (ix, entry) in entries.iter().enumerate() {
+        for (row, (text, tone)) in entry.rows().enumerate() {
+            out.push(LogLine {
+                entry: ix,
+                time: (row == 0).then(|| entry.time.clone()),
+                text: text.to_owned(),
+                tone,
+            });
         }
     }
     out
@@ -601,6 +608,20 @@ impl crate::list::ListKeys for QueryOutput {
     }
     fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
         self.selected
+    }
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        let (_, height) = cx
+            .global::<Metrics>()
+            .terminal_text(&cx.global::<AppSettings>().settings);
+        crate::list::uniform_page(&self.scroll, height, cx)
+    }
+    fn list_page_items(&self, mv: crate::list::Move, rows: usize, cx: &App) -> usize {
+        if Skin::current(cx) == Skin::Tui {
+            return rows;
+        }
+        crate::list::page_items(self.selected, self.entries.len(), mv, rows, |ix| {
+            self.entries[ix].rows().count()
+        })
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.select(ix, cx);
@@ -1109,6 +1130,21 @@ mod tests {
             lines: lines.iter().map(|l| l.to_string()).collect(),
             ..LogEntry::default()
         }
+    }
+
+    #[test]
+    fn paging_a_query_log_counts_heading_notices_and_each_output_line() {
+        let entry = LogEntry {
+            heading: Some("last import".into()),
+            lines: vec!["a\nb\nc".into(), "d\n".into()],
+            notices: vec!["ready\nsent".into()],
+            ..Default::default()
+        };
+        assert_eq!(entry.rows().count(), 7);
+        assert_eq!(
+            entry.rows().count(),
+            log_lines(std::slice::from_ref(&entry)).len()
+        );
     }
 
     #[test]

@@ -1706,6 +1706,24 @@ impl crate::list::ListKeys for DiffView {
     fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
         self.cursor
     }
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        if Skin::current(cx) == Skin::Tui {
+            return crate::list::PAGE;
+        }
+        f32::from(self.scroll.bounds().size.height).round() as usize
+    }
+    fn list_page_items(&self, mv: crate::list::Move, pixels: usize, cx: &App) -> usize {
+        if Skin::current(cx) == Skin::Tui {
+            return pixels;
+        }
+        crate::list::page_items(self.cursor, self.sources.len(), mv, pixels, |ix| {
+            let item = |i| self.scroll.bounds_for_item(i);
+            let Some((a, b)) = item(ix).zip(item(ix + 1)) else {
+                return pixels;
+            };
+            f32::from(b.top() - a.top()).round() as usize
+        })
+    }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.pending = Default::default();
         self.docs.current = None;

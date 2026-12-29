@@ -33,6 +33,27 @@ pub(crate) fn page_rows(height: Pixels, row: f32) -> usize {
     (f32::from(height) / row.max(1.)).floor().max(1.) as usize
 }
 
+pub(crate) fn page_items(
+    cursor: Option<usize>,
+    len: usize,
+    mv: Move,
+    mut room: usize,
+    height: impl Fn(usize) -> usize,
+) -> usize {
+    let Some(at) = cursor.filter(|&i| i < len) else {
+        return 1;
+    };
+    let mut next = at;
+    while let Some(to) = step(Some(next), len, mv, 1).filter(|&to| to != next) {
+        let Some(left) = room.checked_sub(height(next.min(to)).max(1)) else {
+            break;
+        };
+        room = left;
+        next = to;
+    }
+    at.abs_diff(next).max(1)
+}
+
 pub(crate) fn scroll_page(scroll: &ScrollHandle, cx: &App) -> usize {
     if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
         return PAGE;
@@ -308,9 +329,12 @@ pub trait ListKeys: Sized + 'static {
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize>;
     /// Selects row `ix` (and scrolls it into view).
     fn list_set_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>);
-    /// The rows a page moves.
+    /// Page height in rows, or pixels for cards of different heights.
     fn list_page(&self, _: &Window, _: &App) -> usize {
         PAGE
+    }
+    fn list_page_items(&self, _: Move, rows: usize, _: &App) -> usize {
+        rows
     }
     fn list_step(&self, at: Option<usize>, len: usize, mv: Move, page: usize) -> Option<usize> {
         step(at, len, mv, page)
@@ -477,9 +501,10 @@ fn moved<T: ListKeys>(
 ) {
     let len = this.list_len(cx);
     let at = this.list_cursor(cx);
-    let page = match mv {
-        Move::PageUp | Move::PageDown => this.list_page(window, cx),
-        _ => PAGE,
+    let (page, times) = match mv {
+        Move::PageUp | Move::PageDown => (this.list_page_items(mv, this.list_page(window, cx), cx), 1),
+        _ if times > 1 => (PAGE, this.list_page_items(mv, times, cx)),
+        _ => (PAGE, times),
     };
     // Moving the cursor can open a preview. Visit only the final row.
     if let Some(to) = (0..times).fold(at, |at, _| this.list_step(at, len, mv, page)) {
@@ -542,6 +567,22 @@ mod tests {
         assert_eq!(step(Some(2), 5, Move::Up, PAGE), Some(1));
         assert_eq!(step(Some(2), 5, Move::Home, PAGE), Some(0));
         assert_eq!(step(Some(2), 5, Move::End, PAGE), Some(4));
+    }
+
+    #[test]
+    fn page_keys_count_expanded_cards_on_the_way_up_and_down() {
+        let spans = [46, 46, 640, 46, 46, 46, 46, 46];
+        let step = |at, mv, room| page_items(Some(at), spans.len(), mv, room, |i| spans[i]);
+        assert_eq!(step(0, Move::PageDown, 150), 2);
+        assert_eq!(step(2, Move::PageDown, 150), 1);
+        assert_eq!(step(3, Move::PageUp, 150), 1);
+        assert_eq!(step(3, Move::PageDown, 150), 3);
+        assert_eq!(step(6, Move::PageUp, 150), 3);
+        assert_eq!(step(6, Move::Up, 75), 1);
+        assert_eq!(step(3, Move::Down, 92), 2);
+        assert_eq!(step(3, Move::Down, 91), 1);
+        assert_eq!(step(3, Move::Up, 32), 1);
+        assert_eq!(step(3, Move::Down, 0), 1);
     }
 
     #[test]
