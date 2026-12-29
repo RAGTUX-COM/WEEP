@@ -20,21 +20,21 @@ pub(super) enum TabPlace {
 
 /// What `tabs/reopen-closed-tab` opens again.
 pub(super) enum Closed {
-    File(PathBuf),
+    File(ClosedFile),
     Terminal(ClosedTerminal),
 }
 
 impl Closed {
     pub(super) fn path(&self) -> Option<&PathBuf> {
         match self {
-            Closed::File(path) => Some(path),
+            Closed::File(file) => Some(&file.path),
             Closed::Terminal(_) => None,
         }
     }
 
     pub(super) fn path_mut(&mut self) -> Option<&mut PathBuf> {
         match self {
-            Closed::File(path) => Some(path),
+            Closed::File(file) => Some(&mut file.path),
             Closed::Terminal(_) => None,
         }
     }

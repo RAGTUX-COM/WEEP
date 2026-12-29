@@ -283,8 +283,8 @@ pub(super) fn delete_responses() {
 
 /// What `tabs/reopen-closed-tab` gets back of a closed tab of the file at
 /// `path`: nothing for a response document, whose file goes with its tab.
-pub(super) fn reopens(path: PathBuf) -> Option<Closed> {
-    (!is_response(&path)).then_some(Closed::File(path))
+pub(super) fn reopens(path: PathBuf, slot: Option<(usize, usize)>) -> Option<Closed> {
+    (!is_response(&path)).then_some(Closed::File(ClosedFile { path, slot }))
 }
 
 /// At WEEP's start, before a window opens: the response documents a WEEP
@@ -1381,9 +1381,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join(RESPONSES);
         let written = write_response(&base, "a response.http", "x").unwrap();
-        assert!(is_written(&written) && reopens(written.clone()).is_none());
+        assert!(is_written(&written) && reopens(written.clone(), None).is_none());
         let own = dir.path().join("own.http");
-        assert_eq!(reopens(own.clone()).unwrap().path(), Some(&own));
+        assert_eq!(reopens(own.clone(), None).unwrap().path(), Some(&own));
         assert!(delete_response(&written) && !is_written(&written));
     }
 

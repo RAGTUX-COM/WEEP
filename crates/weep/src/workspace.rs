@@ -916,6 +916,12 @@ struct Tab {
     preview: bool,
 }
 
+struct ClosedFile {
+    path: PathBuf,
+    /// The split id and tab index, absent for a file closed in a panel.
+    slot: Option<(usize, usize)>,
+}
+
 impl Tab {
     fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.view {
@@ -1058,6 +1064,12 @@ impl Pane {
 
     fn active_tab(&self) -> Option<&Tab> {
         self.active.and_then(|ix| self.tabs.get(ix))
+    }
+
+    fn file_index(&self, path: &Path, cx: &App) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|t| t.path(cx).as_deref() == Some(path))
     }
 }
 
@@ -1924,12 +1936,10 @@ impl Workspace {
     // ---- tabs ---------------------------------------------------------------
 
     fn find_tab(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
-        self.panes.iter().enumerate().find_map(|(p, pane)| {
-            pane.tabs
-                .iter()
-                .position(|t| t.path(cx).as_deref() == Some(path))
-                .map(|ix| (p, ix))
-        })
+        self.panes
+            .iter()
+            .enumerate()
+            .find_map(|(p, pane)| pane.file_index(path, cx).map(|ix| (p, ix)))
     }
 
     fn open_document_for(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
@@ -2378,7 +2388,8 @@ impl Workspace {
     fn remove_tab(&mut self, p: usize, ix: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tabs.remove(ix);
         if let Some(path) = tab.path(cx) {
-            self.closed.extend(http::reopens(path));
+            let slot = (self.panes[p].id, ix);
+            self.closed.extend(http::reopens(path, Some(slot)));
         }
         // A tool among the editor's tabs: its shell or run ends with its tab.
         if let TabView::Tool(hosted) = &tab.view {
@@ -2634,13 +2645,38 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.closed.pop() {
-            Some(Closed::File(path)) => {
-                self.open_path(path, false, cx);
-                self.focus_editor_now(window, cx);
-            }
+            Some(Closed::File(file)) => self.reopen_file(file, window, cx),
             Some(Closed::Terminal(terminal)) => self.reopen_terminal(terminal, window, cx),
             None => {}
         }
+    }
+
+    fn reopen_file(&mut self, file: ClosedFile, window: &mut Window, cx: &mut Context<Self>) {
+        let target = file
+            .slot
+            .and_then(|(id, ix)| self.pane_index(id).map(|p| (p, ix)));
+        let Some((p, at)) = target else {
+            self.open_path(file.path, false, cx);
+            self.focus_editor_now(window, cx);
+            return;
+        };
+        let ix = if let Some(ix) = self.panes[p].file_index(&file.path, cx) {
+            self.panes[p].tabs[ix].preview = false;
+            ix
+        } else {
+            let Some(document) = self.document_for(&file.path, cx) else {
+                return;
+            };
+            let tab = Tab {
+                view: TabView::Editor(self.new_editor(document, cx)),
+                preview: false,
+            };
+            let tabs = &mut self.panes[p].tabs;
+            let ix = at.min(tabs.len());
+            tabs.insert(ix, tab);
+            ix
+        };
+        self.activate_tab(p, ix, window, cx);
     }
 
     fn close_window(&mut self, _: &CloseWindow, _: &mut Window, cx: &mut Context<Self>) {
