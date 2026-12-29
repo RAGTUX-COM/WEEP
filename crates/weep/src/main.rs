@@ -424,8 +424,12 @@ fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
                     // Parsed with the host the app runs on (`secondary-`).
                     let parsed = cx.update(|window, cx| {
                         let os = cx.platform_info().os;
-                        gpui::Keystroke::parse_with_os(&stroke, os).map(|k| {
-                            window.dispatch_keystroke(k, cx);
+                        gpui::Keystroke::parse_with_os(&stroke, os).map(|keystroke| {
+                            window.dispatch_keystroke(keystroke.clone(), cx);
+                            window.dispatch_event(
+                                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                                cx,
+                            );
                         })
                     });
                     match parsed {
