@@ -4061,7 +4061,14 @@ impl Workspace {
         };
         panel.active = ix;
         panel.open = true;
-        self.focus_panel(side, window, cx);
+        let keep_typing = tool == Tool::Preview
+            && self.docked_active.is_none()
+            && self
+                .active_editor()
+                .is_some_and(|e| e.focus_handle(cx).is_focused(window));
+        if !keep_typing {
+            self.focus_panel(side, window, cx);
+        }
         self.save_layout();
         cx.notify();
     }
@@ -5307,6 +5314,7 @@ impl Workspace {
             Tool::Problems => self.problems.tool.clone().into_any_element(), // M12
             Tool::Todo => self.todo.tool.clone().into_any_element(),         // M12
             Tool::Bookmarks => self.bookmarks.clone().into_any_element(),
+            Tool::Preview => self.preview_tool(theme, m, cx),
             Tool::DotnetPackages => self.dotnet.packages.clone().into_any_element(),
             Tool::Database => self.databases.tool.clone().into_any_element(),
             Tool::Structure => self.structure.clone().into_any_element(),
@@ -7133,6 +7141,7 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.last_title = title;
         }
+        self.follow_preview_tool(window, cx);
         self.keep_focus_off_hidden_text(window, cx);
         self.keep_focus_off_table_text(window, cx);
         self.follow_drawers(window, cx);

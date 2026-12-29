@@ -18,6 +18,7 @@
 //! `go-to-declaration` and so on).
 
 use super::*;
+use crate::empty_state::{EmptyButton, EmptyState};
 use crate::markdown_preview::{MarkdownPreview, PreviewEvent};
 use crate::menu::MenuEntry;
 use gpui::{AnyElement, InteractiveElement};
@@ -112,6 +113,19 @@ fn toggle_of(shown: bool, layout: PreviewLayout) -> Toggle {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placement {
+    Tab,
+    Tool,
+    Hidden,
+}
+
+impl Placement {
+    fn in_tab(self, shown: bool, layout: PreviewLayout) -> Option<PreviewLayout> {
+        (self == Self::Tab && shown).then_some(layout)
+    }
+}
+
 struct Preview {
     view: Entity<MarkdownPreview>,
     shown: bool,
@@ -173,6 +187,8 @@ fn split_handle(line: Bounds<Pixels>, hit: Pixels, below: bool) -> Bounds<Pixels
 #[derive(Default)]
 pub(super) struct Previews {
     views: HashMap<EntityId, Preview>,
+    source: Option<EntityId>,
+    tool: Option<Placement>,
     hovered: Option<EntityId>,
     /// The editor whose layout button was clicked while the pointer has
     /// not left it since: its group stays shut, as Fleet's does.
@@ -181,11 +197,155 @@ pub(super) struct Previews {
     groups: HashMap<EntityId, (crate::drawer::Drawer, f32)>,
 }
 
+impl Previews {
+    fn return_to_tab(&mut self, id: EntityId) {
+        if self.source == Some(id) && self.tool.is_some() {
+            self.tool = Some(Placement::Tab);
+        }
+    }
+
+    fn follow(&mut self, source: Option<EntityId>, selected: bool) {
+        if !selected || source.is_none() {
+            self.tool = None;
+        } else if self.source != source || self.tool.is_none() {
+            self.tool = Some(Placement::Tool);
+        }
+        self.source = source;
+    }
+
+    fn toggle_tool(&mut self, id: EntityId) -> bool {
+        self.tool = Some(match self.placement(id) {
+            Placement::Tool => Placement::Hidden,
+            Placement::Hidden => Placement::Tool,
+            Placement::Tab => return false,
+        });
+        true
+    }
+
+    fn placement(&self, id: EntityId) -> Placement {
+        self.tool
+            .filter(|_| self.source == Some(id))
+            .unwrap_or(Placement::Tab)
+    }
+
+    fn in_tab(&self, id: EntityId) -> Option<PreviewLayout> {
+        let p = self.views.get(&id)?;
+        self.placement(id).in_tab(p.shown, p.layout)
+    }
+}
+
 fn is_markdown(editor: &Entity<EditorView>, cx: &App) -> bool {
     editor.read(cx).language(cx) == Some(Language::Markdown)
 }
 
+fn can_preview(editor: &Entity<EditorView>, cx: &App) -> bool {
+    is_markdown(editor, cx) && editor.read(cx).document.read(cx).too_big().is_none()
+}
+
 impl Workspace {
+    fn preview_source(&self) -> Option<&Entity<EditorView>> {
+        let id = self.markdown.source?;
+        self.every_tab().find(|t| t.id() == id)?.editor()
+    }
+
+    fn active_preview_tab(&self) -> Option<&Tab> {
+        self.panes
+            .get(self.active_pane)?
+            .active_tab()
+            .filter(|tab| matches!(&tab.view, TabView::Tool(t) if t.tab.tool == Tool::Preview))
+    }
+
+    fn preview_tool_focused(&self, window: &Window, cx: &App) -> bool {
+        self.panel_showing(ToolTab::single(Tool::Preview))
+            .is_some_and(|half| half.focus_handle.contains_focused(window, cx))
+            || self
+                .active_preview_tab()
+                .is_some_and(|tab| tab.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    pub(super) fn follow_preview_tool(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let hosted = self.docked_active.is_none() && self.active_preview_tab().is_some();
+        let from_panel = !self.docked.is_empty()
+            && self.preview_tool_focused(window, cx)
+            && self
+                .markdown
+                .source
+                .is_some_and(|id| self.docked_place(id).is_some());
+        let editor = if hosted || from_panel {
+            self.preview_source()
+        } else {
+            self.active_editor()
+        };
+        let source = editor.filter(|e| can_preview(e, cx));
+        let id = source.map(|e| e.entity_id());
+        let selected = id.is_some() && self.in_front(|tab| tab.tool == Tool::Preview);
+        if let Some(editor) = source
+            .filter(|e| selected && !self.markdown.views.contains_key(&e.entity_id()))
+            .cloned()
+        {
+            self.add_preview(&editor, cx);
+        }
+        self.markdown.follow(id, selected);
+    }
+
+    pub(super) fn preview_tool(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let preview = self
+            .markdown
+            .source
+            .and_then(|id| self.markdown.views.get(&id));
+        if let (Some(Placement::Tool), Some(preview)) = (self.markdown.tool, preview) {
+            return preview.view.clone().into_any_element();
+        }
+        let description = match self.markdown.tool {
+            Some(Placement::Tab) if preview.is_some_and(|p| p.shown) => {
+                "The preview is open in the editor"
+            }
+            Some(_) => "The preview is hidden",
+            None if self.markdown.source.is_some() => return div().size_full().into_any_element(),
+            None if self.active_editor().is_some_and(|e| is_markdown(e, cx)) => {
+                "This Markdown file is too large to preview"
+            }
+            None => "Open a Markdown file to preview it here",
+        };
+        let button = self.markdown.tool.map(|_| {
+            let owner = cx.weak_entity();
+            EmptyButton {
+                id: "markdown-preview-here",
+                label: "Show Preview Here",
+                chord: None,
+                on_click: Rc::new(move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.markdown.tool = Some(Placement::Tool);
+                        cx.notify();
+                    });
+                }),
+            }
+        });
+        let empty = EmptyState {
+            icon: Tool::Preview.icon(),
+            glyph: "¶",
+            title: Tool::Preview.label(),
+            description,
+            button,
+        };
+        if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+            gpui::container_query(move |bounds, _, cx| {
+                let cell = crate::skin::Cell::current(cx);
+                let cols = crate::skin::Cell::fit(bounds.width, cell.w);
+                let rows = crate::skin::Cell::fit(bounds.height, cell.h);
+                empty.tui(cell, cols, rows, cx.global::<Theme>())
+            })
+            .into_any_element()
+        } else {
+            empty.fleet(theme, m)
+        }
+    }
+
     /// A new editor on a Markdown file opens with its preview, as Fleet's does.
     pub(super) fn markdown_editor_created(
         &mut self,
@@ -234,12 +394,8 @@ impl Workspace {
     /// Whether `editor`'s text is out of sight: its preview shows alone
     /// ("Show Preview Only").
     pub(super) fn text_hidden(&self, editor: &Entity<EditorView>, cx: &App) -> bool {
-        self.markdown
-            .views
-            .get(&editor.entity_id())
-            .is_some_and(|p| p.shown && p.layout == PreviewLayout::Only)
-            && is_markdown(editor, cx)
-            && editor.read(cx).document.read(cx).too_big().is_none()
+        self.markdown.in_tab(editor.entity_id()) == Some(PreviewLayout::Only)
+            && can_preview(editor, cx)
     }
 
     /// Whether the active editor's text is out of sight: the find bar and its
@@ -258,7 +414,7 @@ impl Workspace {
     /// "Show Preview Only" changed nothing).
     pub(super) fn keep_focus_off_hidden_text(&self, window: &mut Window, cx: &mut Context<Self>) {
         for (id, p) in &self.markdown.views {
-            if !(p.shown && p.layout == PreviewLayout::Only) {
+            if self.markdown.placement(*id).in_tab(p.shown, p.layout) != Some(PreviewLayout::Only) {
                 continue;
             }
             let editor = self
@@ -267,7 +423,7 @@ impl Workspace {
                 .find(|e| e.entity_id() == *id)
                 .cloned();
             let Some(editor) = editor else { continue };
-            if !self.text_hidden(&editor, cx) {
+            if !can_preview(&editor, cx) {
                 continue;
             }
             if editor.read(cx).focus_handle(cx).is_focused(window) {
@@ -298,22 +454,39 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Only for the Markdown editor holding the focus (or its preview, in
-        // the Only layout); elsewhere Alt+P is the focused view's own key
-        // (the shell's and vim's Alt+P in the terminal).
-        let editor = self.active_editor().cloned().filter(|e| {
-            is_markdown(e, cx)
-                && (e.focus_handle(cx).contains_focused(window, cx)
+        let editor = if self.preview_tool_focused(window, cx) {
+            self.preview_source()
+        } else {
+            self.active_editor().filter(|e| {
+                e.focus_handle(cx).contains_focused(window, cx)
                     || self
                         .markdown
                         .views
                         .get(&e.entity_id())
-                        .is_some_and(|p| p.view.focus_handle(cx).contains_focused(window, cx)))
-        });
-        let Some(editor) = editor else {
+                        .is_some_and(|p| p.view.focus_handle(cx).contains_focused(window, cx))
+            })
+        };
+        let Some(editor) = editor.filter(|e| can_preview(e, cx)).cloned() else {
             cx.propagate();
             return;
         };
+        let id = editor.entity_id();
+        if self.markdown.toggle_tool(id) {
+            if let Some((p, ix)) = self.tab_place(id) {
+                if self.panes[p].active != Some(ix) {
+                    self.activate_tab(p, ix, window, cx);
+                }
+            } else if self.docked_active.is_none() {
+                self.reveal_docked(id, cx);
+            }
+            if !self.in_front(|tab| tab.tool == Tool::Preview) {
+                self.set_preview(&editor, false, None, window, cx);
+                return;
+            }
+            editor.focus_handle(cx).focus(window, cx);
+            cx.notify();
+            return;
+        }
         self.add_preview(&editor, cx);
         let shown = match self.markdown.views.get(&editor.entity_id()) {
             Some(p) => !p.shown,
@@ -347,6 +520,7 @@ impl Workspace {
         } else {
             editor.read(cx).focus_handle(cx).focus(window, cx);
         }
+        self.markdown.return_to_tab(editor.entity_id());
         cx.notify();
     }
 
@@ -400,19 +574,18 @@ impl Workspace {
                 .child(div().size_full().pb(under).child(editor.clone()))
                 .child(find)
         };
-        let doc = editor.read(cx).document.read(cx);
         let preview = self
             .markdown
             .views
             .get(&editor.entity_id())
-            .filter(|_| is_markdown(editor, cx) && doc.too_big().is_none());
+            .filter(|_| can_preview(editor, cx));
         let Some(preview) = preview else {
             editor.read(cx).set_status_beside(None);
             return text(editor).into_any_element();
         };
         let tui = (crate::skin::Skin::current(cx) == crate::skin::Skin::Tui)
             .then(|| crate::skin::Cell::current(cx));
-        let shown = preview.shown;
+        let shown = self.markdown.in_tab(editor.entity_id()).is_some();
         let layout = preview.layout;
         // The "ide" corner's counters stay over the text half, as the IDEs'
         // do; Fleet's badge goes over the preview.
@@ -730,17 +903,12 @@ impl Workspace {
                 .on_click(move |_, window, cx| {
                     workspace.update(cx, |this, cx| {
                         this.markdown.clicked = Some(editor.entity_id());
-                        let (now_shown, now) = this
-                            .markdown
-                            .views
-                            .get(&editor.entity_id())
-                            .map_or((false, l), |p| (p.shown, p.layout));
                         // The shown layout's button hides; any other shows.
-                        let show = !(now_shown && now == l);
+                        let show = this.markdown.in_tab(editor.entity_id()) != Some(l);
                         // Another layout's button: the group shuts to the
                         // right end, away from the pointer, which tells of
                         // leaving only when it next moves.
-                        if now != l {
+                        if layout != l {
                             this.markdown.hovered = None;
                             this.markdown.clicked = None;
                         }
@@ -824,13 +992,12 @@ impl Workspace {
         let editor = editor?;
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui
             || !crate::editor::corner::is_ide(cx)
-            || !is_markdown(editor, cx)
-            || editor.read(cx).document.read(cx).too_big().is_some()
+            || !can_preview(editor, cx)
         {
             return None;
         }
         let p = self.markdown.views.get(&editor.entity_id())?;
-        let now = toggle_of(p.shown, p.layout);
+        let now = toggle_of(self.markdown.in_tab(editor.entity_id()).is_some(), p.layout);
         let chord = crate::keymap::hint_for(cx, "toggle-split-preview");
         let workspace = cx.entity();
         let cell = |t: Toggle| {
@@ -1135,7 +1302,67 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::PreviewLayout::{Below, Only, Right};
-    use super::{split_handle, split_ratio, toggle_of, Toggle};
+    use super::{split_handle, split_ratio, toggle_of, Placement, Previews, Toggle};
+    use gpui::EntityId;
+
+    #[test]
+    fn the_tool_borrows_only_the_active_editors_preview() {
+        let mut previews = Previews::default();
+        let first = EntityId::from(1);
+        let second = EntityId::from(2);
+        previews.follow(Some(first), true);
+        assert_eq!(previews.placement(first), Placement::Tool);
+        assert_eq!(previews.placement(first).in_tab(true, Only), None);
+        assert_eq!(previews.placement(second).in_tab(true, Below), Some(Below));
+        previews.follow(Some(second), true);
+        assert_eq!(previews.placement(first).in_tab(true, Only), Some(Only));
+        assert_eq!(previews.placement(second), Placement::Tool);
+        previews.follow(Some(second), false);
+        assert_eq!(previews.placement(second).in_tab(true, Below), Some(Below));
+    }
+
+    #[test]
+    fn opening_the_tool_does_not_change_a_text_only_tab() {
+        let mut previews = Previews::default();
+        let editor = EntityId::from(1);
+        previews.follow(Some(editor), true);
+        assert_eq!(previews.placement(editor), Placement::Tool);
+        previews.follow(None, true);
+        assert_eq!(previews.placement(editor), Placement::Tab);
+        previews.follow(Some(editor), false);
+        assert_eq!(previews.placement(editor).in_tab(false, Right), None);
+    }
+
+    #[test]
+    fn alt_p_hides_and_restores_the_selected_tool_across_frames() {
+        let mut previews = Previews::default();
+        let editor = EntityId::from(1);
+        previews.follow(Some(editor), true);
+        assert!(!previews.toggle_tool(EntityId::from(2)));
+        assert!(previews.toggle_tool(editor));
+        previews.follow(Some(editor), true);
+        assert_eq!(previews.placement(editor), Placement::Hidden);
+        assert_eq!(previews.placement(editor).in_tab(true, Only), None);
+        assert!(previews.toggle_tool(editor));
+        assert_eq!(previews.placement(editor), Placement::Tool);
+        previews.follow(Some(editor), false);
+        assert!(!previews.toggle_tool(editor));
+        assert_eq!(previews.placement(editor).in_tab(true, Only), Some(Only));
+    }
+
+    #[test]
+    fn alt_p_keeps_the_layout_chosen_while_the_tool_is_open() {
+        let mut previews = Previews::default();
+        let editor = EntityId::from(1);
+        previews.follow(Some(editor), true);
+        previews.return_to_tab(editor);
+        assert_eq!(previews.placement(editor).in_tab(true, Below), Some(Below));
+        assert!(!previews.toggle_tool(editor));
+        previews.return_to_tab(editor);
+        previews.follow(Some(editor), true);
+        assert_eq!(previews.placement(editor).in_tab(false, Below), None);
+        assert!(!previews.toggle_tool(editor));
+    }
 
     /// The layout's own button swapped to the right end.
     #[test]
