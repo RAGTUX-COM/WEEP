@@ -1,15 +1,18 @@
 //! Keyboard and pointer actions, the list of fixes and its edit preview.
 
+mod layout;
 use super::problems::{one_line, severity_glyph_text, severity_icon, shadow, text_width};
 use super::{EditorEvent, EditorView};
 use crate::actions::ShowQuickFixesPreview;
 use crate::document::Severity;
+use crate::list::{self, Move};
 use crate::skin::{self, Cell};
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Bounds, ElementId, FontWeight, Global, Hsla, Pixels,
-    Point, SharedString, Window,
+    deferred, div, point, prelude::*, px, size, AnyElement, App, Bounds, ElementId, FontWeight,
+    Global, Hsla, Pixels, Point, ScrollHandle, SharedString, Window,
 };
+use layout::FixLayout;
 use weep_lsp::preview::PreviewLine;
 
 /// Whose fixes a popup lists: the actions at the caret (Alt+Enter), or a
@@ -36,6 +39,8 @@ pub struct QuickFixPopup {
     /// Each fix's title and whether it can be applied.
     items: Vec<(String, bool)>,
     selected: usize,
+    page: usize,
+    scroll: ScrollHandle,
     anchor: FixAnchor,
     pub(super) source: FixSource,
     /// The preview of each item, once the workspace has worked it out
@@ -53,6 +58,34 @@ impl Global for QuickFixPreviewHidden {}
 fn preview_shown(cx: &App) -> bool {
     !cx.try_global::<QuickFixPreviewHidden>()
         .is_some_and(|h| h.0)
+}
+
+fn fix_row(items: &[(String, bool)], selected: usize, mv: Move, page: usize) -> Option<usize> {
+    let enabled = |&i: &usize| items[i].1;
+    let n = items.len();
+    match mv {
+        Move::Up => (0..selected).rev().chain((selected..n).rev()).find(enabled),
+        Move::Down => (selected + 1..n).chain(0..=selected).find(enabled),
+        _ => {
+            let at = list::step(Some(selected), n, mv, page)?;
+            let mut up = (0..=at).rev();
+            let mut down = at..n;
+            if matches!(mv, Move::PageUp | Move::Home) {
+                up.find(enabled).or_else(|| down.find(enabled))
+            } else {
+                down.find(enabled).or_else(|| up.find(enabled))
+            }
+        }
+    }
+}
+
+impl QuickFixPopup {
+    fn set_page(&mut self, page: usize) {
+        if self.page != page {
+            self.page = page;
+            self.scroll.scroll_to_item(self.selected);
+        }
+    }
 }
 
 impl EditorView {
@@ -78,6 +111,8 @@ impl EditorView {
             header,
             items,
             selected,
+            page: 0,
+            scroll: ScrollHandle::new(),
             anchor,
             source,
             previews: vec![None; n],
@@ -141,7 +176,7 @@ impl EditorView {
             return;
         };
         let item = popup.selected;
-        if popup.asked.get(item).copied().unwrap_or(true) {
+        if !popup.items[item].1 || popup.asked[item] {
             return;
         }
         popup.asked[item] = true;
@@ -156,49 +191,36 @@ impl EditorView {
         });
     }
 
-    /// Up and Down in the popup: the next fix that can be applied.
-    pub(super) fn quick_fix_step(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+    pub(super) fn quick_fix_step(&mut self, mv: Move, cx: &mut Context<Self>) -> bool {
         let Some(popup) = self.smart.quick_fixes.as_mut() else {
             return false;
         };
-        let n = popup.items.len() as isize;
-        let mut at = popup.selected as isize;
-        for _ in 0..n {
-            at = (at + delta).rem_euclid(n);
-            if popup.items[at as usize].1 {
-                break;
-            }
+        if let Some(next) = fix_row(&popup.items, popup.selected, mv, popup.page) {
+            popup.selected = next;
+            popup.scroll.scroll_to_item(next);
+            self.ask_quick_fix_preview(cx);
+            cx.notify();
         }
-        popup.selected = at as usize;
-        self.ask_quick_fix_preview(cx);
-        cx.notify();
         true
     }
 
-    /// Enter: the selected fix is applied.
     pub(super) fn quick_fix_accept(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(popup) = self.smart.quick_fixes.take() else {
+        let Some(popup) = &self.smart.quick_fixes else {
             return false;
         };
-        self.apply_quick_fix(
-            popup.source,
-            popup.selected,
-            popup.items[popup.selected].1,
-            cx,
-        );
+        self.apply_quick_fix(popup.selected, cx);
         true
     }
 
-    fn apply_quick_fix(
-        &mut self,
-        source: FixSource,
-        item: usize,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if !enabled {
+    fn apply_quick_fix(&mut self, item: usize, cx: &mut Context<Self>) {
+        let Some(popup) = &self.smart.quick_fixes else {
+            return;
+        };
+        if !popup.items.get(item).is_some_and(|(_, enabled)| *enabled) {
             return;
         }
+        let source = popup.source;
+        self.smart.quick_fixes = None;
         match source {
             FixSource::Caret => cx.emit(EditorEvent::ApplyQuickFix { item }),
             FixSource::Spelling => self.apply_spelling_fix(item, cx),
@@ -223,15 +245,7 @@ impl EditorView {
 
     // ---- the Fleet skin ----------------------------------------------------------
 
-    /// The popup's sizes: its width from the widest of the header, the rows
-    /// and the footer, and its height.
-    fn quick_fix_size(
-        &self,
-        theme: &Theme,
-        m: &Metrics,
-        window: &Window,
-        cx: &App,
-    ) -> (Pixels, Pixels) {
+    fn quick_fix_width(&self, footer: &str, theme: &Theme, m: &Metrics, window: &Window) -> Pixels {
         let popup = self.smart.quick_fixes.as_ref().expect("open");
         let font = f32::from(window.rem_size());
         let mut width = px(0.);
@@ -248,23 +262,11 @@ impl EditorView {
                     + text_width(title, crate::theme::UI_LABEL_WEIGHT, font, theme, window),
             );
         }
-        let footer = self.quick_fix_footer(cx);
         width = width.max(
             px(2. * m.quick_fix_footer_pad_x)
-                + text_width(&footer, crate::theme::UI_LABEL_WEIGHT, font, theme, window),
+                + text_width(footer, crate::theme::UI_LABEL_WEIGHT, font, theme, window),
         );
-        let width = width + px(2.);
-        let header = if popup.header.is_some() {
-            m.quick_fix_header_height + 1.
-        } else {
-            0.
-        };
-        let height = 2.
-            + header
-            + 2. * m.quick_fix_list_pad_y
-            + popup.items.len() as f32 * m.quick_fix_row
-            + m.quick_fix_footer_height;
-        (width, px(height))
+        width + px(2.)
     }
 
     fn quick_fix_footer(&self, cx: &App) -> String {
@@ -283,33 +285,33 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let (width, height) = self.quick_fix_size(theme, m, window, cx);
-        let anchor = self.smart.quick_fixes.as_ref().expect("open").anchor;
-        // Under the row at the char's left; over the row when there is no
-        // room under it.
-        let (mut x, mut y, row_top) = match anchor {
-            FixAnchor::Char(offset) => {
-                let b = self.char_bounds(offset, true, window, cx);
-                (b.origin.x, b.origin.y + lh, b.origin.y)
-            }
-            FixAnchor::At(p) => (p.x, p.y, p.y),
+        let footer = self.quick_fix_footer(cx);
+        let width = self.quick_fix_width(&footer, theme, m, window);
+        let anchor = match self.smart.quick_fixes.as_ref().expect("open").anchor {
+            FixAnchor::Char(offset) => self.char_bounds(offset, true, window, cx),
+            FixAnchor::At(p) => Bounds::new(p, size(px(0.), px(0.))),
         };
-        let mut flipped = false;
-        if y + height > bounds.size.height && row_top - height >= px(0.) {
-            y = row_top - height;
-            flipped = true;
-        }
-        // Inside the window, not only the editor: the chevron's popup ends
-        // at the window's edge (`f-chev-menu.png`).
-        let right = window.viewport_size().width - bounds.origin.x - px(1.);
-        x = x.min(right - width).max(px(0.));
-        let beside = matches!(anchor, FixAnchor::At(_));
-        let footer: SharedString = self.quick_fix_footer(cx).into();
+        let viewport = window.viewport_size();
+        let margin = px(m.island_margin);
+        let view = Bounds::new(
+            point(margin - bounds.left(), margin - bounds.top()),
+            size(viewport.width - margin * 2., viewport.height - margin * 2.),
+        );
+        let popup = self.smart.quick_fixes.as_mut().expect("open");
+        let layout = FixLayout::place(
+            view,
+            anchor,
+            width,
+            popup.items.len(),
+            popup.header.is_some(),
+            m,
+        );
+        popup.set_page(layout.page);
+        let clipped = layout.menu.size.width < width;
         let editor_font = theme.mono_font.clone();
         let font_size = self.tm.font_size;
         let shown = preview_shown(cx);
         let entity = cx.entity();
-        let popup = self.smart.quick_fixes.as_ref().expect("open");
         let selected = popup.selected;
         let header = popup.header.clone().map(|(severity, message)| {
             div()
@@ -318,15 +320,20 @@ impl EditorView {
                 .flex()
                 .items_center()
                 .pl(px(m.quick_fix_header_pad_left))
-                .pr(px(m.quick_fix_header_pad_right))
+                .pr(px(m.quick_fix_header_pad_left))
                 .gap(px(m.problem_hover_text_gap))
                 .child(severity_icon(severity, true, theme, m))
                 .child(
                     div()
-                        .whitespace_nowrap()
+                        .min_w_0()
+                        .flex_1()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(SharedString::from(message)),
+                        .child(crate::label::fitted(message.clone())),
                 )
+                .id("quick-fix-header")
+                .when(clipped, |d| {
+                    d.tooltip(crate::tooltip::Tooltip::in_menu(message))
+                })
         });
         let rows: Vec<AnyElement> = popup
             .items
@@ -357,14 +364,15 @@ impl EditorView {
                             } else {
                                 theme.text_tertiary
                             })
-                            .child(SharedString::from(title.clone())),
+                            .child(crate::label::fitted(title.clone())),
                     )
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            if let Some(popup) = this.smart.quick_fixes.take() {
-                                this.apply_quick_fix(popup.source, ix, enabled, cx);
-                            }
-                        });
+                    .when(clipped, |d| {
+                        d.tooltip(crate::tooltip::Tooltip::in_menu(title.clone()))
+                    })
+                    .when(enabled, |d| {
+                        d.cursor_pointer().on_click(move |_, _, cx| {
+                            entity.update(cx, |this, cx| this.apply_quick_fix(ix, cx));
+                        })
                     })
                     .into_any_element()
             })
@@ -372,15 +380,14 @@ impl EditorView {
         let preview = popup
             .previews
             .get(selected)
-            .cloned()
-            .flatten()
+            .and_then(Option::as_ref)
             .filter(|lines| shown && !lines.is_empty());
         let card = div()
             .id("quick-fixes")
             .absolute()
-            .left(x)
-            .top(y)
-            .w(width)
+            .left(layout.menu.left())
+            .top(layout.menu.top())
+            .w(layout.menu.size.width)
             .occlude()
             .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
@@ -397,12 +404,20 @@ impl EditorView {
                 d.child(div().h(px(1.)).flex_shrink_0().bg(theme.popup_separator))
             })
             .child(
-                div()
-                    .px(px(m.quick_fix_list_pad_x))
-                    .py(px(m.quick_fix_list_pad_y))
-                    .flex()
-                    .flex_col()
-                    .children(rows),
+                crate::scrollbar::popup_list(
+                    div()
+                        .id("quick-fix-rows")
+                        .h(px(m.quick_fix_row * layout.page as f32))
+                        .px(px(m.quick_fix_list_pad_x))
+                        .flex()
+                        .flex_col()
+                        .children(rows),
+                    "quick-fix-scrollbar",
+                    &popup.scroll,
+                    theme,
+                    m,
+                )
+                .my(px(m.quick_fix_list_pad_y)),
             )
             .child(
                 div()
@@ -414,22 +429,14 @@ impl EditorView {
                     .bg(theme.popup_footer_bg)
                     .text_color(theme.popup_footer_text)
                     .whitespace_nowrap()
-                    .child(footer),
-            )
-            .into_any_element();
-        let mut out = vec![card];
+                    .child(crate::label::fitted(footer)),
+            );
+        let mut out = vec![deferred(card).with_priority(1).into_any_element()];
         if let Some(lines) = preview {
-            let ph = px(2. + 2. * m.quick_fix_preview_pad_y) + lh * lines.len() as f32;
-            let gap = px(m.quick_fix_preview_gap);
-            // The chevron's popup has its preview at its left, 10 under its
-            // top (`f-chev-menu.png`: 190 for a popup at 181; estimate
-            // for its width, mostly hidden there under the popup).
-            let (px_, py) = if beside && x - width >= px(0.) {
-                (x - width, y + gap)
-            } else if !flipped && y + height + gap + ph <= bounds.size.height {
-                (x, y + height + gap)
-            } else {
-                (x, (y - gap - ph).max(px(0.)))
+            let frame = px(2. + 2. * m.quick_fix_preview_pad_y);
+            let ph = frame + lh * lines.len() as f32;
+            let Some(rect) = layout.preview(ph, frame + lh, px(m.quick_fix_preview_gap)) else {
+                return out;
             };
             let digits = lines
                 .iter()
@@ -439,7 +446,7 @@ impl EditorView {
                 .unwrap_or(1);
             let number_w = self.space_px * digits as f32;
             let rows: Vec<AnyElement> = lines
-                .into_iter()
+                .iter()
                 .map(|line| {
                     // A file's name or what the edit does to a file, in the
                     // UI's face and secondary colour (estimate).
@@ -470,33 +477,40 @@ impl EditorView {
                                 .child(SharedString::from(line.number.to_string())),
                         )
                         .child(div().w(px(m.quick_fix_preview_number_gap)).flex_shrink_0())
-                        .children(preview_segments(&line, theme, lh))
+                        .children(preview_segments(line, theme, lh))
                         .into_any_element()
                 })
                 .collect();
             out.push(
-                div()
-                    .id("quick-fix-preview")
-                    .absolute()
-                    .left(px_)
-                    .top(py)
-                    .w(width)
-                    .occlude()
-                    .font_family(editor_font)
-                    .text_size(px(font_size))
-                    .text_color(theme.text_primary)
-                    .rounded(px(m.popup_radius))
-                    .border_1()
-                    .border_color(theme.popup_border)
-                    .bg(theme.popup_bg)
-                    .shadow(shadow(theme, m))
-                    .overflow_hidden()
-                    .px(px(m.quick_fix_preview_pad_x))
-                    .py(px(m.quick_fix_preview_pad_y))
-                    .flex()
-                    .flex_col()
-                    .children(rows)
-                    .into_any_element(),
+                deferred(
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "quick-fix-preview".into(),
+                            selected as u64,
+                        ))
+                        .absolute()
+                        .left(rect.left())
+                        .top(rect.top())
+                        .w(rect.size.width)
+                        .h(rect.size.height)
+                        .occlude()
+                        .font_family(editor_font)
+                        .text_size(px(font_size))
+                        .text_color(theme.text_primary)
+                        .rounded(px(m.popup_radius))
+                        .border_1()
+                        .border_color(theme.popup_border)
+                        .bg(theme.popup_bg)
+                        .shadow(shadow(theme, m))
+                        .overflow_scroll()
+                        .px(px(m.quick_fix_preview_pad_x))
+                        .py(px(m.quick_fix_preview_pad_y))
+                        .flex()
+                        .flex_col()
+                        .children(rows),
+                )
+                .with_priority(1)
+                .into_any_element(),
             );
         }
         out
@@ -527,7 +541,7 @@ impl EditorView {
         let footer = self.quick_fix_footer(cx);
         let shown = preview_shown(cx);
         let entity = cx.entity();
-        let popup = self.smart.quick_fixes.as_ref().expect("open");
+        let popup = self.smart.quick_fixes.as_mut().expect("open");
         let all_cols = Cell::fit(bounds.size.width, cell.w);
         let all_rows = Cell::fit(bounds.size.height, cell.h);
         let title = popup
@@ -548,6 +562,7 @@ impl EditorView {
             .unwrap_or(10);
         let cols = (widest + 2).clamp(12, all_cols.max(12));
         let rows = (popup.items.len() + 2).min(all_rows.max(3));
+        popup.set_page(rows - 2);
         let x = skin::floor_to(
             ax.min(cell.cols(all_cols.saturating_sub(cols))).max(px(0.)),
             cell.w,
@@ -567,6 +582,7 @@ impl EditorView {
                 div()
                     .id(ElementId::NamedInteger("quick-fix".into(), ix as u64))
                     .h(px(cell.h))
+                    .flex_shrink_0()
                     .w_full()
                     .px(px(cell.w))
                     .whitespace_nowrap()
@@ -578,12 +594,10 @@ impl EditorView {
                         theme.text_tertiary
                     })
                     .child(SharedString::from(t.clone()))
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            if let Some(popup) = this.smart.quick_fixes.take() {
-                                this.apply_quick_fix(popup.source, ix, enabled, cx);
-                            }
-                        });
+                    .when(enabled, |d| {
+                        d.cursor_pointer().on_click(move |_, _, cx| {
+                            entity.update(cx, |this, cx| this.apply_quick_fix(ix, cx));
+                        })
                     })
                     .into_any_element()
             })
@@ -593,6 +607,9 @@ impl EditorView {
             strip.push(skin::title(format!("{glyph} {msg}"), theme.popup_text));
         }
         let body = div()
+            .id("quick-fix-tui-rows")
+            .overflow_y_scroll()
+            .track_scroll(&popup.scroll)
             .size_full()
             .flex()
             .flex_col()
@@ -632,8 +649,7 @@ impl EditorView {
         let preview = popup
             .previews
             .get(selected)
-            .cloned()
-            .flatten()
+            .and_then(Option::as_ref)
             .filter(|l| shown && !l.is_empty());
         if let Some(lines) = preview {
             let digits = lines
@@ -743,4 +759,21 @@ fn preview_segments(line: &PreviewLine, theme: &Theme, lh: Pixels) -> Vec<AnyEle
         out.push(piece(at, chars.len(), None));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fix_keys_skip_unavailable_actions_and_keep_pages_within_the_list() {
+        let rows = [false, true, true, false, false, true, false];
+        let items: Vec<_> = rows.map(|ok| (String::new(), ok)).into();
+        assert_eq!(fix_row(&items, 1, Move::Up, 3), Some(5));
+        assert_eq!(fix_row(&items, 5, Move::Down, 3), Some(1));
+        assert_eq!(fix_row(&items, 1, Move::PageDown, 3), Some(5));
+        assert_eq!(fix_row(&items, 5, Move::PageUp, 3), Some(2));
+        assert_eq!(fix_row(&items, 5, Move::PageDown, 3), Some(5));
+        assert_eq!(fix_row(&items[..1], 0, Move::Down, 3), None);
+    }
 }

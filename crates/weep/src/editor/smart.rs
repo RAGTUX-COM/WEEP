@@ -919,7 +919,7 @@ impl EditorView {
         if self.scroll_macro_expansion(-1, false, cx) {
             return;
         }
-        if !self.quick_fix_step(-1, cx) && !self.complete_step(Move::Up, cx) {
+        if !self.quick_fix_step(Move::Up, cx) && !self.complete_step(Move::Up, cx) {
             self.move_up(a, w, cx);
         }
     }
@@ -928,7 +928,7 @@ impl EditorView {
         if self.scroll_macro_expansion(1, false, cx) {
             return;
         }
-        if !self.quick_fix_step(1, cx) && !self.complete_step(Move::Down, cx) {
+        if !self.quick_fix_step(Move::Down, cx) && !self.complete_step(Move::Down, cx) {
             self.move_down(a, w, cx);
         }
     }
@@ -937,7 +937,7 @@ impl EditorView {
         if self.scroll_macro_expansion(-1, true, cx) {
             return;
         }
-        if !self.complete_step(Move::PageUp, cx) {
+        if !self.quick_fix_step(Move::PageUp, cx) && !self.complete_step(Move::PageUp, cx) {
             self.page_up(a, w, cx);
         }
     }
@@ -946,7 +946,7 @@ impl EditorView {
         if self.scroll_macro_expansion(1, true, cx) {
             return;
         }
-        if !self.complete_step(Move::PageDown, cx) {
+        if !self.quick_fix_step(Move::PageDown, cx) && !self.complete_step(Move::PageDown, cx) {
             self.page_down(a, w, cx);
         }
     }
