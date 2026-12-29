@@ -246,16 +246,6 @@ struct CardColumns {
     new: highlights::Column,
 }
 
-fn change_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWords) {
-    let (mut before, mut after) = crate::diff_words::source_words(old, new);
-    for (lines, rows) in [(old, &mut before), (new, &mut after)] {
-        for (line, words) in lines.iter().zip(rows) {
-            crate::editor::expand_ranges(line, words.iter_mut().map(|(r, _)| r));
-        }
-    }
-    (before, after)
-}
-
 /// A changed file's two texts and git's hunks for it, read on the
 /// background executor (each can take seconds on a network share).
 #[derive(PartialEq, Eq)]
@@ -1556,18 +1546,7 @@ fn build_rows(
                 (_, true) => Tone::Deleted,
                 _ => Tone::Modified,
             };
-            fn texts(sides: &[Option<Side>]) -> Vec<&str> {
-                sides
-                    .iter()
-                    .map(|s| s.as_ref().map_or("", |s| s.text.as_ref()))
-                    .collect()
-            }
-            let (mut old_words, mut new_words) =
-                if skin == Skin::Fleet && tone == Tone::Modified && removes.len() != adds.len() {
-                    align::rows(&mut removes, &mut adds)
-                } else {
-                    change_words(&texts(&removes), &texts(&adds))
-                };
+            let (mut old_words, mut new_words) = align::rows(&mut removes, &mut adds, skin);
             let last = |sides: &[Option<Side>]| {
                 sides
                     .iter()
@@ -3787,6 +3766,10 @@ mod tests {
             [(0..4, Tone::Modified), (offset..offset + 1, Tone::Modified)]
         );
         assert_eq!(look.new_words, look.old_words);
+    }
+
+    fn change_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWords) {
+        align::words(old, new, Skin::Fleet).1
     }
 
     #[test]

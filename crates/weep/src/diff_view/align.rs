@@ -1,8 +1,28 @@
-use super::{InlineWords, Side};
+use super::{InlineWords, Side, Skin};
+
+pub(super) fn words(
+    old: &[&str],
+    new: &[&str],
+    skin: Skin,
+) -> (Vec<usize>, (InlineWords, InlineWords)) {
+    let (pairs, (mut before, mut after)) =
+        if skin == Skin::Fleet && !old.is_empty() && !new.is_empty() {
+            crate::diff_words::paired_words(old, new)
+        } else {
+            (Vec::new(), crate::diff_words::source_words(old, new))
+        };
+    for (lines, rows) in [(old, &mut before), (new, &mut after)] {
+        for (line, words) in lines.iter().zip(rows) {
+            crate::editor::expand_ranges(line, words.iter_mut().map(|(r, _)| r));
+        }
+    }
+    (pairs, (before, after))
+}
 
 pub(super) fn rows(
     old: &mut Vec<Option<Side>>,
     new: &mut Vec<Option<Side>>,
+    skin: Skin,
 ) -> (InlineWords, InlineWords) {
     fn texts(sides: &[Option<Side>]) -> Vec<&str> {
         sides
@@ -10,22 +30,19 @@ pub(super) fn rows(
             .map(|s| s.as_ref().map_or("", |s| s.text.as_ref()))
             .collect()
     }
-    let len = old.len().max(new.len());
-    let (pairs, (mut before, mut after)) =
-        crate::diff_words::paired_words(&texts(old), &texts(new));
-    for (sides, rows) in [(old, &mut before), (new, &mut after)] {
-        for (side, words) in sides.iter().zip(rows.iter_mut()) {
-            if let Some(side) = side {
-                crate::editor::expand_ranges(&side.text, words.iter_mut().map(|(r, _)| r));
-            }
-        }
-        if sides.len() < len {
-            sides.resize_with(len, || None);
-            rows.resize_with(len, Vec::new);
-            for (i, &j) in pairs.iter().enumerate().rev() {
-                sides.swap(i, j);
-                rows.swap(i, j);
-            }
+    let (pairs, (mut before, mut after)) = words(&texts(old), &texts(new), skin);
+    if !pairs.is_empty() {
+        let len = old.len().max(new.len());
+        let (sides, rows) = if old.len() < new.len() {
+            (old, &mut before)
+        } else {
+            (new, &mut after)
+        };
+        sides.resize_with(len, || None);
+        rows.resize_with(len, Vec::new);
+        for (i, &j) in pairs.iter().enumerate().rev() {
+            sides.swap(i, j);
+            rows.swap(i, j);
         }
     }
     (before, after)
