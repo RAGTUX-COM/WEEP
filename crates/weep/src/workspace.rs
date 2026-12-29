@@ -500,9 +500,78 @@ fn panel_toggle(open: bool, focused: bool, by_button: bool) -> PanelToggle {
     }
 }
 
+fn fit_panels(
+    mut m: Metrics,
+    viewport: gpui::Size<Pixels>,
+    shown: [f32; 3],
+    status: bool,
+) -> Metrics {
+    let fit = |room: f32, editor: f32, panel: f32, drawers: &[f32]| {
+        let mut available = room;
+        let mut required = editor;
+        for &amount in drawers {
+            if amount > 0. {
+                available -= (amount * m.island_margin).round();
+                required += panel;
+            }
+        }
+        (available / required).clamp(0., 1.)
+    };
+    let [left, bottom, right] = shown;
+    let width = f32::from(viewport.width) - m.island_margin - m.island_margin_right;
+    let height = f32::from(viewport.height)
+        - m.toolbar_height
+        - if status { m.status_bar_height } else { 0. };
+    let x = fit(width, m.editor_min_width, m.panel_min_width, &[left, right]);
+    let y = fit(height, m.editor_min_height, m.panel_min_height, &[bottom]);
+    m.panel_min_width *= x;
+    m.editor_min_width *= x;
+    m.panel_min_height *= y;
+    m.editor_min_height *= y;
+    m
+}
+
 #[cfg(test)]
 mod panel_toggle_tests {
     use super::*;
+
+    #[test]
+    fn both_sidebars_and_the_bottom_tool_fit_a_short_zoomed_window() {
+        for zoom in [0.8, 1., 1.2, 1.55, 2.] {
+            for width in [600., 920., 1400.] {
+                for shown in [[1., 1., 1.], [1., 0.5, 0.5], [0., 1., 1.], [1., 0., 0.]] {
+                    let original = Metrics::at(zoom);
+                    let viewport = gpui::size(px(width), px(499.));
+                    let m = fit_panels(original, viewport, shown, true);
+                    let [left, bottom, right] = shown;
+                    let gap = |amount: f32| (amount * m.island_margin).round();
+                    let side = |amount: f32| {
+                        if amount > 0. {
+                            m.panel_min_width + gap(amount)
+                        } else {
+                            0.
+                        }
+                    };
+                    let space = width - m.island_margin - m.island_margin_right;
+                    assert!(side(left) + m.editor_min_width + side(right) <= space + 0.01);
+                    let height = 499. - m.toolbar_height - m.status_bar_height;
+                    let lower = if bottom > 0. {
+                        m.panel_min_height + gap(bottom)
+                    } else {
+                        0.
+                    };
+                    assert!(m.editor_min_height + lower <= height + 0.01);
+                    if space
+                        >= 2. * (original.panel_min_width + original.island_margin.ceil())
+                            + original.editor_min_width
+                    {
+                        assert_eq!(m.editor_min_width, original.editor_min_width);
+                        assert_eq!(m.panel_min_width, original.panel_min_width);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn alt_1_focuses_then_hides_then_shows() {
@@ -3537,12 +3606,13 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let m = *cx.global::<Metrics>();
         self.splitter_dragged = Some(side);
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.tui_splitter_moved(side, pointer, cx);
         }
         let viewport = window.viewport_size();
+        let status = Self::settings(cx).editor_show_status_bar();
+        let m = self.panel_metrics(window, status, cx);
         let half = m.island_margin / 2.;
         let (size, min) = match side {
             Side::Left => (
@@ -3550,11 +3620,13 @@ impl Workspace {
                 m.panel_min_width,
             ),
             Side::Right => (
-                f32::from(viewport.width) - m.island_margin - (f32::from(pointer.x) + half),
+                f32::from(viewport.width) - m.island_margin_right - (f32::from(pointer.x) + half),
                 m.panel_min_width,
             ),
             Side::Bottom => (
-                f32::from(viewport.height) - m.status_bar_height - (f32::from(pointer.y) + half),
+                f32::from(viewport.height)
+                    - if status { m.status_bar_height } else { 0. }
+                    - (f32::from(pointer.y) + half),
                 m.panel_min_height,
             ),
         };
@@ -3576,7 +3648,12 @@ impl Workspace {
         } else {
             size
         };
-        self.panel_dragged_to(side, size, min, m.panel_collapse_size, m.zoom);
+        let usual = if side == Side::Bottom {
+            cx.global::<Metrics>().panel_min_height
+        } else {
+            cx.global::<Metrics>().panel_min_width
+        };
+        self.panel_dragged_to(side, size, min, m.panel_collapse_size * min / usual, m.zoom);
         cx.notify();
     }
 
@@ -5297,7 +5374,11 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let panel = self.panel(side);
-        let size = panel.size * m.zoom;
+        let min = match side {
+            Side::Bottom => m.panel_min_height,
+            _ => m.panel_min_width,
+        };
+        let size = (panel.size * m.zoom).max(min);
         // While the drawer slides the islands are as big as it has out and
         // their contents keep the panel's whole size (`render_half`).
         let sliding = panel.shown < 1.;
@@ -5345,13 +5426,7 @@ impl Workspace {
         } else {
             size
         };
-        // The window too small for everything: the panel gives way down to
-        // its minimum once the editor is at its own (`render_fleet_area`).
-        let min = match side {
-            Side::Bottom => m.panel_min_height,
-            _ => m.panel_min_width,
-        }
-        .min(extent);
+        let min = min.min(extent);
         let mut column = div()
             .flex_shrink(1.)
             .flex_basis(px(extent))
@@ -6811,37 +6886,30 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn panel_metrics(&self, window: &Window, status: bool, cx: &App) -> Metrics {
+        fit_panels(
+            Metrics::for_window(window, cx),
+            window.viewport_size(),
+            self.panels.each_ref().map(|p| p.shown),
+            status,
+        )
+    }
+
     fn render_fleet_area(
         &self,
         theme: &Theme,
-        m: &Metrics,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let (theme, m) = (theme.clone(), *m);
-        // A panel shows while its drawer does (`follow_drawers`).
+        let theme = theme.clone();
         let left = self.panels[0].shown > 0.;
         let bottom = self.panels[1].shown > 0.;
         let right = self.panels[2].shown > 0.;
         let status_bar = Self::settings(cx).editor_show_status_bar();
+        let m = self.panel_metrics(window, status_bar, cx);
         let tree = self.splits.clone();
         let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
-        // Fleet's columns: the left panel, then the editor splits with the bottom
-        // panel under them, then the right panel (batch 2).
-        //
-        // A window too small for them all gives way in Fleet's order (measured,
-        // `metrics::EDITOR_MIN_WIDTH`): the editor first, down to its least
-        // size; then the right panel down to its minimum, then pushed out past
-        // the window's edge; only once it is gone the left panel, down to its
-        // minimum; then the editor is cut at the window's edge. Below the
-        // editor the bottom panel likewise gives way once the editor is at its
-        // least height. Flex lays it: the editor grows from nothing and holds
-        // its least size, each panel shrinks from its own size to its minimum,
-        // and the editor with the right panel is one box, holding the editor's
-        // least size and the right gap. Only the row as a whole cuts off what
-        // overflows (at the window's edge and above the status bar), so a
-        // gap's line lit by a junction runs on into the crossing gap uncut
-        // (`resize_line.rs`, `junction_ends`).
+        // Share the row so either sidebar can give up space before a tool goes offscreen.
         let centre = div()
             .flex_1()
             .min_w(px(m.editor_min_width))
@@ -6860,25 +6928,6 @@ impl Workspace {
                 d.child(self.render_splitter(Side::Bottom, &theme, &m))
                     .child(self.render_panel(Side::Bottom, &theme, &m, window, cx))
             });
-        // The right gap as `render_splitter` lays it, coming with the drawer.
-        let right_gap = if right {
-            (m.island_margin * self.panels[2].shown).round()
-        } else {
-            0.
-        };
-        // The window's right margin is the box's own padding, so what is cut
-        // off runs into it to the window's edge, as Fleet's does: no margin
-        // shows once the right panel or the editor is pushed past the edge.
-        let rest = div()
-            .flex_1()
-            .min_w(px(m.editor_min_width + right_gap))
-            .pr(px(m.island_margin_right))
-            .flex()
-            .child(centre)
-            .when(right, |d| {
-                d.child(self.render_splitter(Side::Right, &theme, &m))
-                    .child(self.render_panel(Side::Right, &theme, &m, window, cx))
-            });
         let middle = div()
             .flex_1()
             .min_h_0()
@@ -6888,13 +6937,18 @@ impl Workspace {
                 d.child(self.render_panel(Side::Left, &theme, &m, window, cx))
                     .child(self.render_splitter(Side::Left, &theme, &m))
             })
-            .child(rest);
+            .child(centre)
+            .when(right, |d| {
+                d.child(self.render_splitter(Side::Right, &theme, &m))
+                    .child(self.render_panel(Side::Right, &theme, &m, window, cx))
+            });
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .pl(px(m.island_margin))
+            .pr(px(m.island_margin_right))
             .relative()
             .child(middle)
             // A closed panel is pulled open from its edge of the window.
@@ -7045,8 +7099,7 @@ impl Render for Workspace {
         let content: gpui::AnyElement = if tui {
             self.render_tui_area(&theme, &m, window, cx)
         } else {
-            let tabs = Metrics::for_window(window, cx);
-            self.render_fleet_area(&theme, &tabs, window, cx)
+            self.render_fleet_area(&theme, window, cx)
         };
         let prompt = self.prompt.clone();
         let jump_to = self.jump_to.clone();
