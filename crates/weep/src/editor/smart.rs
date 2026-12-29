@@ -1403,39 +1403,6 @@ impl EditorView {
         }));
     }
 
-    /// The char under a window position, from the row and a monospace
-    /// column (an estimate on a wrapped row), `None` outside the text.
-    pub(super) fn offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
-        let bounds = self.last_bounds;
-        if !bounds.contains(&position) {
-            return None;
-        }
-        let y = position.y - bounds.origin.y + self.scroll_y;
-        let d = self.map.row_at(y);
-        if self.map.is_gap(d) {
-            return None;
-        }
-        let (row, seg) = self.map.at(d);
-        if seg > 0 {
-            return None;
-        }
-        let x = position.x - bounds.origin.x - self.text_offset() - px(self.tm.gutter_width)
-            + self.scroll_x;
-        if x < px(0.) {
-            return None;
-        }
-        let col = self.column_under(row, x)?;
-        let doc = self.document.read(cx);
-        if row >= doc.buffer.line_count() {
-            return None;
-        }
-        let line_len = doc.buffer.line(row).chars().count();
-        if col >= line_len {
-            return None;
-        }
-        Some(doc.buffer.line_to_char(row) + col)
-    }
-
     /// The status bar's symbol crumb (`editor.showNavBar`): Fleet appends
     /// one name after the path, with or without a server, that of the
     /// innermost symbol around the caret, and none where that symbol has

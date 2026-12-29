@@ -388,7 +388,7 @@ impl DebugPanel {
             self.pointer_offset = None;
             return;
         }
-        let offset = editor.read(cx).eval_offset_at_point(event.position, cx);
+        let offset = editor.read(cx).offset_at_point(event.position, cx);
         if let Some(q) = &self.quick {
             let q = q.read(cx);
             let inside = q.hovered || offset.is_some_and(|o| q.range.contains(&o));

@@ -336,6 +336,14 @@ pub(super) fn cells_by_char(hints: &[LineHint], len: usize) -> Vec<usize> {
 }
 
 impl DisplayMap {
+    pub(super) fn hover_row(&self, y: Pixels) -> Option<usize> {
+        let d = self.row_at(y);
+        if self.is_gap(d) || self.at(d).1 > 0 {
+            return None;
+        }
+        Some(d)
+    }
+
     /// The char columns a segment's text shows: a folded row's end where
     /// its fold starts.
     pub(super) fn shown_cols(&self, buffer: &Buffer, row: usize, seg: usize) -> Range<usize> {
@@ -1335,6 +1343,23 @@ mod tests {
             ..Default::default()
         };
         map.display_line(buffer, 0, &buffer.line(0), &(0..buffer.line_len(0)))
+    }
+
+    #[test]
+    fn hover_reaches_each_wrapped_segment() {
+        let buffer = Buffer::new("let total = add(first, second) + more(of, the, same);");
+        let map = map(&buffer, &[], Some(12));
+        assert!(map.total > 1);
+        for d in 0..map.total {
+            assert_eq!(map.hover_row(map.top(d) + px(1.)), Some(d));
+        }
+    }
+
+    #[test]
+    fn hover_ignores_space_above_and_below_the_document() {
+        let map = map(&Buffer::new("first\nlast"), &[], None);
+        assert_eq!(map.hover_row(map.top(map.total)), None);
+        assert_eq!(map.hover_row(px(-1.)), None);
     }
 
     #[test]

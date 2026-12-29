@@ -1914,10 +1914,8 @@ impl EditorView {
         true
     }
 
-    /// The problem under the pointer, from the row and a monospace column
-    /// (an estimate on a wrapped row).
     fn problem_at(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
-        let offset = self.char_under_pointer(position, cx)?;
+        let offset = self.hover_offset(position, true, cx)?;
         self.document
             .read(cx)
             .cached_problems()
@@ -1925,21 +1923,18 @@ impl EditorView {
             .position(|p| p.range.start <= offset && offset < p.range.end.max(p.range.start + 1))
     }
 
-    /// The char under the pointer, as `problem_at` finds it.
-    fn char_under_pointer(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+    pub(crate) fn offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+        self.hover_offset(position, false, cx)
+    }
+
+    fn hover_offset(&self, position: Point<Pixels>, include_end: bool, cx: &App) -> Option<usize> {
         let bounds = self.last_bounds;
         if !bounds.contains(&position) {
             return None;
         }
         let y = position.y - bounds.origin.y + self.scroll_y;
-        let d = self.map.row_at(y);
-        if self.map.is_gap(d) {
-            return None;
-        }
-        let (row, seg) = self.map.at(d);
-        if seg > 0 {
-            return None;
-        }
+        let display = self.map.hover_row(y)?;
+        let (row, _) = self.map.at(display);
         let x = position.x - bounds.origin.x - self.text_offset() - px(self.tm.gutter_width)
             + self.scroll_x;
         if x < px(0.) {
@@ -1952,7 +1947,7 @@ impl EditorView {
         }
         let line_start = doc.buffer.line_to_char(row);
         let line_len = doc.buffer.line(row).chars().count();
-        Some(line_start + col.min(line_len))
+        (include_end || col < line_len).then_some(line_start + col.min(line_len))
     }
 
     /// Tracks the problem under the pointer; its tooltip shows after
@@ -1967,7 +1962,7 @@ impl EditorView {
             None
         };
         let typo = match (hovered, self.options.problem_tooltip && !over_corner) {
-            (None, true) => self.char_under_pointer(position, cx).and_then(|offset| {
+            (None, true) => self.offset_at_point(position, cx).and_then(|offset| {
                 self.document
                     .update(cx, |d, cx| d.misspelling_at(offset, cx))
                     .map(|(r, _)| r)
