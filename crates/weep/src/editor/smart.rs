@@ -365,7 +365,11 @@ impl SmartState {
     }
 
     fn clear_empty_completion(&mut self) {
-        if self.selected_completion().is_none() {
+        if self
+            .completion
+            .as_ref()
+            .is_some_and(|p| p.filtered.is_empty() && !p.is_incomplete)
+        {
             self.completion = None;
         }
     }
@@ -689,7 +693,6 @@ impl EditorView {
                 popup.selected = ix;
             }
         }
-        self.smart.clear_empty_completion();
         cx.notify();
     }
 
@@ -1205,19 +1208,12 @@ impl EditorView {
         self.macro_expansion = None;
         if self.smart.completion.is_some() {
             self.refilter_completions(cx);
-            let gone = self
+            if self
                 .smart
                 .completion
                 .as_ref()
-                .is_some_and(|p| p.filtered.is_empty() && !p.is_incomplete);
-            let incomplete = self
-                .smart
-                .completion
-                .as_ref()
-                .is_some_and(|p| p.is_incomplete);
-            if gone {
-                self.smart.completion = None;
-            } else if incomplete {
+                .is_some_and(|p| p.is_incomplete)
+            {
                 cx.emit(EditorEvent::Completion { explicit: false });
             }
         }
@@ -1325,6 +1321,7 @@ impl EditorView {
         if popup.docs_shown {
             self.request_docs(cx);
         }
+        self.smart.clear_empty_completion();
     }
 
     fn request_docs(&mut self, cx: &mut Context<Self>) {
@@ -1395,7 +1392,7 @@ impl EditorView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.smart.pointer_epoch == epoch
-                    && this.smart.completion.is_none()
+                    && this.smart.selected_completion().is_none()
                     && this.smart.quick_fixes.is_none()
                 {
                     cx.emit(EditorEvent::Hover {
