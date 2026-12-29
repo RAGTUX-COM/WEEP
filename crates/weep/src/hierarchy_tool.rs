@@ -97,6 +97,16 @@ pub struct Node {
     pub repeat: bool,
 }
 
+impl Node {
+    fn chevron(&self) -> Option<bool> {
+        if self.repeat || self.children.as_ref().is_some_and(Vec::is_empty) {
+            None
+        } else {
+            Some(self.expanded)
+        }
+    }
+}
+
 /// A row as drawn: the node, its depth, and its chevron (`None`: none).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -110,6 +120,7 @@ pub struct Row {
 pub struct HierarchyTree {
     pub direction: Direction,
     pub nodes: Vec<Node>,
+    selected: usize,
     /// The root's level could not be asked for or was refused.
     pub unanswered: bool,
     /// The other direction was asked first and held nothing.
@@ -121,6 +132,7 @@ impl HierarchyTree {
     pub fn new(item: Item, direction: Direction) -> HierarchyTree {
         HierarchyTree {
             direction,
+            selected: 0,
             nodes: vec![Node {
                 item,
                 sites: Vec::new(),
@@ -168,15 +180,10 @@ impl HierarchyTree {
 
     fn walk(&self, ix: usize, depth: usize, out: &mut Vec<Row>) {
         let node = &self.nodes[ix];
-        let chevron = match &node.children {
-            _ if node.repeat => None,
-            Some(c) if c.is_empty() => None,
-            _ => Some(node.expanded),
-        };
         out.push(Row {
             node: ix,
             depth,
-            chevron,
+            chevron: node.chevron(),
         });
         if node.expanded {
             for &c in node.children.iter().flatten() {
@@ -185,20 +192,28 @@ impl HierarchyTree {
         }
     }
 
+    fn cursor(&self, rows: &[Row]) -> usize {
+        rows.iter()
+            .position(|row| row.node == self.selected)
+            .expect("the selected node is visible")
+    }
+
+    fn ancestors(&self, ix: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(ix), |&i| self.nodes[i].parent)
+    }
+
     /// Opens or closes `ix`; `true` when its children must be asked for
     /// (it is then marked as loading).
     pub fn toggle(&mut self, ix: usize) -> bool {
-        let Some(node) = self.nodes.get_mut(ix) else {
-            return false;
-        };
-        if node.repeat {
-            return false;
+        if self.nodes.get(ix).is_some_and(|node| node.expanded) {
+            if self.ancestors(self.selected).any(|p| p == ix) {
+                self.selected = ix;
+            }
+            self.nodes[ix].expanded = false;
+            false
+        } else {
+            self.expand(ix)
         }
-        if node.expanded {
-            node.expanded = false;
-            return false;
-        }
-        self.expand(ix)
     }
 
     /// Opens `ix`; `true` when its children must be asked for.
@@ -206,7 +221,7 @@ impl HierarchyTree {
         let Some(node) = self.nodes.get_mut(ix) else {
             return false;
         };
-        if node.repeat {
+        if node.chevron().is_none() {
             return false;
         }
         node.expanded = true;
@@ -219,12 +234,14 @@ impl HierarchyTree {
 
     /// The answer for `ix`'s children.
     pub fn loaded(&mut self, ix: usize, calls: Vec<Call>) {
-        if ix >= self.nodes.len() {
+        if !self.nodes.get(ix).is_some_and(|node| node.loading) {
             return;
         }
         let mut children = Vec::new();
         for call in calls {
-            let repeat = self.is_ancestor_or_self(ix, &call.item);
+            let repeat = self
+                .ancestors(ix)
+                .any(|p| self.nodes[p].item.same(&call.item));
             self.nodes.push(Node {
                 item: call.item,
                 sites: call.sites,
@@ -245,18 +262,6 @@ impl HierarchyTree {
     pub fn failed(&mut self, ix: usize) {
         self.loaded(ix, Vec::new());
         self.unanswered |= ix == 0;
-    }
-
-    fn is_ancestor_or_self(&self, mut ix: usize, item: &Item) -> bool {
-        loop {
-            if self.nodes[ix].item.same(item) {
-                return true;
-            }
-            match self.nodes[ix].parent {
-                Some(p) => ix = p,
-                None => return false,
-            }
-        }
     }
 
     /// Where a row's click goes: the first call site (a caller's in its own
@@ -349,10 +354,9 @@ pub struct HierarchyTool {
     tree: Option<HierarchyTree>,
     /// Bumped with each new tree: an answer for an older one is dropped.
     pub generation: u64,
-    selected: usize,
     scroll: ScrollHandle,
     tui_scroll: RowScroll,
-    reveal: bool,
+    last_cursor: Option<usize>,
     /// The tree is a type's subtypes as first shown: with none, its
     /// supertypes are shown instead.
     fallback: bool,
@@ -386,10 +390,9 @@ impl HierarchyTool {
             root,
             tree: None,
             generation: 0,
-            selected: 0,
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
-            reveal: false,
+            last_cursor: None,
             fallback: false,
         }
     }
@@ -404,8 +407,7 @@ impl HierarchyTool {
         self.fallback = false;
         self.generation += 1;
         self.tree = Some(HierarchyTree::new(item.clone(), direction));
-        self.selected = 0;
-        self.reveal = true;
+        self.last_cursor = None;
         cx.emit(HierarchyEvent::Load {
             node: 0,
             item: Box::new(item),
@@ -477,57 +479,38 @@ impl HierarchyTool {
         }
     }
 
-    fn click(&mut self, row: usize, count: usize, cx: &mut Context<Self>) {
-        let Some(node) = self.rows().get(row).map(|r| r.node) else {
-            return;
-        };
-        self.selected = row;
+    fn click(&mut self, node: usize, count: usize, cx: &mut Context<Self>) {
+        let Some(tree) = &mut self.tree else { return };
+        tree.selected = node;
         if count >= 2 {
             self.toggle(node, cx);
         } else {
             self.open(node, cx);
+            cx.notify();
         }
-        cx.notify();
-    }
-
-    fn rows(&self) -> Vec<Row> {
-        self.tree.as_ref().map(|t| t.rows()).unwrap_or_default()
     }
 
     fn right(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.rows().get(self.selected).cloned() else {
-            return;
-        };
-        if row.chevron == Some(false) {
-            self.toggle(row.node, cx);
-        } else if row.chevron == Some(true) {
-            let n = self.rows().len();
-            self.selected = (self.selected + 1).min(n.saturating_sub(1));
-            self.reveal = true;
+        let Some(tree) = &mut self.tree else { return };
+        let ix = tree.selected;
+        let node = &tree.nodes[ix];
+        if node.chevron() == Some(false) {
+            self.toggle(ix, cx);
+        } else if let Some(first) = node.children.as_ref().and_then(|c| c.first()) {
+            tree.selected = *first;
             cx.notify();
         }
     }
 
     fn left(&mut self, cx: &mut Context<Self>) {
-        let rows = self.rows();
-        let Some(row) = rows.get(self.selected).cloned() else {
-            return;
-        };
-        if row.chevron == Some(true) {
-            self.toggle(row.node, cx);
-            return;
-        }
-        let parent = self.tree.as_ref().and_then(|t| t.nodes[row.node].parent);
-        if let Some(at) = parent.and_then(|p| rows.iter().position(|r| r.node == p)) {
-            self.selected = at;
-            self.reveal = true;
+        let Some(tree) = &mut self.tree else { return };
+        let ix = tree.selected;
+        let node = &tree.nodes[ix];
+        if node.chevron() == Some(true) {
+            self.toggle(ix, cx);
+        } else if let Some(parent) = node.parent {
+            tree.selected = parent;
             cx.notify();
-        }
-    }
-
-    fn confirm(&mut self, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows().get(self.selected).cloned() {
-            self.open(row.node, cx);
         }
     }
 }
@@ -537,15 +520,17 @@ impl crate::list::ListKeys for HierarchyTool {
         crate::list::scroll_page(&self.scroll, cx)
     }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
-        self.rows().len()
+        self.tree.as_ref().map_or(0, |tree| tree.rows().len())
     }
     fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.selected)
+        self.tree.as_ref().map(|tree| tree.cursor(&tree.rows()))
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = ix;
-        self.reveal = true;
-        cx.notify();
+        if let Some(tree) = &mut self.tree {
+            tree.selected = tree.rows()[ix].node;
+            self.last_cursor = None;
+            cx.notify();
+        }
     }
     fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.left(cx);
@@ -554,24 +539,37 @@ impl crate::list::ListKeys for HierarchyTool {
         self.right(cx);
     }
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.confirm(cx);
+        if let Some(tree) = &self.tree {
+            self.open(tree.selected, cx);
+        }
     }
 }
 
 impl Render for HierarchyTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.rows();
-        if self.selected >= rows.len() {
-            self.selected = rows.len().saturating_sub(1);
-        }
         let root = crate::list::keys(self.shell.list_root("CallHierarchyTool", cx), cx);
-        if self.tree.is_none() {
+        let Some(tree) = &self.tree else {
             let empty = self.shell.empty(nothing(), cx);
             return root.child(empty);
-        }
+        };
+        let rows = tree.rows();
+        let cursor = tree.cursor(&rows);
+        let reveal = self.last_cursor.replace(cursor) != Some(cursor);
         let body = if Skin::current(cx) == Skin::Tui {
+            if reveal {
+                let visible = self.shell.tui_grid().1.saturating_sub(1);
+                crate::file_tree::reveal_rows(
+                    &mut self.tui_scroll,
+                    Some(cursor),
+                    rows.len(),
+                    visible,
+                );
+            }
             self.render_tui(rows, window, cx)
         } else {
+            if reveal {
+                self.scroll.scroll_to_item(cursor);
+            }
             self.render_fleet(rows, window, cx)
         };
         root.child(body)
@@ -608,10 +606,6 @@ impl HierarchyTool {
         let tree = self.tree.as_ref().expect("a tree");
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
-        if self.reveal {
-            self.reveal = false;
-            self.scroll.scroll_to_item(self.selected);
-        }
         let switch = entity.clone();
         let other = format!("Show {}", tree.direction.other().noun());
         let header = div()
@@ -647,20 +641,18 @@ impl HierarchyTool {
                         switch.update(cx, |this, cx| this.switch_direction(cx));
                     }),
             );
-        let selected = self.selected;
         let children: Vec<AnyElement> = rows
             .iter()
-            .enumerate()
-            .map(|(ix, row)| {
+            .map(|row| {
                 let node = &tree.nodes[row.node];
-                let is_selected = ix == selected;
+                let is_selected = row.node == tree.selected;
                 let click = entity.clone();
                 let chevron_click = entity.clone();
                 let node_ix = row.node;
                 let chevron = div()
                     .id(ElementId::NamedInteger(
                         "hierarchy-chevron".into(),
-                        ix as u64,
+                        node_ix as u64,
                     ))
                     .size(px(m.icon_size))
                     .flex_shrink_0()
@@ -687,14 +679,17 @@ impl HierarchyTool {
                     secondary.push_str(&format!("  {} calls", node.sites.len()));
                 }
                 div()
-                    .id(ElementId::NamedInteger("hierarchy-row".into(), ix as u64))
+                    .id(ElementId::NamedInteger(
+                        "hierarchy-row".into(),
+                        node_ix as u64,
+                    ))
                     .h(px(m.tree_row_height))
                     .flex_shrink_0()
                     .py(px(m.tree_row_inset))
                     .tooltip(Tooltip::text(self.tooltip(&node.item)))
                     .on_click(move |e, _, cx| {
                         let count = e.click_count();
-                        click.update(cx, |this, cx| this.click(ix, count, cx));
+                        click.update(cx, |this, cx| this.click(node_ix, count, cx));
                     })
                     .child(
                         div()
@@ -779,15 +774,6 @@ impl HierarchyTool {
         let entity = cx.entity();
         let visible = grid_rows.saturating_sub(1);
         let total = rows.len();
-        if self.reveal {
-            self.reveal = false;
-            crate::file_tree::reveal_rows(
-                &mut self.tui_scroll,
-                Some(self.selected),
-                total,
-                visible,
-            );
-        }
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
         let other = format!("[{}]", tree.direction.other().noun());
@@ -822,7 +808,6 @@ impl HierarchyTool {
                     }),
             )
             .child(div().w(px(cell.w)).flex_shrink_0());
-        let selected = self.selected;
         let children: Vec<AnyElement> = rows
             .iter()
             .enumerate()
@@ -830,7 +815,8 @@ impl HierarchyTool {
             .take(visible)
             .map(|(ix, row)| {
                 let node = &tree.nodes[row.node];
-                let is_selected = ix == selected;
+                let node_ix = row.node;
+                let is_selected = node_ix == tree.selected;
                 let click = entity.clone();
                 let indent = 1 + row.depth * TUI_INDENT;
                 let glyph = match row.chevron {
@@ -865,7 +851,7 @@ impl HierarchyTool {
                     .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                     .on_click(move |e, _, cx| {
                         let count = e.click_count();
-                        click.update(cx, |this, cx| this.click(ix, count, cx));
+                        click.update(cx, |this, cx| this.click(node_ix, count, cx));
                     })
                     .child(div().w(cell.cols(indent)).flex_shrink_0())
                     .child(
@@ -1033,6 +1019,29 @@ mod tests {
         assert_eq!(tree.jump(helper), Some((uri("lib.rs"), site(23))));
         // The root jumps to its name.
         assert_eq!(tree.jump(0).unwrap().1.start.line, 15);
+    }
+
+    #[test]
+    fn a_late_branch_keeps_the_selected_sibling_and_folding_keeps_its_parent() {
+        let mut tree = HierarchyTree::new(item("root", "lib.rs", 0), Direction::Callers);
+        let caller = |name, line| Call {
+            item: item(name, "main.rs", line),
+            sites: vec![site(line + 1)],
+        };
+        tree.loaded(0, vec![caller("first", 10), caller("second", 20)]);
+        let first = tree.rows()[1].node;
+        assert!(tree.toggle(first));
+        tree.selected = tree.rows()[2].node;
+        tree.loaded(first, vec![caller("child", 30)]);
+        assert_eq!(tree.cursor(&tree.rows()), 3);
+        assert_eq!(tree.jump(tree.selected), Some((uri("main.rs"), site(21))));
+        tree.toggle(first);
+        assert_eq!(tree.cursor(&tree.rows()), 2);
+        tree.toggle(first);
+        tree.selected = tree.rows()[2].node;
+        tree.toggle(first);
+        assert_eq!(tree.cursor(&tree.rows()), 1);
+        assert_eq!(tree.jump(tree.selected), Some((uri("main.rs"), site(11))));
     }
 
     #[test]
