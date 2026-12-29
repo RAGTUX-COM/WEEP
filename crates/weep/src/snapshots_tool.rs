@@ -27,6 +27,7 @@ use crate::label::fitted;
 use crate::rust_tools::ToolShell;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
+use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable,
     KeyBinding, MouseButton, Render, ScrollHandle, SharedString, Window,
@@ -240,6 +241,12 @@ impl crate::list::ListKeys for SnapshotsTool {
     }
 }
 
+fn compact_row(width: f32, date: f32, restore: f32, m: &Metrics) -> bool {
+    let button = restore.ceil() + 2. * (m.text_button_pad_x + m.button_pad_x + m.control_border);
+    let pads = 2. * m.panel_pad_x + m.git_commit_text_x + m.debug_row_pad + m.debug_chevron_gap;
+    width < pads + button + date.ceil()
+}
+
 impl Render for SnapshotsTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.selected >= self.snapshots.len() {
@@ -257,14 +264,26 @@ impl Render for SnapshotsTool {
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(window, cx)
         } else {
-            self.render_fleet(window, cx)
+            let tool = cx.entity();
+            gpui::container_query(move |size, window, cx| {
+                tool.update(cx, |tool, cx| {
+                    tool.render_fleet(size.width.into(), window, cx)
+                })
+            })
+            .size_full()
+            .into_any_element()
         };
         root.child(body)
     }
 }
 
 impl SnapshotsTool {
-    fn render_fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_fleet(
+        &mut self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let focused = self.shell.focus_handle().is_focused(window);
@@ -274,6 +293,12 @@ impl SnapshotsTool {
             self.reveal = false;
             self.scroll.scroll_to_item(self.selected);
         }
+        let compact = compact_row(
+            width,
+            theme.ui_text_width("00:00 Sep 30", window),
+            theme.ui_text_width("Restore", window),
+            &m,
+        );
         let selected = self.selected;
         let rows: Vec<AnyElement> = self
             .snapshots
@@ -285,12 +310,23 @@ impl SnapshotsTool {
                 let menu = entity.clone();
                 let restore = entity.clone();
                 let time = weep_history::format_time(s.time, s.offset);
+                let short = if compact {
+                    time.split_once(' ')
+                } else {
+                    time.rsplit_once(',')
+                }
+                .map(|(date, _)| date.to_owned().into());
+                let title = weep_history::summary(s);
                 div()
                     .id(ElementId::NamedInteger("snapshot".into(), ix as u64))
                     .h(px(m.git_commit_row))
                     .flex_shrink_0()
                     .relative()
-                    .pl(px(m.git_commit_text_x))
+                    .pl(px(if compact {
+                        m.debug_row_pad
+                    } else {
+                        m.git_commit_text_x
+                    }))
                     .pr(px(m.debug_row_pad))
                     .flex()
                     .items_center()
@@ -306,17 +342,21 @@ impl SnapshotsTool {
                         menu.update(cx, |this, cx| this.menu(ix, at, cx));
                     })
                     .when(is_selected, |d| d.child(anchor.child()))
+                    .when(!compact, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .left(px(m.git_commit_dot_x))
+                                .top(px((m.git_commit_row - m.git_commit_dot) / 2.))
+                                .size(px(m.git_commit_dot))
+                                .rounded_full()
+                                .bg(theme.text_tertiary),
+                        )
+                    })
                     .child(
                         div()
-                            .absolute()
-                            .left(px(m.git_commit_dot_x))
-                            .top(px((m.git_commit_row - m.git_commit_dot) / 2.))
-                            .size(px(m.git_commit_dot))
-                            .rounded_full()
-                            .bg(theme.text_tertiary),
-                    )
-                    .child(
-                        div()
+                            .id(("snapshot-label", ix))
+                            .tooltip(Tooltip::with_detail(title.clone(), time.clone()))
                             .flex_1()
                             .min_w_0()
                             .flex()
@@ -329,12 +369,7 @@ impl SnapshotsTool {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_color(theme.text_primary)
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .child(fitted(weep_history::summary(s))),
-                                    ),
+                                    .child(div().min_w_0().overflow_hidden().child(fitted(title))),
                             )
                             .child(
                                 div()
@@ -344,20 +379,38 @@ impl SnapshotsTool {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_color(theme.text_secondary)
-                                    .child(div().min_w_0().overflow_hidden().child(fitted(time))),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .child(fitted(time).compact(short)),
+                                    ),
                             ),
                     )
                     .when(is_selected, |d| {
                         d.child(
-                            crate::dialog::button(
+                            crate::dialog::button_frame(
                                 ElementId::NamedInteger("snapshot-restore".into(), ix as u64),
-                                "Restore".into(),
                                 crate::dialog::ButtonKind::Secondary,
                                 false,
                                 &theme,
                                 &m,
                             )
-                            .flex_shrink_0()
+                            .map(|button| {
+                                if compact {
+                                    button
+                                        .w(px(m.button_height))
+                                        .px_0()
+                                        .tooltip(Tooltip::text("Restore Snapshot…"))
+                                        .child(crate::assets::icon(
+                                            "expui/general/undo",
+                                            m.icon_size,
+                                            theme.button_secondary_text,
+                                        ))
+                                } else {
+                                    button.child("Restore")
+                                }
+                            })
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 restore.update(cx, |this, cx| this.restore_selected(cx));
@@ -498,7 +551,19 @@ impl SnapshotsTool {
 
 #[cfg(test)]
 mod tests {
-    use super::tui_row_cols;
+    use super::{compact_row, tui_row_cols, Metrics};
+
+    #[test]
+    fn narrow_snapshots_preserve_the_label_and_a_restore_action() {
+        for zoom in [0.8, 1., 1.15, 1.55, 2.] {
+            let m = Metrics::at(zoom);
+            let compact = |width| compact_row(width, 80. * zoom, 46. * zoom, &m);
+            assert!(compact(130. * zoom));
+            assert!(!compact(280. * zoom));
+            assert!(!compact(230. * zoom));
+            assert!(compact_row(230. * zoom, 120. * zoom, 85. * zoom, &m));
+        }
+    }
 
     #[test]
     fn a_narrow_rows_time_gives_way_before_its_summary() {
