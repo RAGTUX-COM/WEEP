@@ -4556,6 +4556,7 @@ impl EditorView {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.helix_flush(cx);
+        self.close_quick_fixes(cx);
         self.focus_handle.focus(window, cx);
         if self.press_bar(event, cx) || self.press_hbar(event, cx) {
             return;

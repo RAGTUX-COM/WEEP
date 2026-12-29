@@ -237,8 +237,7 @@ impl EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hidden = !preview_shown(cx);
-        cx.set_global(QuickFixPreviewHidden(!hidden));
+        cx.set_global(QuickFixPreviewHidden(preview_shown(cx)));
         self.ask_quick_fix_preview(cx);
         cx.notify();
     }

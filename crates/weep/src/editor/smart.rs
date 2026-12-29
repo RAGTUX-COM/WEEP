@@ -312,7 +312,6 @@ pub struct SmartState {
     /// The quick fixes fetched for the expanded problem and (M10) the
     /// hovered one, with the actions behind them.
     fixes: ProblemFixes,
-    /// M10: the quick fixes popup (`editor/problems.rs`).
     pub(super) quick_fixes: Option<super::quick_fixes::QuickFixPopup>,
     /// The typo the quick fixes popup is about, when it lists spelling fixes.
     pub(super) spell_fix: Option<super::spell::SpellFix>,
@@ -892,6 +891,7 @@ impl EditorView {
         let out = cx.on_focus_out(&handle, window, |this, _, _, cx| {
             this.helix_flush(cx);
             this.close_status(cx);
+            this.close_quick_fixes(cx);
             this.smart.away = true;
             this.smart.auto_epoch += 1;
             if this.smart.completion.is_some() || this.smart.signature.is_some() {
@@ -1197,6 +1197,7 @@ impl EditorView {
     /// popup still waiting (Fleet's: Ctrl+Z on the typed prefix took it and
     /// the popup, `fixes/c4041.png`).
     pub(super) fn smart_after_history(&mut self) {
+        self.smart.quick_fixes = None;
         self.smart.completion = None;
         self.smart.auto_epoch += 1;
     }
@@ -1474,8 +1475,8 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        // M10: a snippet's choices use the completion popup with no server.
-        if !self.smart.on && self.smart.completion.is_none() {
+        // Spelling fixes and snippet choices work without a language server.
+        if !self.smart.on && self.smart.completion.is_none() && !self.quick_fixes_open() {
             return out;
         }
         // The expanded problem's fixes are fetched once per problem, and
