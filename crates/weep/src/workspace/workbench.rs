@@ -3135,14 +3135,15 @@ impl Workspace {
                 // panel's focus), as Fleet's do.
                 if is_editor_action(&id) {
                     self.goto_return = None;
-                    self.focus_editor_now(window, cx);
+                    let Some(editor) = self.active_editor() else {
+                        self.focus_editor_now(window, cx);
+                        return;
+                    };
+                    editor.read(cx).focus_handle(cx).focus(window, cx);
                 } else {
                     self.leave_goto(window, cx);
                 }
                 if let Some(action) = action_for(&id) {
-                    if is_editor_action(&id) && self.active_editor().is_none() {
-                        return;
-                    }
                     window.dispatch_action(action, cx);
                 }
             }

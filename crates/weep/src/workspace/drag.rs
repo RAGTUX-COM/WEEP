@@ -1323,10 +1323,7 @@ impl Workspace {
                 let instance = self.next_docked;
                 self.next_docked += 1;
                 self.docked.push((instance, tab));
-                ToolTab {
-                    tool: Tool::Docked,
-                    instance,
-                }
+                ToolTab::docked(instance)
             }
         }
     }
@@ -1474,10 +1471,7 @@ impl Workspace {
     /// The panel tab of a docked editor tab, by the tab's identity.
     pub(super) fn docked_place(&self, id: EntityId) -> Option<(Side, usize, usize)> {
         let (instance, _) = self.docked.iter().find(|(_, tab)| tab.id() == id)?;
-        let tab = ToolTab {
-            tool: Tool::Docked,
-            instance: *instance,
-        };
+        let tab = ToolTab::docked(*instance);
         match self.dragged_place(RowTab::Tool(tab))? {
             Place::Half(side, h, ix) => Some((side, h, ix)),
             Place::Pane(..) => None,
@@ -1565,6 +1559,20 @@ impl Workspace {
     /// one, a docked editor tab holding it is the active tab, and the tools
     /// among the editor's tabs carry their current names.
     pub(super) fn sync_islands(&mut self, window: &Window, cx: &App) {
+        // A popup can have focus outside every island. Keep its source as
+        // long as that tab is still on screen.
+        if let Some(p) = self
+            .panes
+            .iter()
+            .position(|pane| pane.focus_handle.contains_focused(window, cx))
+        {
+            self.active_pane = p;
+            self.docked_active = None;
+        } else if let Some(id) = self.docked_active {
+            if self.panel_showing(ToolTab::docked(id)).is_none() {
+                self.docked_active = None;
+            }
+        }
         for panel in &mut self.panels {
             let focused = panel
                 .halves
@@ -1572,14 +1580,15 @@ impl Workspace {
                 .position(|h| h.focus_handle.contains_focused(window, cx));
             if let Some(h) = focused {
                 panel.current = h;
+                let half = &panel.halves[h];
+                self.docked_active = half
+                    .tools
+                    .get(half.active)
+                    .filter(|t| t.tool == Tool::Docked && panel.open)
+                    .map(|t| t.instance);
             }
             panel.current = panel.current.min(panel.halves.len() - 1);
         }
-        self.docked_active = self
-            .docked
-            .iter()
-            .find(|(_, tab)| tab.focus_handle(cx).contains_focused(window, cx))
-            .map(|(id, _)| *id);
         let mut titles = Vec::new();
         for (p, pane) in self.panes.iter().enumerate() {
             for (ix, tab) in pane.tabs.iter().enumerate() {

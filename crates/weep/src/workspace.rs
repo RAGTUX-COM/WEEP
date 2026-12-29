@@ -408,6 +408,13 @@ impl ToolTab {
         ToolTab { tool, instance: 0 }
     }
 
+    fn docked(instance: usize) -> ToolTab {
+        ToolTab {
+            tool: Tool::Docked,
+            instance,
+        }
+    }
+
     fn extra_search(&self) -> bool {
         self.tool == Tool::Search && self.instance != 0
     }
@@ -1387,7 +1394,7 @@ pub struct Workspace {
     /// Editor tabs dropped on a panel, by the id their panel tab carries.
     docked: Vec<(usize, Tab)>,
     next_docked: usize,
-    /// The docked tab holding the keyboard focus: the active tab then.
+    /// The focused panel tab remains the target while an overlay takes input.
     docked_active: Option<usize>,
     /// M3: the Search tool, the notifications, the popups and their state.
     searches: std::collections::HashMap<usize, Entity<SearchTool>>,
@@ -2334,8 +2341,6 @@ impl Workspace {
     }
 
     fn active_editor(&self) -> Option<&Entity<EditorView>> {
-        // An editor tab dropped on a panel is the active one while it has
-        // the keyboard focus.
         let docked = self.docked_active.and_then(|id| self.docked_tab(id));
         if let Some(editor) = docked.and_then(Tab::editor) {
             return Some(editor);
@@ -7054,14 +7059,6 @@ impl Render for Workspace {
         self.sync_islands(window, cx);
         // M12: the Problems tool follows the open documents.
         self.problems_follow_documents(cx);
-        // The split holding the focus is the active one.
-        if let Some(p) = self
-            .panes
-            .iter()
-            .position(|pane| pane.focus_handle.contains_focused(window, cx))
-        {
-            self.active_pane = p;
-        }
         // Each split's editors draw its zoom of the text.
         for pane in &self.panes {
             for tab in &pane.tabs {
