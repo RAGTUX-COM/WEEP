@@ -50,6 +50,15 @@ pub fn chooser_row(keys: &[char], typed: char) -> Option<usize> {
     keys.iter().position(|k| k.eq_ignore_ascii_case(&typed))
 }
 
+fn switcher_page(height: Pixels, m: &Metrics) -> usize {
+    let padding = 2. * m.switcher_margin
+        + 2. // card border
+        + m.switcher_header_height
+        + m.switcher_list_top
+        + m.switcher_bottom_pad;
+    ((f32::from(height) - padding) / m.goto_row_pitch).max(1.) as usize
+}
+
 pub struct ListPopup {
     title: SharedString,
     rows: Vec<ListRow>,
@@ -101,8 +110,13 @@ impl ListPopup {
     /// case; `selected` is the row the list opens on.
     pub fn chooser(mut self, keys: Vec<char>, selected: usize) -> Self {
         self.keys = keys;
-        self.selected = selected.min(self.rows.len().saturating_sub(1));
+        self.select(selected);
         self
+    }
+
+    fn select(&mut self, ix: usize) {
+        self.selected = ix.min(self.rows.len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.selected);
     }
 
     /// A typed character in the chooser form.
@@ -131,7 +145,7 @@ impl ListPopup {
             done: false,
             looked: false,
         });
-        self.selected = selected.min(self.rows.len().saturating_sub(1));
+        self.select(selected);
         self
     }
 
@@ -142,9 +156,7 @@ impl ListPopup {
             return;
         }
         self.rows.remove(ix);
-        if self.selected > ix || self.selected >= self.rows.len() {
-            self.selected = self.selected.saturating_sub(1);
-        }
+        self.select(self.selected - usize::from(self.selected > ix));
         cx.notify();
     }
 
@@ -228,8 +240,7 @@ impl ListPopup {
         } else {
             (self.selected as isize + delta).clamp(0, len - 1)
         };
-        self.selected = next as usize;
-        self.scroll.scroll_to_item(self.selected);
+        self.select(next as usize);
         cx.notify();
     }
 
@@ -241,12 +252,25 @@ impl ListPopup {
         self.step(1, true, cx);
     }
 
-    fn page_up(&mut self, _: &PopupPageUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-10, false, cx);
+    fn page(&self, window: &Window, cx: &App) -> isize {
+        if Skin::current(cx) == Skin::Tui {
+            return tui_max_rows(Cell::current(cx), cx.global(), window)
+                .saturating_sub(2)
+                .max(1) as isize;
+        }
+        let m = cx.global::<Metrics>();
+        if self.switcher.is_some() {
+            return switcher_page(window.viewport_size().height, m) as isize;
+        }
+        (f32::from(self.scroll.bounds().size.height) / m.goto_row_pitch).max(1.) as isize
     }
 
-    fn page_down(&mut self, _: &PopupPageDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(10, false, cx);
+    fn page_up(&mut self, _: &PopupPageUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(-self.page(window, cx), false, cx);
+    }
+
+    fn page_down(&mut self, _: &PopupPageDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(self.page(window, cx), false, cx);
     }
 
     fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
@@ -295,6 +319,13 @@ impl Render for ListPopup {
                         this.selected = ix;
                         this.emit_once(ListPopupEvent::Open(ix), cx);
                     }))
+                    .when(switcher, |d| {
+                        let name = match &row.detail {
+                            Some(folder) => format!("{} · {folder}", row.text).into(),
+                            None => row.text.clone(),
+                        };
+                        d.tooltip(crate::tooltip::Tooltip::text(name))
+                    })
                     .children(row.icon.map(|path| {
                         div()
                             .flex_shrink_0()
@@ -303,13 +334,14 @@ impl Render for ListPopup {
                     }))
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .min_w_0()
+                            .overflow_hidden()
                             .text_color(if is_selected {
                                 theme.list_text_focused
                             } else {
                                 theme.list_text
                             })
-                            .child(row.text.clone()),
+                            .child(crate::label::fitted(row.text.clone()).middle()),
                     )
                     .children(row.detail.clone().map(|d| {
                         div()
@@ -317,7 +349,11 @@ impl Render for ListPopup {
                             .min_w_0()
                             .overflow_hidden()
                             .text_color(theme.list_text_secondary)
-                            .child(crate::label::fitted(d))
+                            .child(if switcher {
+                                crate::label::fitted(d).middle()
+                            } else {
+                                crate::label::fitted(d)
+                            })
                     }))
                     .child(div().flex_1().min_w(px(if switcher {
                         m.switcher_close_gap
@@ -547,19 +583,24 @@ impl ListPopup {
                     .whitespace_nowrap()
                     .child(self.title.clone()),
             )
-            .child(popup_list(
-                div()
-                    .id("list-rows")
-                    .pt(px(m.switcher_list_top))
-                    .px(px(m.switcher_list_pad_x))
-                    .pb(px(m.switcher_bottom_pad))
-                    .whitespace_nowrap()
-                    .children(rows),
-                "list-scrollbar",
-                &self.scroll,
-                theme,
-                m,
-            ));
+            .child(
+                popup_list(
+                    div()
+                        .id("list-rows")
+                        .px(px(m.switcher_list_pad_x))
+                        .whitespace_nowrap()
+                        .children(rows),
+                    "list-scrollbar",
+                    &self.scroll,
+                    theme,
+                    m,
+                )
+                .max_h(px(
+                    switcher_page(viewport.height, m) as f32 * m.goto_row_pitch
+                ))
+                .mt(px(m.switcher_list_top))
+                .mb(px(m.switcher_bottom_pad)),
+            );
         // Centred in the window, whatever its size; the card alone takes
         // the pointer.
         deferred(
@@ -1084,6 +1125,14 @@ pub fn tui_heading(
 #[cfg(test)]
 mod tests {
     use super::fit_right;
+
+    #[test]
+    fn file_switcher_pages_by_the_complete_rows_below_its_title() {
+        for (height, zoom, rows) in [(488., 1.55, 7), (409., 1.75, 4), (160., 2., 1)] {
+            let m = super::Metrics::at(zoom);
+            assert_eq!(super::switcher_page(gpui::px(height), &m), rows);
+        }
+    }
 
     #[test]
     fn a_chooser_key_finds_its_row_in_either_case() {

@@ -15,6 +15,45 @@ pub(super) struct SwitchFiles {
 }
 
 impl Workspace {
+    pub(super) fn tab_rows<'a>(
+        &self,
+        tabs: impl Iterator<Item = &'a Tab>,
+        cx: &App,
+    ) -> Vec<ListRow> {
+        let mut counts = std::collections::HashMap::new();
+        let tabs: Vec<_> = tabs
+            .map(|tab| {
+                let title = SharedString::from(tab.title(cx));
+                *counts.entry(title.clone()).or_insert(0) += 1;
+                (tab, title)
+            })
+            .collect();
+        tabs.into_iter()
+            .map(|(tab, text)| {
+                let detail = if counts[&text] > 1 {
+                    tab.path(cx).and_then(|path| {
+                        let parent = path.parent()?;
+                        let folder = parent.strip_prefix(&self.root).unwrap_or(parent);
+                        Some(if folder.as_os_str().is_empty() {
+                            ".".into()
+                        } else {
+                            display_path(folder).into()
+                        })
+                    })
+                } else {
+                    None
+                };
+                ListRow {
+                    icon: tab.icon(cx),
+                    text,
+                    detail,
+                    right: None,
+                    dirty: tab.is_dirty(cx),
+                }
+            })
+            .collect()
+    }
+
     /// The tab shown is the first in the order of use (none while the
     /// list itself shows, as the order is what it lists).
     pub(super) fn follow_switch_order(&mut self, cx: &App) {
@@ -57,29 +96,13 @@ impl Workspace {
             popup.update(cx, |p, cx| p.step_selection(forward, cx));
             return;
         }
-        // Every tab of the splits, keyed by `Tab::switch_key`.
-        let tabs: Vec<(usize, &Tab, EntityId)> = self
-            .panes
-            .iter()
-            .enumerate()
-            .flat_map(|(p, pane)| pane.tabs.iter().map(move |t| (p, t)))
-            .map(|(p, t)| (p, t, t.switch_key(cx)))
-            .collect();
+        let tabs: Vec<_> = self.panes.iter().flat_map(|pane| &pane.tabs).collect();
         if tabs.is_empty() {
             return;
         }
-        let keys: Vec<EntityId> = tabs.iter().map(|t| t.2).collect();
+        let keys: Vec<_> = tabs.iter().map(|tab| tab.switch_key(cx)).collect();
         let order = crate::switcher::order(&keys, &self.switch_used);
-        let rows: Vec<ListRow> = order
-            .iter()
-            .map(|&ix| ListRow {
-                icon: tabs[ix].1.icon(cx),
-                text: tabs[ix].1.title(cx).into(),
-                detail: None,
-                right: None,
-                dirty: tabs[ix].1.is_dirty(cx),
-            })
-            .collect();
+        let rows = self.tab_rows(order.iter().map(|&ix| tabs[ix]), cx);
         let targets: Vec<EntityId> = order.iter().map(|&ix| keys[ix]).collect();
         let hold = crate::switcher::held(&window.modifiers());
         let selected = crate::switcher::first_selection(rows.len(), forward);
