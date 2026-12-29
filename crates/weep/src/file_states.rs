@@ -65,6 +65,21 @@ pub fn big_file_text(bytes: u64) -> String {
 
 const PREVIEW_BYTES: usize = weep_lang::Text::HEAD;
 
+pub fn comparison_text(path: &Path, threshold: u64) -> anyhow::Result<String> {
+    let file = std::fs::File::open(path)?;
+    let too_large = "File too large to compare";
+    anyhow::ensure!(file.metadata()?.len() < threshold, "{too_large}");
+    let mut bytes = Vec::new();
+    file.take(threshold).read_to_end(&mut bytes)?;
+    anyhow::ensure!((bytes.len() as u64) < threshold, "{too_large}");
+    anyhow::ensure!(!bytes.contains(&0), "Cannot compare binary files");
+    let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Not a UTF-8 text file"))?;
+    Ok(match weep_text::normalise_endings(&text) {
+        std::borrow::Cow::Owned(lf) => lf,
+        std::borrow::Cow::Borrowed(_) => text,
+    })
+}
+
 pub fn preview_label(bytes: u64) -> String {
     if bytes > PREVIEW_BYTES as u64 {
         format!("Preview first {}", file_size(PREVIEW_BYTES as u64))
@@ -312,6 +327,22 @@ pub fn read_only_card_tui(at: Point<Pixels>, theme: &Theme, m: Metrics, cell: Ce
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparisons_require_a_complete_text_and_use_editor_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("old.txt");
+        assert!(comparison_text(&file, 8).is_err());
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(comparison_text(&file, 8).unwrap(), "");
+        std::fs::write(&file, "a\r\nб\r\n").unwrap();
+        assert_eq!(comparison_text(&file, 8).unwrap(), "a\nб\n");
+        assert!(comparison_text(&file, 7).is_err());
+        for bytes in [&b"txt\0dat"[..], b"bad\xff"] {
+            std::fs::write(&file, bytes).unwrap();
+            assert!(comparison_text(&file, 8).is_err());
+        }
+    }
 
     #[test]
     fn preview_reads_only_the_prefix_and_stops_before_a_split_character() {

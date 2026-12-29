@@ -2231,12 +2231,15 @@ impl Workspace {
 
     /// `localBigFileMinimumThreshold`: a file this big is not read; its
     /// size, when it is.
+    fn big_file_threshold(cx: &App) -> u64 {
+        (Self::settings(cx).local_big_file_minimum_threshold_mb() * 1024. * 1024.).ceil() as u64
+    }
+
     fn big_file_size(path: &Path, cx: &App) -> Option<u64> {
-        let threshold = Self::settings(cx).local_big_file_minimum_threshold_mb();
         std::fs::metadata(path)
             .ok()
             .map(|m| m.len())
-            .filter(|len| *len as f64 >= threshold * 1024. * 1024.)
+            .filter(|len| *len >= Self::big_file_threshold(cx))
     }
 
     fn preview_path(

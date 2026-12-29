@@ -1415,6 +1415,20 @@ impl Workspace {
         self.open_changed_files(None, cx);
     }
 
+    pub(super) fn comparison_text(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        match crate::file_states::comparison_text(path, Self::big_file_threshold(cx)) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                self.file_error("compare", path, error.to_string(), cx);
+                None
+            }
+        }
+    }
+
     /// `diff/two-files`: the two files selected in the Files tool, side by side.
     pub(super) fn diff_two_files(
         &mut self,
@@ -1436,8 +1450,12 @@ impl Workspace {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default()
         };
-        let old = std::fs::read_to_string(a).unwrap_or_default();
-        let new = std::fs::read_to_string(b).unwrap_or_default();
+        let Some(old) = self.comparison_text(a, cx) else {
+            return;
+        };
+        let Some(new) = self.comparison_text(b, cx) else {
+            return;
+        };
         let title = format!("{} vs {}", name(a), name(b));
         let source = DiffSource::texts(title.clone(), Some(b.clone()), old, new);
         let view = cx.new(|cx| DiffView::custom(title, vec![source], cx));
