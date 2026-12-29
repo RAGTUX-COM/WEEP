@@ -889,17 +889,27 @@ impl FindLayout {
         }
     }
 
+    fn outside_diff(&self, height: f32, m: &Metrics) -> bool {
+        let first = m.diff_card_header + m.diff_strip + m.diff_row;
+        self.floating || self.inset(height, first, false, m) == 0.
+    }
+
     fn fit(w: f32, h: f32, host: Host, replace: bool, m: &Metrics) -> Self {
-        let (natural, right, chevron) = if host == Host::Editor {
+        let (natural, right, left) = if host == Host::Editor {
             (
                 m.find_bar_width,
                 m.find_bar_right,
                 m.icon_size + m.find_bar_chevron_gap,
             )
         } else {
-            (m.find_bar_detached_width, m.find_bar_detached_right, 0.)
+            let check = if host == Host::Diff {
+                m.diff_card_inset + m.diff_card_check_x + m.checkbox + m.diff_count_gap
+            } else {
+                0.
+            };
+            (m.find_bar_detached_width, m.find_bar_detached_right, check)
         };
-        let available = w - chevron - m.find_bar_cover_left - right;
+        let available = w - left - m.find_bar_cover_left - right;
         let controls = 3. * (m.icon_size + m.find_bar_toggle)
             + m.find_bar_pad_left
             + m.find_bar_pad_right
@@ -937,6 +947,19 @@ fn find_band(stacked: bool, replace: bool, m: &Metrics) -> f32 {
     m.find_bar_push + extra + replace_row
 }
 
+pub(crate) fn diff_bar_space(bounds: gpui::Size<gpui::Pixels>, m: &Metrics) -> (f32, f32) {
+    let h = bounds.height.into();
+    let layout = FindLayout::fit(bounds.width.into(), h, Host::Diff, false, m);
+    if layout.outside_diff(h, m) {
+        (0., 0.)
+    } else {
+        (
+            layout.width + layout.right + m.find_bar_cover_left,
+            find_band(layout.stacked, false, m),
+        )
+    }
+}
+
 pub(crate) fn terminal_bar_height(bounds: gpui::Size<gpui::Pixels>, m: &Metrics) -> f32 {
     let layout = FindLayout::fit(
         bounds.width.into(),
@@ -956,12 +979,9 @@ impl Render for FindBar {
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(window, cx);
         }
-        if self.host == Host::Diff {
-            return self.fields(None, window, cx);
-        }
         let bar = cx.entity();
         gpui::container_query(move |size, window, cx| {
-            bar.update(cx, |bar, cx| bar.fields(Some(size), window, cx))
+            bar.update(cx, |bar, cx| bar.fields(size, window, cx))
         })
         .absolute()
         .top_0()
@@ -973,7 +993,7 @@ impl Render for FindBar {
 impl FindBar {
     fn fields(
         &self,
-        size: Option<gpui::Size<gpui::Pixels>>,
+        size: gpui::Size<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -1010,18 +1030,14 @@ impl FindBar {
                     })
                     .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)))
             };
-        let layout = size.map(|size| {
-            FindLayout::fit(
-                size.width.into(),
-                size.height.into(),
-                self.host,
-                self.replace_shown,
-                &m,
-            )
-        });
-        let field_width = layout
-            .as_ref()
-            .map_or(m.find_bar_detached_width, |l| l.width);
+        let layout = FindLayout::fit(
+            size.width.into(),
+            size.height.into(),
+            self.host,
+            self.replace_shown,
+            &m,
+        );
+        let field_width = layout.width;
         let button = |id, path, stop, tip: &'static str| {
             let enabled = has_matches || !matches!(stop, Stop::Prev | Stop::Next);
             let entity = entity.clone();
@@ -1119,37 +1135,6 @@ impl FindBar {
             .pl(px(m.find_bar_pad_left))
             .pr(px(m.find_bar_pad_right));
         let row = || div().flex().min_w_0().items_center();
-        let Some((size, layout)) = size.zip(layout) else {
-            let border = frame_border(find_frame_focused, window, &m);
-            let height = px(m.find_bar_height) - border * 2.;
-            let row = || row().h(height);
-            return div()
-                .id("find-bar")
-                .w_full()
-                .min_w_0()
-                .max_w(px(m.find_bar_cover_left
-                    + field_width
-                    + m.find_bar_detached_right))
-                .pl(px(m.find_bar_cover_left))
-                .pr(px(m.find_bar_detached_right))
-                .pt(px(m.find_bar_top))
-                .pb(px(m.find_bar_push - m.find_bar_top - m.find_bar_height))
-                .map(|d| theme.ui_text(d))
-                .text_color(theme.text_primary)
-                .when_some(self.error.clone(), |d, error| {
-                    d.tooltip(Tooltip::text(error))
-                })
-                .child(self.focus_node(cx))
-                .child(
-                    field
-                        .max_w_full()
-                        .flex_wrap()
-                        .justify_end()
-                        .child(query(row().flex_1().flex_basis(px(2. * m.find_bar_height))))
-                        .child(buttons(row().flex_shrink_0().max_w_full())),
-                )
-                .into_any_element();
-        };
         let outside = if let Some(editor) = &self.editor {
             let line = editor.read(cx).line_height();
             let inset = layout.inset(size.height.into(), line.into(), self.replace_shown, &m);
@@ -1158,7 +1143,7 @@ impl FindBar {
             });
             inset == 0.
         } else {
-            false
+            self.host == Host::Diff && layout.outside_diff(size.height.into(), &m)
         };
         let pair = |frame: Div, input: Div, buttons: Div| {
             let line = px(m.find_bar_height);
@@ -1469,6 +1454,20 @@ impl FindBar {
 mod tests {
     use super::{match_at, step_from};
 
+    #[test]
+    fn search_in_a_split_comparison_never_covers_the_first_diff_row() {
+        use super::{FindLayout, Host, Metrics};
+        for z in [0.8, 1., 1.15, 1.55, 2.] {
+            let m = Metrics::at(z);
+            let short = FindLayout::fit(505. * z, 86. * z, Host::Diff, false, &m);
+            assert!(short.outside_diff(86. * z, &m));
+            let small = FindLayout::fit(125. * z, 174. * z, Host::Diff, false, &m);
+            assert!(small.outside_diff(174. * z, &m));
+            let stacked = FindLayout::fit(236. * z, 220. * z, Host::Diff, false, &m);
+            assert!(stacked.stacked && !stacked.outside_diff(220. * z, &m));
+            assert!(stacked.width + stacked.right + m.find_bar_cover_left + m.checkbox < 236. * z);
+        }
+    }
     #[test]
     fn find_keeps_the_query_and_controls_in_a_narrow_editor() {
         let m = super::Metrics::at(1.55);

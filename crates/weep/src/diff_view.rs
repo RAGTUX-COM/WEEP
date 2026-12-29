@@ -1859,10 +1859,14 @@ impl DiffView {
         let all_entity = entity.clone();
         let merging = self.is_changed_files() && self.merging();
         let count_visible = self.revision.is_none() || self.sources.is_empty();
-        let show_header = count_visible || find.is_some();
+        let (reserve, height) = find
+            .as_ref()
+            .map_or((0., 0.), |_| crate::find::diff_bar_space(size, &m));
+        let show_header = count_visible || height > 0.;
         let header = div()
             .flex_shrink_0()
-            .min_h(px(m.diff_card_header + 2. * m.diff_card_inset))
+            .pr(px(reserve))
+            .min_h(px(height.max(m.diff_card_header + 2. * m.diff_card_inset)))
             .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .when(count_visible, |d| {
                 d.pl(px(m.diff_card_inset + m.diff_card_check_x))
@@ -1896,8 +1900,7 @@ impl DiffView {
                         .text_color(theme.text_primary)
                         .child(crate::label::fitted(count).hide_if_cut()),
                 )
-            })
-            .children(find);
+            });
 
         self.prepare_hunk();
         let cards: Vec<gpui::AnyElement> = self
@@ -1965,6 +1968,7 @@ impl DiffView {
                 )),
             )
             .child(focus_cycle::scrolls_end())
+            .children(find)
             .when(self.pending.hunk.is_some(), |view| {
                 view.capture_any_mouse_down(cx.listener(|this, _, _, _| this.pending.cancel_hunk()))
                     .capture_key_down(cx.listener(|this, _, _, _| this.pending.cancel_hunk()))
