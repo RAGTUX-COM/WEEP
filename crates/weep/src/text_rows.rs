@@ -14,6 +14,22 @@ pub(crate) fn drag_step(past: Pixels) -> Pixels {
     px((f32::from(past) * AUTOSCROLL_RATE).clamp(-AUTOSCROLL_MAX, AUTOSCROLL_MAX))
 }
 
+pub(crate) fn closest_byte(line: &LineLayout, x: Pixels) -> usize {
+    if x >= line.width {
+        return line.len;
+    }
+    let byte = line.closest_index_for_x(x);
+    // GPUI 0.3 skips the midpoint of the final glyph on multi-byte lines.
+    if byte == line.len {
+        if let Some(last) = line.runs.iter().rev().find_map(|r| r.glyphs.last()) {
+            if x - last.position.x <= line.width - x {
+                return last.index;
+            }
+        }
+    }
+    byte
+}
+
 pub(crate) struct Row {
     pub bytes: Range<usize>,
     pub line_start: usize,
@@ -179,10 +195,8 @@ mod tests {
         assert_eq!(aligned_shift(TextAlign::Right, px(100.), px(40.)), px(60.));
     }
 
-    #[test]
-    fn word_across_a_wrap_uses_glyph_offsets_on_each_row() {
-        let text = "a果bc";
-        let line = Arc::new(LineLayout {
+    fn shaped(text: &str) -> Arc<LineLayout> {
+        Arc::new(LineLayout {
             len: text.len(),
             width: px(48.),
             runs: vec![gpui::ShapedRun {
@@ -200,7 +214,22 @@ mod tests {
                 ),
             }],
             ..Default::default()
-        });
+        })
+    }
+
+    #[test]
+    fn drag_from_the_left_half_of_a_final_letter_includes_it() {
+        let line = shaped("   ф");
+        assert_eq!(closest_byte(&line, px(40.)), 3);
+        assert_eq!(closest_byte(&line, px(43.5)), 3);
+        assert_eq!(closest_byte(&line, px(44.)), 5);
+        assert_eq!(closest_byte(&line, px(100.)), 5);
+        assert_eq!(closest_byte(&LineLayout::default(), px(5.)), 0);
+    }
+
+    #[test]
+    fn word_across_a_wrap_uses_glyph_offsets_on_each_row() {
+        let line = shaped("a果bc");
         let mut layout = WrappedLineLayout {
             unwrapped_layout: line,
             wrap_width: Some(px(30.)),

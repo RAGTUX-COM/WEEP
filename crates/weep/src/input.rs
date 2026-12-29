@@ -507,7 +507,10 @@ impl TextInput {
             return (0, false);
         };
         (
-            self.unshown(line.closest_index_for_x(position.x - bounds.left())),
+            self.unshown(crate::text_rows::closest_byte(
+                line,
+                position.x - bounds.left(),
+            )),
             false,
         )
     }

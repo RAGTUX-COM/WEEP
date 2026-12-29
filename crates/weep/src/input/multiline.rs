@@ -153,16 +153,7 @@ impl TextInput {
 impl Row {
     fn hit(&self, x: Pixels) -> (usize, bool) {
         let x = self.left + x;
-        let mut index = self.line.closest_index_for_x(x);
-        // GPUI 0.3 compares the final glyph with the line end only for
-        // one-byte lines. Use the same midpoint rule as for inner glyphs.
-        if index == self.line.len && x < self.line.width {
-            if let Some(last) = self.line.runs.iter().rev().find_map(|r| r.glyphs.last()) {
-                if x - last.position.x <= self.line.width - x {
-                    index = last.index;
-                }
-            }
-        }
+        let index = crate::text_rows::closest_byte(&self.line, x);
         let at = (self.line_start + index).clamp(self.bytes.start, self.bytes.end);
         (at, at == self.bytes.end)
     }

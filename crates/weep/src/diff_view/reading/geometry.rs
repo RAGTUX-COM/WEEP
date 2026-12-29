@@ -132,7 +132,7 @@ struct Line {
 impl Line {
     fn hit(&self, x: Pixels) -> Hit {
         let byte = self.layout.line_layout_for_index(0).map_or(0, |line| {
-            line.unwrapped_layout.closest_index_for_x(x - self.origin)
+            crate::text_rows::closest_byte(&line.unwrapped_layout, x - self.origin)
         });
         Hit {
             row: self.row,
