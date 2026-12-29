@@ -391,7 +391,9 @@ impl Banner {
             .pr(px(m.banner_pad_right))
             .flex()
             .items_center()
-            .gap(px(m.banner_gap))
+            .flex_wrap()
+            .gap_x(px(m.banner_gap))
+            .gap_y(px(pad_y))
             .rounded(px(m.popup_radius))
             .border_1()
             .border_color(look.border)
@@ -407,21 +409,30 @@ impl Banner {
                     inset: false,
                 }])
             })
-            .when_some(self.icon, |d, (path, _)| {
-                d.child(icon(path, m.icon_size, look.text))
-            })
-            .child(div().min_w_0().flex_shrink(1.).child(self.text))
-            .when(!actions.is_empty(), |d| {
+            .child(
+                div()
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(m.banner_gap))
+                    .when_some(self.icon, |d, (path, _)| {
+                        d.child(icon(path, m.icon_size, look.text))
+                    })
+                    .child(div().min_w_0().child(self.text)),
+            )
+            .when(!actions.is_empty() || close.is_some(), |d| {
                 d.child(
                     div()
-                        .flex_shrink_0()
+                        .max_w_full()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(m.banner_button_gap))
-                        .children(actions),
+                        .gap_x(px(m.banner_button_gap))
+                        .gap_y(px(pad_y))
+                        .children(actions)
+                        .children(close),
                 )
             })
-            .when_some(close, |d, c| d.child(c))
             .into_any_element()
     }
 
