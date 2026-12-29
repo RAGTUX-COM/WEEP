@@ -25,7 +25,7 @@ fn similarity(a: &[&str], b: &[&str]) -> (usize, usize) {
     (prefix, suffix.max(shared))
 }
 
-pub(crate) fn pair(short: &[&str], long: &[&str]) -> Vec<usize> {
+pub(super) fn pair(short: &[&str], long: &[&str]) -> Vec<usize> {
     const MAX_PAIRS: usize = 256 * 1024;
     assert!(short.len() <= long.len());
     if short.is_empty() || short.len() == long.len() {

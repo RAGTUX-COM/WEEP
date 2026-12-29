@@ -3,7 +3,7 @@ use crate::theme::{Metrics, Theme};
 use crate::{editor, skin};
 use gpui::{fill, point, px, Bounds, Corners, Hsla, Pixels, Window};
 
-pub(crate) mod align;
+mod align;
 
 pub(crate) type WordSpan = (std::ops::Range<usize>, Tone);
 
@@ -37,6 +37,30 @@ impl Tone {
 
 pub(crate) type InlineWords = Vec<Vec<WordSpan>>;
 
+pub(crate) fn paired_words(old: &[&str], new: &[&str]) -> (Vec<usize>, (InlineWords, InlineWords)) {
+    if old.len() == new.len() {
+        return (Vec::new(), source_words(old, new));
+    }
+    let added = old.len() < new.len();
+    let (short, long) = if added { (old, new) } else { (new, old) };
+    let pairs = align::pair(short, long);
+    let mut before = Vec::with_capacity(old.len());
+    let mut after = Vec::with_capacity(new.len());
+    let mut matched = pairs.iter().copied().peekable();
+    for (j, line) in long.iter().enumerate() {
+        if matched.next_if_eq(&j).is_some() {
+            let (l, r) = word_spans(old[before.len()], new[after.len()]);
+            before.push(l);
+            after.push(r);
+        } else if added {
+            after.push(vec![(0..line.len(), Tone::Added)]);
+        } else {
+            before.push(vec![(0..line.len(), Tone::Deleted)]);
+        }
+    }
+    (pairs, (before, after))
+}
+
 pub(crate) fn source_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWords) {
     if old.is_empty() || new.is_empty() {
         return (vec![Vec::new(); old.len()], vec![Vec::new(); new.len()]);
@@ -49,9 +73,17 @@ pub(crate) fn source_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWo
         return (rows.clone(), rows);
     }
     let (a, b) = (old.join("\n"), new.join("\n"));
+    let (left, right) = word_spans(&a, &b);
+    let split = |text: &str, ranges: &[WordSpan]| {
+        weep_git::words::line_segments(text, ranges, |w| &w.0, |w, _, part| Some((part, w.1)))
+    };
+    (split(&a, &left), split(&b, &right))
+}
+
+fn word_spans(a: &str, b: &str) -> (Vec<WordSpan>, Vec<WordSpan>) {
     use weep_git::WordChange;
     use Tone::*;
-    let changes = weep_git::words::inline_diff(&a, &b);
+    let changes = weep_git::words::inline_diff(a, b);
     let horizontal = |s: &str| s.bytes().all(|c| matches!(c, b' ' | b'\t'));
     let spacing = |c: &WordChange| horizontal(&a[c.old.clone()]) && horizontal(&b[c.new.clone()]);
     let groups = changes.chunk_by(|first, last| {
@@ -73,10 +105,7 @@ pub(crate) fn source_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWo
         left.push((first.old.start..last.old.end, before));
         right.push((first.new.start..last.new.end, after));
     }
-    let split = |text: &str, ranges: &[WordSpan]| {
-        weep_git::words::line_segments(text, ranges, |w| &w.0, |w, _, part| Some((part, w.1)))
-    };
-    (split(&a, &left), split(&b, &right))
+    (left, right)
 }
 
 #[derive(Clone, Copy)]

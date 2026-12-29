@@ -1,43 +1,34 @@
-use super::{change_words, expanded_text, InlineWords, Side, Tone};
+use super::{InlineWords, Side};
 
-fn pad(short: &mut Vec<Option<Side>>, long: &[Option<Side>]) {
+pub(super) fn rows(
+    old: &mut Vec<Option<Side>>,
+    new: &mut Vec<Option<Side>>,
+) -> (InlineWords, InlineWords) {
     fn texts(sides: &[Option<Side>]) -> Vec<&str> {
         sides
             .iter()
             .map(|s| s.as_ref().map_or("", |s| s.text.as_ref()))
             .collect()
     }
-    let pairs = crate::diff_words::align::pair(&texts(short), &texts(long));
-    short.resize_with(long.len(), || None);
-    for (i, j) in pairs.into_iter().enumerate().rev() {
-        short.swap(i, j);
-    }
-}
-
-pub(super) fn rows(
-    old: &mut Vec<Option<Side>>,
-    new: &mut Vec<Option<Side>>,
-) -> (InlineWords, InlineWords) {
-    if old.len() < new.len() {
-        pad(old, new);
-    } else {
-        pad(new, old);
-    }
-    old.iter()
-        .zip(new.iter())
-        .map(|pair| match pair {
-            (Some(a), Some(b)) => {
-                let (mut l, mut r) = change_words(&[&a.text], &[&b.text]);
-                (l.pop().unwrap(), r.pop().unwrap())
+    let len = old.len().max(new.len());
+    let (pairs, (mut before, mut after)) =
+        crate::diff_words::paired_words(&texts(old), &texts(new));
+    for (sides, rows) in [(old, &mut before), (new, &mut after)] {
+        for (side, words) in sides.iter().zip(rows.iter_mut()) {
+            if let Some(side) = side {
+                crate::editor::expand_ranges(&side.text, words.iter_mut().map(|(r, _)| r));
             }
-            (None, Some(s)) => (vec![], vec![(0..expanded_text(&s.text).len(), Tone::Added)]),
-            (Some(s), None) => (
-                vec![(0..expanded_text(&s.text).len(), Tone::Deleted)],
-                vec![],
-            ),
-            (None, None) => (vec![], vec![]),
-        })
-        .unzip()
+        }
+        if sides.len() < len {
+            sides.resize_with(len, || None);
+            rows.resize_with(len, Vec::new);
+            for (i, &j) in pairs.iter().enumerate().rev() {
+                sides.swap(i, j);
+                rows.swap(i, j);
+            }
+        }
+    }
+    (before, after)
 }
 
 #[cfg(test)]
@@ -213,7 +204,7 @@ mod tests {
     #[test]
     fn several_gaps_preserve_tabs_and_the_last_line() {
         let old = "\tмука 1\n\tсоль 2\n";
-        let new = "вода\n\tмука 3\nсахар\n\tсоль 4\n";
+        let new = "вода\n\tмука 3\n\tсахар 7\n\tсоль 4\n";
         let rows = display(old, new, Skin::Fleet);
         assert_eq!(numbers(&rows), [(0, 1), (1, 2), (0, 3), (2, 4), (3, 5)]);
         let DiffRow::Pair {
@@ -228,5 +219,13 @@ mod tests {
         let start = "    мука ".len();
         assert_eq!(look.old_words, [(start..start + 1, Tone::Modified)]);
         assert_eq!(look.new_words, look.old_words);
+        let DiffRow::Pair {
+            look: Some(gap), ..
+        } = &rows[2]
+        else {
+            panic!("expected sugar")
+        };
+        assert_eq!(gap.new_words, [(0.."    сахар 7".len(), Tone::Added)]);
+        assert!(gap.old_words.is_empty());
     }
 }

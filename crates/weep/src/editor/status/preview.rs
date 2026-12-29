@@ -1,5 +1,5 @@
 use super::*;
-use crate::diff_words::{source_words, InlineWords, Radii, Tone, Word, WordSpan};
+use crate::diff_words::{paired_words, InlineWords, Radii, Tone, Word, WordSpan};
 
 pub(super) struct Preview {
     pub(super) current: Range<usize>,
@@ -21,12 +21,13 @@ impl Detail {
             let new = (h.row..h.row + h.rows)
                 .map(|r| rope.line(r).to_string())
                 .collect::<Vec<_>>();
-            source_words(
+            paired_words(
                 &h.old.iter().map(String::as_str).collect::<Vec<_>>(),
                 &new.iter()
                     .map(|s| s.strip_suffix('\n').unwrap_or(s))
                     .collect::<Vec<_>>(),
             )
+            .1
         } else {
             (Vec::new(), Vec::new())
         };
@@ -390,6 +391,27 @@ mod tests {
         map.rebuild(&buffer, None);
         assert_eq!(preview.extent(&map), px(48.)..px(72.));
         assert_eq!(map.top(map.display_row(2, 0)), px(88.));
+    }
+
+    #[test]
+    fn inserted_rows_keep_their_own_tone_and_source_bytes() {
+        let short = "\tмука 1\n\tсоль 2\n";
+        let long = "\tмука 3\n\tсахар 7\n\tсоль 4\n";
+        let start = "\tмука ".len();
+        let change = vec![(start..start + 1, Tone::Modified)];
+        for (old, new, added) in [(short, long, true), (long, short, false)] {
+            let (preview, _) = layout(old, new, 0);
+            let (edits, all, tone) = if added {
+                (&preview.detail.before, &preview.detail.after, Tone::Added)
+            } else {
+                (&preview.detail.after, &preview.detail.before, Tone::Deleted)
+            };
+            assert_eq!(edits, &[change.clone(), change.clone()]);
+            assert_eq!(all.len(), 3);
+            assert_eq!(all[0], change);
+            assert_eq!(all[1], [(0.."\tсахар 7".len(), tone)]);
+            assert_eq!(all[2], change);
+        }
     }
 
     #[test]
