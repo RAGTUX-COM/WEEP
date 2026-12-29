@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::list::{self, Move};
+use crate::theme::metrics::COMPLETION_MAX_ROWS;
 use gpui::{AnyElement, Hsla};
 use weep_lsp::lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, SignatureHelp};
 use weep_lsp::markup::Line;
@@ -60,9 +61,7 @@ pub struct CompletionPopup {
     filtered: Vec<Filtered>,
     selected: usize,
     scroll_top: usize,
-    /// The selection the Fleet skin's rows last scrolled to: they follow it
-    /// when it moves and stay where the wheel or the bar left them otherwise.
-    followed: Option<usize>,
+    followed: Option<(usize, usize)>,
     /// The wheel's pixels not yet a whole row.
     wheel: f32,
     /// The tui skin's list scroll: whole rows, the wheel included (rule 6).
@@ -85,12 +84,13 @@ impl CompletionPopup {
         Some(&self.candidates[row.ix])
     }
 
-    fn next_selection(&self, mv: Move, m: &Metrics) -> Option<usize> {
+    fn next_selection(&self, mv: Move) -> Option<usize> {
         let current = Some(self.selected);
         let len = self.filtered.len();
+        let rows = self.followed.map_or(COMPLETION_MAX_ROWS, |(_, rows)| rows);
         match mv {
             Move::Up | Move::Down => list::wrap(current, len, mv == Move::Down),
-            _ => list::step(current, len, mv, m.completion_max_rows as usize),
+            _ => list::step(current, len, mv, rows),
         }
     }
 
@@ -100,24 +100,32 @@ impl CompletionPopup {
         pane: Pixels,
         m: &Metrics,
     ) -> Option<CompletionPage> {
-        let total = self.filtered.len();
-        let rows = total.min(m.completion_max_rows as usize);
-        if rows == 0 {
+        if anchor.bottom() <= px(0.) || anchor.top() >= pane {
             return None;
         }
-        let height = px(rows as f32 * m.completion_row + 2. * m.completion_pad);
+        let total = self.filtered.len();
+        let limit = total.min(COMPLETION_MAX_ROWS);
+        let height_for = |rows| px(rows as f32 * m.completion_row + 2. * m.completion_pad);
         let gap = px(m.completion_gap_y);
-        let mut y = anchor.origin.y + anchor.size.height + gap;
-        if y + height > pane && anchor.origin.y - gap - height >= px(0.) {
-            y = anchor.origin.y - gap - height;
-        }
+        let above = anchor.top() - gap;
+        let below = pane - anchor.bottom() - gap;
+        let flip = below < height_for(limit) && above > below;
+        let room = if flip { above } else { below };
+        let rows = (1..=limit).rev().find(|&n| height_for(n) <= room)?;
+        let height = height_for(rows);
+        let y = if flip {
+            above - height
+        } else {
+            anchor.bottom() + gap
+        };
+        let current = (self.selected, rows);
+        let follow = self.followed.replace(current) != Some(current);
         self.scroll_top = completion_top(
             self.scroll_top,
-            (self.followed != Some(self.selected)).then_some(self.selected),
+            follow.then_some(self.selected),
             total,
             rows,
         );
-        self.followed = Some(self.selected);
         Some(CompletionPage { y, height, rows })
     }
 }
@@ -1007,7 +1015,7 @@ impl EditorView {
         let Some(popup) = self.smart.completion.as_mut() else {
             return false;
         };
-        let Some(next) = popup.next_selection(mv, cx.global::<Metrics>()) else {
+        let Some(next) = popup.next_selection(mv) else {
             return false;
         };
         popup.selected = next;
@@ -1620,7 +1628,18 @@ impl EditorView {
             let p = self.smart.completion.as_ref().expect("open");
             self.adjust_range(p.start..p.start, p.version, cx).start
         };
-        let anchor = self.char_bounds(start, true, window, cx);
+        self.sync_map(cx);
+        let caret = self.caret(cx);
+        let buffer = &self.document.read(cx).buffer;
+        let at = buffer.offset_to_point(caret);
+        if self.map.is_hidden(at.row) {
+            self.smart.completion = None;
+            return Vec::new();
+        }
+        let first = buffer.offset_to_point(start.min(buffer.len_chars()));
+        let same_row = self.map.display_row(first.row, first.column)
+            == self.map.display_row(at.row, at.column);
+        let anchor = self.char_bounds(if same_row { start } else { caret }, true, window, cx);
         let font_size = self.tm.font_size;
         let popup = self.smart.completion.as_mut().expect("open");
         let Some(CompletionPage {
@@ -1629,6 +1648,7 @@ impl EditorView {
             rows: max_rows,
         }) = popup.page(anchor, bounds.size.height, m)
         else {
+            self.smart.completion = None;
             return Vec::new();
         };
         let total = popup.filtered.len();
@@ -2748,7 +2768,7 @@ impl EditorView {
         let all_cols = crate::skin::Cell::fit(bounds.size.width, cell.w);
         let all_rows = crate::skin::Cell::fit(bounds.size.height, cell.h);
         let popup = self.smart.completion.as_mut().expect("open");
-        let max_rows = (m.completion_max_rows as usize).max(1);
+        let max_rows = COMPLETION_MAX_ROWS;
         let shown = popup.filtered.len().min(max_rows);
         let total = popup.filtered.len();
         // Whole rows: the selection is revealed when it moves, and the wheel
@@ -3541,13 +3561,13 @@ mod completion_scroll_tests {
         let mut popup = long_list();
         let m = Metrics::at(1.5);
         popup.page(cell_at(100.), px(360.), &m).unwrap();
-        assert_eq!(popup.next_selection(Move::PageDown, &m), Some(5));
+        assert_eq!(popup.next_selection(Move::PageDown), Some(5));
         popup.selected = 9;
-        assert_eq!(popup.next_selection(Move::PageUp, &m), Some(4));
+        assert_eq!(popup.next_selection(Move::PageUp), Some(4));
         popup.selected = 0;
         popup.page(cell_at(0.), px(90.), &m).unwrap();
-        assert_eq!(popup.next_selection(Move::PageUp, &m), Some(0));
-        assert_eq!(popup.next_selection(Move::Up, &m), Some(19));
+        assert_eq!(popup.next_selection(Move::PageUp), Some(0));
+        assert_eq!(popup.next_selection(Move::Up), Some(19));
     }
 
     #[test]

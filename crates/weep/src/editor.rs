@@ -7260,6 +7260,7 @@ impl Element for EditorElement {
                     editor.restart_blink(cx);
                 }
             }
+            let popup_view = (editor.last_bounds.size, editor.scroll_x, editor.scroll_y);
             editor.last_bounds = bounds;
             editor.page_height = bounds.size.height.min(viewport.size.height);
             if editor.center_pending && bounds.size.height > px(0.) {
@@ -7273,7 +7274,8 @@ impl Element for EditorElement {
             let max = editor.max_scroll_y(cx);
             // A wheel notch's glide moves on by this frame's time, and asks
             // for the next while it is under way.
-            if editor.wheel_advance(max, cx) {
+            let gliding = editor.wheel_advance(max, cx);
+            if gliding {
                 window.request_animation_frame();
             }
             if editor.scroll_y > max {
@@ -7293,6 +7295,12 @@ impl Element for EditorElement {
                 let row = (editor.scroll_y / px(cell.h)).round().min(max_rows);
                 editor.scroll_y = px(cell.h) * row.max(0.);
                 editor.scroll_x = px(snap_to(f32::from(editor.scroll_x), cell.w));
+            }
+            if !gliding
+                && editor.smart.any_popup()
+                && popup_view != (bounds.size, editor.scroll_x, editor.scroll_y)
+            {
+                crate::skin::redraw(window);
             }
             let (cursor, selections) = editor.with_buffer(cx, |c, b| {
                 (

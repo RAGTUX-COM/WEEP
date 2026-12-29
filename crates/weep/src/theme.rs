@@ -766,7 +766,7 @@ pub mod metrics {
     /// against Fleet's (ink 14 in, title 24 under the card's top).
     pub const COMPLETION_WIDTH: f32 = 397.33;
     pub const COMPLETION_ROW: f32 = 24.;
-    pub const COMPLETION_MAX_ROWS: f32 = 10.;
+    pub const COMPLETION_MAX_ROWS: usize = 10;
     pub const COMPLETION_PAD: f32 = 4.67;
     pub const COMPLETION_ICON_X: f32 = 8.67;
     pub const COMPLETION_ICON: f32 = 16.;
@@ -2585,7 +2585,6 @@ scaled_metrics!(
     quick_fix_preview_number_gap = QUICK_FIX_PREVIEW_NUMBER_GAP,
     completion_width = COMPLETION_WIDTH,
     completion_row = COMPLETION_ROW,
-    completion_max_rows = COMPLETION_MAX_ROWS,
     completion_pad = COMPLETION_PAD,
     completion_icon_x = COMPLETION_ICON_X,
     completion_icon = COMPLETION_ICON,
