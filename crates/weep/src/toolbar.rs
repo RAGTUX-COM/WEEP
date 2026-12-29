@@ -93,6 +93,16 @@ pub fn icon_button(
     theme: &Theme,
     m: &Metrics,
 ) -> Stateful<Div> {
+    // Above the caption's drag area, so a click is the button's.
+    inline_button(id, icon_path, theme, m).occlude()
+}
+
+pub(crate) fn inline_button(
+    id: impl Into<ElementId>,
+    icon_path: &str,
+    theme: &Theme,
+    m: &Metrics,
+) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(m.toolbar_button))
@@ -102,8 +112,6 @@ pub fn icon_button(
         .justify_center()
         .rounded(px(4. * m.zoom))
         .cursor_pointer()
-        // Above the caption's drag area, so a click is the button's.
-        .occlude()
         .hover(|s| s.bg(theme.ghost_hovered))
         .active(|s| s.bg(theme.ghost_pressed))
         .child(icon(icon_path, m.icon_size, theme.icon_primary))

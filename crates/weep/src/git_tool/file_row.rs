@@ -95,7 +95,7 @@ impl GitTool {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let button = |id: &'static str, image, label: &'static str| {
-            crate::toolbar::icon_button(
+            crate::toolbar::inline_button(
                 ElementId::NamedInteger(id.into(), ix as u64),
                 image,
                 theme,
@@ -111,18 +111,21 @@ impl GitTool {
             .mr(px(m.git_rows_gap));
         if compact {
             let path = entry.path.clone();
+            let anchor = crate::list::Anchor::default();
             return actions.child(
                 button(
                     "git-file-actions",
                     "expui/general/moreHorizontal",
                     "File Actions",
                 )
+                .relative()
+                .child(anchor.child())
                 .on_click(cx.listener(
                     move |_, event: &gpui::ClickEvent, _, cx| {
                         cx.stop_propagation();
                         cx.emit(GitToolEvent::FileMenu {
                             path: path.clone(),
-                            at: event.position().into(),
+                            at: anchor.menu(event.position()),
                         });
                     },
                 )),
