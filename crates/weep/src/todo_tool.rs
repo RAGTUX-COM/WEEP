@@ -39,9 +39,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use weep_search::todo::{
-    comment_spans, put_file, scan, scan_file, CommentMarks, Comments, ScanOptions, TodoPatterns,
+    comment_spans, put_file, scan, CommentMarks, Comments, ScanOptions, TodoPatterns,
 };
 use weep_search::{counter, FileMatches};
+use weep_text::Rope;
 
 /// How long an open file rests after an edit before it is scanned again
 /// (estimate, `docs/fleet-probe.md`, "M12: the TODO tool").
@@ -69,14 +70,13 @@ pub fn comments_of(path: &Path, text: &str) -> Comments {
 }
 
 /// The patterns and the walk's options the settings give for `root`.
-fn settings_for(root: &Path, cx: &App) -> (Result<TodoPatterns, String>, ScanOptions) {
+fn settings_for(root: &Path, cx: &App) -> (Option<Vec<String>>, ScanOptions) {
     let settings = crate::settings::for_root(cx, root);
-    let patterns = TodoPatterns::from_setting(settings.weep_todo_patterns().as_deref());
     let options = ScanOptions {
         exclude: settings.files_exclude(),
         search_big_files: settings.ff_search_in_big_unindexed_files(),
     };
-    (patterns, options)
+    (settings.weep_todo_patterns(), options)
 }
 
 // The built-in patterns include the rest of the comment. Select just
@@ -102,14 +102,14 @@ pub struct TodoTool {
     files: Vec<FileMatches>,
     total: usize,
     /// The patterns of the last scan, for one file's rescan.
-    patterns: Option<TodoPatterns>,
+    patterns: Option<Arc<TodoPatterns>>,
+    options: Arc<ScanOptions>,
     /// `weep.todo.patterns` as last read, to notice a change.
     setting: Option<Vec<String>>,
     /// The first scan was asked for (the tool was drawn).
     started: bool,
-    /// A scan has landed: before that the tool shows no empty state.
-    scanned: bool,
-    scanning: bool,
+    /// Results from documents edited after a full scan took its snapshot.
+    during_scan: Option<HashMap<PathBuf, Option<FileMatches>>>,
     error: Option<String>,
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -152,10 +152,12 @@ fn nothing(cx: &mut Context<TodoTool>) -> EmptyState {
 
 impl TodoTool {
     pub fn new(root: PathBuf, overrides: Overrides, cx: &mut Context<Self>) -> Self {
-        // A change of `weep.todo.patterns` scans again (once scanned).
         cx.observe_global::<crate::settings::AppSettings>(|this, cx| {
-            let setting = crate::settings::for_root(cx, &this.root).weep_todo_patterns();
-            if setting != this.setting && this.scanned {
+            if !this.started {
+                return;
+            }
+            let (setting, options) = settings_for(&this.root, cx);
+            if setting != this.setting || options != *this.options {
                 this.refresh(cx);
             }
         })
@@ -168,8 +170,8 @@ impl TodoTool {
             patterns: None,
             setting: None,
             started: false,
-            scanned: false,
-            scanning: false,
+            during_scan: None,
+            options: Arc::default(),
             error: None,
             generation: 0,
             cancel: Arc::default(),
@@ -186,9 +188,8 @@ impl TodoTool {
         &self.shell
     }
 
-    /// Whether a scan has run (the tool follows edits only then).
-    pub fn is_scanned(&self) -> bool {
-        self.scanned
+    pub fn started(&self) -> bool {
+        self.started
     }
 
     /// Scans the whole workspace again; one still running is cancelled.
@@ -199,17 +200,18 @@ impl TodoTool {
         self.rescans.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
-        self.setting = crate::settings::for_root(cx, &self.root).weep_todo_patterns();
-        let (patterns, options) = settings_for(&self.root, cx);
-        let patterns = match patterns {
-            Ok(p) => p,
+        let (setting, options) = settings_for(&self.root, cx);
+        self.setting = setting;
+        let options = Arc::new(options);
+        self.options = options.clone();
+        let patterns = match TodoPatterns::from_setting(self.setting.as_deref()) {
+            Ok(p) => Arc::new(p),
             Err(message) => {
                 self.error = Some(message);
                 self.files.clear();
                 self.total = 0;
                 self.patterns = None;
-                self.scanning = false;
-                self.scanned = true;
+                self.during_scan = None;
                 self.tree.rows.clear();
                 self.reveal_row = None;
                 cx.notify();
@@ -218,7 +220,7 @@ impl TodoTool {
         };
         self.error = None;
         self.patterns = Some(patterns.clone());
-        self.scanning = true;
+        self.during_scan = Some(HashMap::new());
         let root = self.root.clone();
         let overrides = (self.overrides)(cx);
         let generation = self.generation;
@@ -239,14 +241,17 @@ impl TodoTool {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let Some(files) = found else { return };
+                let Some(mut files) = found else { return };
                 if this.generation != generation {
                     return;
                 }
                 let location = this.tree.location(&this.files);
+                if let Some(changes) = this.during_scan.take() {
+                    for (path, found) in changes {
+                        put_file(&mut files, &path, found);
+                    }
+                }
                 this.files = files;
-                this.scanning = false;
-                this.scanned = true;
                 this.rebuild(location);
                 cx.notify();
             });
@@ -257,8 +262,8 @@ impl TodoTool {
 
     /// An open file was edited or saved: it alone is scanned again once
     /// its edits rest, with `text` (its document's).
-    pub fn file_changed(&mut self, path: PathBuf, text: String, cx: &mut Context<Self>) {
-        if !self.scanned || !path.starts_with(&self.root) {
+    pub fn file_changed(&mut self, path: PathBuf, text: Rope, cx: &mut Context<Self>) {
+        if !path.starts_with(&self.root) {
             return;
         }
         let Some(patterns) = self.patterns.clone() else {
@@ -267,6 +272,8 @@ impl TodoTool {
         let generation = self.generation;
         let defaults = self.setting.is_none();
         let key = path.clone();
+        let root = self.root.clone();
+        let options = self.options.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(RESCAN_MS))
@@ -274,15 +281,24 @@ impl TodoTool {
             let scanned = path.clone();
             let found = cx
                 .background_spawn(async move {
-                    let mut file = scan_file(&patterns, &path, &text, &comments_of);
+                    let mut file = options.scan_open(
+                        &root,
+                        &patterns,
+                        &path,
+                        || text.to_string(),
+                        &comments_of,
+                    );
                     mark_tasks(&mut file, defaults);
                     file
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.rescans.remove(&scanned);
-                // A whole scan since reads the file itself.
                 if this.generation != generation {
+                    return;
+                }
+                this.rescans.remove(&scanned);
+                if let Some(changes) = &mut this.during_scan {
+                    changes.insert(scanned, found);
                     return;
                 }
                 let location = this.tree.location(&this.files);
@@ -348,7 +364,7 @@ impl TodoTool {
         if let Some(err) = &self.error {
             return (err.clone().into(), theme.text_dangerous);
         }
-        if self.scanning {
+        if self.during_scan.is_some() {
             return ("Scanning…".into(), theme.line_number);
         }
         (
@@ -404,7 +420,7 @@ impl Render for TodoTool {
             self.refresh(cx);
         }
         let root = crate::list::keys(self.shell.list_root("TodoTool", cx), cx);
-        let empty = self.scanned && !self.scanning && self.error.is_none() && self.files.is_empty();
+        let empty = self.during_scan.is_none() && self.error.is_none() && self.files.is_empty();
         if empty {
             let state = self.shell.empty(nothing(cx), cx);
             return root.child(state);
@@ -442,7 +458,7 @@ impl TodoTool {
                 m.icon_size,
                 theme.icon_primary,
             ));
-        let compact = (self.error.is_none() && !self.scanning).then(|| {
+        let compact = (self.error.is_none() && self.during_scan.is_none()).then(|| {
             let noun = if self.total == 1 { "result" } else { "results" };
             SharedString::from(format!("{} {noun}", self.total))
         });
@@ -628,7 +644,8 @@ mod tests {
         let path = Path::new("x.rs");
         let text = "/* Январь: FiXmE — include the store. */ let n = 1; // Todo: count\n";
         let selected = |patterns, defaults| {
-            let mut file = scan_file(&patterns, path, text, &comments_of).unwrap();
+            let mut file =
+                weep_search::todo::scan_file(&patterns, path, text, &comments_of).unwrap();
             mark_tasks([&mut file], defaults);
             let line = &file.lines[0];
             line.ranges

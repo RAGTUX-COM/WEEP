@@ -48,13 +48,13 @@ impl Workspace {
             if !matches!(event, DocumentEvent::Changed | DocumentEvent::Saved) {
                 return;
             }
-            if !this.todo.tool.read(cx).is_scanned() {
+            if !this.todo.tool.read(cx).started() {
                 return;
             }
             let (path, text) = {
                 let doc = doc.read(cx);
                 let Some(path) = doc.path.clone() else { return };
-                (path, doc.buffer.text())
+                (path, doc.buffer.rope().clone())
             };
             this.todo
                 .tool
@@ -65,7 +65,7 @@ impl Workspace {
 
     /// Files came or went: the whole workspace again, once scanned.
     pub(super) fn todo_files_changed(&mut self, cx: &mut Context<Self>) {
-        if self.todo.tool.read(cx).is_scanned() {
+        if self.todo.tool.read(cx).started() {
             self.todo_refresh_later(cx);
         }
     }

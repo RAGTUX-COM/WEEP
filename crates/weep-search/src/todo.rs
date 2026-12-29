@@ -19,7 +19,7 @@
 //!   is the one-file rescan after an edit or a save, and [`put_file`]
 //!   lays its result into the list in path order.
 
-use crate::files::sorted_files;
+use crate::files::{listed_file, sorted_files};
 use crate::grep::{read_text, FileMatches, LineMatch};
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
@@ -318,12 +318,28 @@ pub fn todo_spans(patterns: &TodoPatterns, text: &str, comments: &Comments) -> V
 }
 
 /// How a scan reads the workspace: Search's walk options.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanOptions {
     /// `files.exclude`.
     pub exclude: Vec<String>,
     /// `ff.searchInBigUnindexedFiles`.
     pub search_big_files: bool,
+}
+
+impl ScanOptions {
+    /// Apply the workspace walk's rules before reading an edited buffer.
+    pub fn scan_open(
+        &self,
+        root: &Path,
+        patterns: &TodoPatterns,
+        path: &Path,
+        text: impl Fn() -> String,
+        comments: &dyn Fn(&Path, &str) -> Comments,
+    ) -> Option<FileMatches> {
+        let file = listed_file(root, &self.exclude, path)?;
+        let text = read_text(&file, self.search_big_files, &|_| Some(text()))?;
+        scan_file(patterns, path, &text, comments)
+    }
 }
 
 /// One file's TODOs: `None` when it has none. `comments` is asked only
@@ -584,6 +600,19 @@ mod tests {
         let found = scan(root, &p, &options, &open, &comments, &|| false).unwrap();
         let paths: Vec<_> = found.iter().map(|f| f.path.clone()).collect();
         assert_eq!(paths, [root.join("src/a.rs"), root.join("src/b.rs")]);
+        let edited = |name: &str| {
+            options.scan_open(
+                root,
+                &p,
+                &root.join(name),
+                || "// TODO unsaved".into(),
+                &comments,
+            )
+        };
+        assert_eq!(edited("src/b.rs").unwrap().lines[0].text, "// TODO unsaved");
+        for ignored in ["target/x.rs", "notes.txt", ".git/TODO", "deleted.rs"] {
+            assert!(edited(ignored).is_none(), "{ignored}");
+        }
         // Cancelled.
         assert!(scan(root, &p, &options, &|_| None, &comments, &|| true).is_none());
         // One file.
