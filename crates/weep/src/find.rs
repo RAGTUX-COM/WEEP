@@ -638,7 +638,11 @@ impl FindBar {
 
     /// Space on a focused button: what a click does.
     fn on_press(&mut self, _: &FindBarPress, window: &mut Window, cx: &mut Context<Self>) {
-        match self.button {
+        self.press(self.button, window, cx);
+    }
+
+    fn press(&mut self, button: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        match button {
             Stop::Prev => self.step(false, cx),
             Stop::Next => self.step(true, cx),
             Stop::Case => self.toggle(Toggle::Case, cx),
@@ -672,19 +676,23 @@ impl FindBar {
             .on_action(cx.listener(Self::on_cancel))
     }
 
-    pub fn counter_text(&self) -> Option<SharedString> {
-        if let Some(error) = &self.error {
-            return Some(error.clone().into());
+    fn tally(&self) -> (Option<usize>, usize) {
+        match self.host {
+            Host::Editor => (self.current, self.matches.len()),
+            Host::Terminal | Host::Diff => self.tally,
         }
-        let tally = if self.host != Host::Editor {
-            self.tally
-        } else {
-            (self.current, self.matches.len())
-        };
-        match tally {
-            (_, 0) => None,
-            (Some(i), n) => Some(format!("{}/{}", i + 1, n).into()),
-            (None, n) => Some(format!("{n}").into()),
+    }
+
+    fn counter(&self, cx: &App, normal: Hsla) -> (Option<SharedString>, Hsla) {
+        let danger = cx.global::<Theme>().text_dangerous;
+        if let Some(error) = &self.error {
+            return (Some(error.clone().into()), danger);
+        }
+        match self.tally() {
+            (_, 0) if self.find.read(cx).is_empty() => (None, normal),
+            (_, 0) => (Some("0/0".into()), danger),
+            (Some(i), n) => (Some(format!("{}/{}", i + 1, n).into()), normal),
+            (None, n) => (Some(format!("{n}").into()), normal),
         }
     }
 }
@@ -768,27 +776,20 @@ enum Stop {
     Chevron,
 }
 
-/// A 16 px ghost icon button inside the field; `focused` draws the focus
-/// ring 2 outside it (`FIND_BAR_FOCUS_RING`).
-fn ghost_icon(
-    id: impl Into<ElementId>,
+fn bar_icon(
+    id: &'static str,
     path: &'static str,
+    stop: Stop,
     focused: bool,
+    enabled: bool,
     theme: &Theme,
     m: &Metrics,
 ) -> Stateful<Div> {
-    ghost_icon_in(id, path, theme.icon_primary, focused, theme, m)
-}
-
-/// `ghost_icon` with the icon in `color`.
-fn ghost_icon_in(
-    id: impl Into<ElementId>,
-    path: &'static str,
-    color: Hsla,
-    focused: bool,
-    theme: &Theme,
-    m: &Metrics,
-) -> Stateful<Div> {
+    let color = match stop {
+        _ if !enabled => theme.text_disabled,
+        Stop::Chevron => theme.icon_secondary,
+        _ => theme.icon_primary,
+    };
     let inset = (m.find_bar_focus_ring - m.icon_size) / 2.;
     div()
         .id(id)
@@ -799,9 +800,11 @@ fn ghost_icon_in(
         .items_center()
         .justify_center()
         .rounded(px(3. * m.zoom))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme.ghost_hovered))
-        .active(|s| s.bg(theme.ghost_pressed))
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(theme.ghost_hovered))
+                .active(|s| s.bg(theme.ghost_pressed))
+        })
         .child(icon(path, m.icon_size, color))
         .when(focused, |d| {
             d.child(
@@ -968,18 +971,21 @@ impl FindBar {
         // Fleet keeps the find field's focus border while a button inside it
         // holds the focus; the chevron sits outside the field.
         let find_frame_focused = find_focused || ring.is_some_and(|b| b != Stop::Chevron);
-        let counter = self.counter_text();
-        // `text.tertiary`: Fleet's "1/8" peaks at `#5E5E60` on the Mac where
-        // `text.secondary` text peaks at `#858687` (seventeenth pass).
-        let counter_color = if self.error.is_some() {
-            theme.text_dangerous
-        } else {
-            theme.text_tertiary
-        };
+        let (counter, counter_color) = self.counter(cx, theme.text_tertiary);
+        let has_matches = self.tally().1 > 0;
         let toggle =
             |id: &'static str, glyph: &'static str, on: bool, which: Toggle, stop: Stop| {
                 let entity = entity.clone();
+                let hint = match which {
+                    Toggle::Case => "Match Case",
+                    Toggle::Word => "Match Words",
+                    Toggle::Regex => "Use Regex",
+                };
                 crate::search_tool::toggle_button(id, glyph, on, &theme, &m)
+                    .tooltip(Tooltip::text(hint))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default()
+                    })
                     .when(ring == Some(stop), |d| {
                         d.border_color(if on {
                             theme.toggle_on_focus_border
@@ -1001,61 +1007,42 @@ impl FindBar {
         let field_width = layout
             .as_ref()
             .map_or(m.find_bar_detached_width, |l| l.width);
+        let button = |id, path, stop, tip: &'static str| {
+            let enabled = has_matches || !matches!(stop, Stop::Prev | Stop::Next);
+            let entity = entity.clone();
+            bar_icon(id, path, stop, ring == Some(stop), enabled, &theme, &m)
+                .tooltip(Tooltip::text(tip))
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
+                .when(enabled, |d| {
+                    d.on_click(move |_, window, cx| {
+                        entity.update(cx, |bar, cx| bar.press(stop, window, cx))
+                    })
+                })
+        };
         let chevron = (self.host == Host::Editor).then(|| {
-            let entity = entity.clone();
-            // `icon.secondary`, dimmer than the field's buttons (M10 pass, `find-tab`).
-            ghost_icon_in(
-                "find-toggle-replace",
-                if self.replace_shown {
-                    "expui/general/chevronDown"
-                } else {
-                    "expui/general/chevronRight"
-                },
-                theme.icon_secondary,
-                ring == Some(Stop::Chevron),
-                &theme,
-                &m,
-            )
-            .mr(px(m.find_bar_chevron_gap))
-            .on_click(move |_, window, cx| {
-                entity.update(cx, |this, cx| this.toggle_replace(window, cx))
-            })
+            let path = if self.replace_shown {
+                "expui/general/chevronDown"
+            } else {
+                "expui/general/chevronRight"
+            };
+            button("find-toggle-replace", path, Stop::Chevron, "Toggle Replace")
+                .mr(px(m.find_bar_chevron_gap))
         });
-        let up = {
-            let entity = entity.clone();
-            ghost_icon(
-                "find-prev",
-                "weep/arrow-up",
-                ring == Some(Stop::Prev),
-                &theme,
-                &m,
-            )
-            .tooltip(Tooltip::text("Previous Occurrence"))
-            .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.step(false, cx)))
-        };
-        let down = {
-            let entity = entity.clone();
-            ghost_icon(
-                "find-next",
-                "weep/arrow-down",
-                ring == Some(Stop::Next),
-                &theme,
-                &m,
-            )
-            .tooltip(Tooltip::text("Next Occurrence"))
-            .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.step(true, cx)))
-        };
-        let close = {
-            let entity = entity.clone();
-            ghost_icon(
-                "find-close",
-                "expui/general/close",
-                ring == Some(Stop::Close),
-                &theme,
-                &m,
-            )
-            .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.close(cx)))
-        };
+        let up = button(
+            "find-prev",
+            "weep/arrow-up",
+            Stop::Prev,
+            "Previous Occurrence",
+        );
+        let down = button(
+            "find-next",
+            "weep/arrow-down",
+            Stop::Next,
+            "Next Occurrence",
+        );
+        let close = button("find-close", "expui/general/close", Stop::Close, "Close");
         let input = self.query_field(cx).flex_1();
         let query = |row: Div| {
             row.child(input).children(counter.map(|c| {
@@ -1174,8 +1161,12 @@ impl FindBar {
             .items_start()
             .children(chevron.map(|c| c.mt(px((m.find_bar_height - m.icon_size) / 2.))))
             .child(pair(field, query(row()), buttons(row())));
-        let text_button =
-            |id: &'static str, label: &'static str, on_click: Box<dyn Fn(&mut App)>| {
+        let replace_row = self.replace_shown.then(|| {
+            let button = |id: &'static str,
+                          label: &'static str,
+                          enabled,
+                          action: fn(&mut Self, &mut Context<Self>)| {
+                let entity = entity.clone();
                 div()
                     .id(id)
                     .h(px(m.button_height))
@@ -1184,33 +1175,36 @@ impl FindBar {
                     .flex()
                     .items_center()
                     .rounded(px(m.button_radius))
-                    .cursor_pointer()
-                    .text_color(theme.button_secondary_text)
-                    // Semibold, as Fleet's (M10 pass, `find-tab`: 1884 lit device px
-                    // against WEEP's 1588 in regular).
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .hover(|s| s.bg(theme.ghost_hovered))
-                    .active(|s| s.bg(theme.ghost_pressed))
-                    .on_click(move |_, _, cx| on_click(cx))
+                    .text_color(theme.button_secondary_text_disabled)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default()
+                    })
+                    .when(enabled, |d| {
+                        d.cursor_pointer()
+                            .text_color(theme.button_secondary_text)
+                            .hover(|s| s.bg(theme.ghost_hovered))
+                            .active(|s| s.bg(theme.ghost_pressed))
+                            .on_click(move |_, _, cx| entity.update(cx, action))
+                    })
                     .child(label)
             };
-        let replace_row = self.replace_shown.then(|| {
-            let one = entity.clone();
-            let all = entity.clone();
             let frame = frame(replace_focused, field_width, window, &theme, &m)
                 .mt(px(m.find_bar_row_gap))
                 .pl(px(m.find_bar_pad_left))
                 .pr(px(m.find_bar_pad_right - m.find_bar_replace_button_pad_x));
             let buttons = row()
-                .child(text_button(
+                .child(button(
                     "replace-one",
                     "Replace",
-                    Box::new(move |cx| one.update(cx, |this, cx| this.replace_one(cx))),
+                    self.current.is_some(),
+                    Self::replace_one,
                 ))
-                .child(text_button(
+                .child(button(
                     "replace-all",
                     "Replace All",
-                    Box::new(move |cx| all.update(cx, |this, cx| this.replace_all(cx))),
+                    has_matches,
+                    Self::replace_all,
                 ));
             pair(
                 frame,
@@ -1295,14 +1289,8 @@ impl FindBar {
         let entity = cx.entity();
         let find_focused = self.find.read(cx).is_focused(window);
         let replace_focused = self.replace.read(cx).is_focused(window);
-        let empty_query = self.find.read(cx).is_empty();
-        let (counter, counter_color) = match self.counter_text() {
-            Some(c) if self.error.is_some() => (c, theme.text_dangerous),
-            Some(c) => (c, theme.text_secondary),
-            None if !empty_query => ("0/0".into(), theme.text_dangerous),
-            None => ("".into(), theme.text_secondary),
-        };
-        let counter = skin::fit_text(&counter, 24);
+        let (counter, counter_color) = self.counter(cx, theme.text_secondary);
+        let counter = skin::fit_text(counter.as_deref().unwrap_or_default(), 24);
         let toggle = |label: &'static str, on: bool, which: Option<Toggle>, ix: u64| {
             let entity = entity.clone();
             tui_toggle(
