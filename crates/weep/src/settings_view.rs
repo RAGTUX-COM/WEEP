@@ -218,6 +218,15 @@ fn found(query: &str, section: &str, title: Option<&str>, label: &str) -> bool {
         || search_match(query, section).is_some()
 }
 
+fn selection_top(anchors: &HashMap<TreeRow, f32>, row: TreeRow, lead: f32, max: f32) -> f32 {
+    let y = anchors.get(&row).copied().unwrap_or_default();
+    match row {
+        TreeRow::Section(_) => y,
+        TreeRow::Group(..) => y - lead,
+    }
+    .clamp(0., max)
+}
+
 /// The page list's row for a page scrolled to `at`: the last of `starts`
 /// (each listed row with where its part of the page begins, in the page's
 /// order) at or above it, the first while the page is above them all.
@@ -526,10 +535,8 @@ pub struct SettingsView {
     anchors: Rc<std::cell::RefCell<HashMap<TreeRow, f32>>>,
     content_scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
-    /// The page's scroll the selected row was last taken from, or set by:
-    /// the selection follows the page once it is elsewhere (WEEP's own;
-    /// Fleet's list was not seen to follow), in pixels and in tui rows.
-    scroll_seen: f32,
+    /// None while a link or tree selection awaits the page's measured positions.
+    scroll_seen: Option<f32>,
     tui_seen: usize,
     /// The section the page was last in: scrolled into another, that one's
     /// groups show in the list again (`entered`).
@@ -666,7 +673,7 @@ impl SettingsView {
             anchors: Default::default(),
             content_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
-            scroll_seen: 0.,
+            scroll_seen: Some(0.),
             tui_seen: 0,
             page_section: Some(0),
             focus_handle: cx.focus_handle(),
@@ -713,7 +720,7 @@ impl SettingsView {
         self.collapsed.clear();
         self.content_scroll.set_offset(point(px(0.), px(0.)));
         self.tree_scroll.set_offset(point(px(0.), px(0.)));
-        self.scroll_seen = 0.;
+        self.scroll_seen = Some(0.);
         self.tui_seen = 0;
         self.page_section = Some(0);
         self.tui_scroll.reset();
@@ -743,7 +750,7 @@ impl SettingsView {
         self.dropdown = None;
         self.content_scroll.set_offset(point(px(0.), px(0.)));
         self.tree_scroll.set_offset(point(px(0.), px(0.)));
-        self.scroll_seen = 0.;
+        self.scroll_seen = Some(0.);
         self.tui_seen = 0;
         self.page_section = Some(self.selected.section());
         self.tui_scroll.reset();
@@ -1066,36 +1073,6 @@ impl SettingsView {
         self.scope_count(self.scope)
     }
 
-    /// An item's height in its card, a description taken as one line
-    /// (what the page lays out replaces it, `anchors`): a row; a check
-    /// box's description `SETTINGS_CHECK_DESCRIPTION_TOP` under its label's
-    /// line and `SETTINGS_CHECK_DESCRIPTION_BOTTOM` over the next row (at
-    /// the card's end, `card_end`); another control's description under
-    /// its row; a sub-heading's line over it.
-    fn item_height(item: &Item, m: &Metrics) -> f32 {
-        let heading = if item.heading.is_some() {
-            m.settings_heading_height
-        } else {
-            0.
-        };
-        let body = match (item.description, item.kind) {
-            (None, _) => m.settings_row,
-            (Some(_), Kind::Checkbox) => {
-                (m.settings_row + m.settings_label_line) / 2.
-                    + m.settings_check_description_top
-                    + m.settings_description_line
-                    + m.settings_check_description_bottom
-            }
-            (Some(_), _) => {
-                m.settings_row
-                    + m.settings_row_description_top
-                    + m.settings_description_line
-                    + m.settings_row_description_bottom
-            }
-        };
-        heading + body
-    }
-
     /// The card's padding under its last row: less after a check box's
     /// description, which ends the card 11 under its line (Fleet's General
     /// card ending on Vim emulation's) where it leaves 8.5 before another
@@ -1116,53 +1093,6 @@ impl SettingsView {
             }
     }
 
-    /// Where a listed row's part of the page starts: a section's block, a
-    /// group's title. As the page was laid out in the last frame, else as
-    /// counted from the metrics.
-    fn start_of(&self, row: TreeRow, m: &Metrics) -> f32 {
-        if let Some(y) = self.anchors.borrow().get(&row) {
-            return *y;
-        }
-        let mut y = m.settings_content_top;
-        let gap = self.card_gap(m);
-        for (s, section) in self.sections().iter().enumerate() {
-            if self.section_count(s) == 0 {
-                continue;
-            }
-            if row == TreeRow::Section(s) {
-                return y;
-            }
-            y += m.settings_title_top + m.settings_title_line + m.settings_title_gap;
-            y += m.settings_card_pad;
-            let mut first = true;
-            for (g, group) in section.groups.iter().enumerate() {
-                if self.group_count(s, g) == 0 {
-                    continue;
-                }
-                if group.title.is_some() {
-                    if first {
-                        first = false;
-                    } else {
-                        y += m.settings_group_spacer;
-                    }
-                    if row == TreeRow::Group(s, g) {
-                        return y + m.settings_group_top;
-                    }
-                    y += m.settings_group_top + m.settings_group_title_line + m.settings_group_gap;
-                }
-                for item in group
-                    .items
-                    .iter()
-                    .filter(|i| self.matches(section, group, i))
-                {
-                    y += Self::item_height(item, m);
-                }
-            }
-            y += self.card_end(section, m) + gap;
-        }
-        y
-    }
-
     /// The gap under a card: less while searching (Fleet: 65 from a card's
     /// bottom to the next card's top, 55 in a search's results).
     fn card_gap(&self, m: &Metrics) -> f32 {
@@ -1170,18 +1100,6 @@ impl SettingsView {
             m.settings_card_gap
         } else {
             m.settings_card_gap_search
-        }
-    }
-
-    /// Where the page scrolls to for a listed row: a section from its
-    /// block's top, the first one too (Fleet's General title 222.5 in the
-    /// window after a click on it, the polish pass), a group with its title
-    /// `SETTINGS_GROUP_SCROLL_LEAD` under the view's top (Fleet's group
-    /// title ink 26 under the separator).
-    fn offset_of(&self, row: TreeRow, m: &Metrics) -> f32 {
-        match row {
-            TreeRow::Section(_) => self.start_of(row, m),
-            TreeRow::Group(..) => (self.start_of(row, m) - m.settings_group_scroll_lead).max(0.),
         }
     }
 
@@ -1205,17 +1123,12 @@ impl SettingsView {
         }
     }
 
-    /// Selects the section titled `title` in the page list without
-    /// scrolling the page: Fleet's gear row "Configure Workspace..."
-    /// selects Toolchains and leaves the page at General's top (lane C's
-    /// probe, 2026-12-18).
-    pub fn mark_section(&mut self, title: &str, cx: &mut Context<Self>) {
+    pub fn show_section(&mut self, title: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.sections().iter().position(|s| s.title == title) {
             self.clear_search(cx);
             self.collapsed.remove(&s);
-            self.selected = TreeRow::Section(s);
+            self.select(TreeRow::Section(s), cx);
             self.reveal_tree_cursor();
-            cx.notify();
         }
     }
 
@@ -1233,7 +1146,6 @@ impl SettingsView {
         // A collapsed section clicked stays so until the page is scrolled:
         // the first scroll from here counts as coming into it.
         self.page_section = None;
-        let m = *cx.global::<Metrics>();
         if Skin::current(cx) == Skin::Tui {
             // The page's top row becomes the section's title or the group's
             // heading (`render_tui_content` keeps it inside the page).
@@ -1256,14 +1168,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let mut y = self.offset_of(row, &m);
-        // The same in pixels, once the page has been laid out.
-        let max = f32::from(self.content_scroll.max_offset().y);
-        if max > 0. && self.anchors.borrow().contains_key(&row) {
-            y = y.min(max);
-        }
-        self.content_scroll.set_offset(point(px(0.), px(-y)));
-        self.scroll_seen = y;
+        self.scroll_seen = None;
         cx.notify();
     }
 
@@ -1324,15 +1229,27 @@ impl SettingsView {
     /// "Font", never "Editor", scrolling into the Editor section.
     fn follow_scroll(&mut self, m: &Metrics) {
         let y = -f32::from(self.content_scroll.offset().y);
-        if (y - self.scroll_seen).abs() < 0.5 {
+        let anchors = self.anchors.borrow();
+        let Some(seen) = self.scroll_seen else {
+            if anchors.is_empty() {
+                return;
+            }
+            let max = f32::from(self.content_scroll.max_offset().y);
+            let top = selection_top(&anchors, self.selected, m.settings_group_scroll_lead, max);
+            self.content_scroll.set_offset(point(px(0.), px(-top)));
+            self.scroll_seen = Some(top);
+            return;
+        };
+        if (y - seen).abs() < 0.5 {
             return;
         }
-        self.scroll_seen = y;
-        let starts: Vec<(TreeRow, f32)> = self
+        self.scroll_seen = Some(y);
+        let starts: Vec<_> = self
             .rows(false)
             .into_iter()
-            .map(|row| (row, self.start_of(row, m)))
+            .filter_map(|row| Some((row, *anchors.get(&row)?)))
             .collect();
+        drop(anchors);
         let view = f32::from(self.content_scroll.bounds().size.height);
         let max = f32::from(self.content_scroll.max_offset().y);
         let at = probe(y, max, view).max(y + view * crate::theme::metrics::SETTINGS_FOLLOW_AT);
@@ -2368,6 +2285,7 @@ impl SettingsView {
         let origin = Rc::new(std::cell::Cell::new(0f32));
         self.anchors.borrow_mut().clear();
         let (anchors, scroll) = (self.anchors.clone(), self.content_scroll.clone());
+        let awaiting_layout = self.scroll_seen.is_none().then(|| cx.entity_id());
         let anchor = |row: TreeRow| {
             let (anchors, origin, scroll) = (anchors.clone(), origin.clone(), scroll.clone());
             gpui::canvas(
@@ -2479,7 +2397,12 @@ impl SettingsView {
         let page_top = {
             let origin = origin.clone();
             gpui::canvas(
-                move |b, _, _| origin.set(f32::from(b.top())),
+                move |b, _, cx| {
+                    origin.set(f32::from(b.top()));
+                    if let Some(id) = awaiting_layout {
+                        cx.notify(id);
+                    }
+                },
                 |_, _, _, _| {},
             )
             .absolute()
@@ -3058,13 +2981,17 @@ impl Render for SettingsView {
                 .render_tui(count, &theme, &m, window, cx)
                 .into_any_element();
         }
-        self.follow_scroll(&m);
         let empty = count == Some(0);
-        self.list_shown = list_fits(
+        let shown = list_fits(
             self.pane_width.get(),
             m.settings_column_inset,
             m.settings_list_min_column,
         );
+        if self.list_shown != shown {
+            self.anchors.borrow_mut().clear();
+            self.list_shown = shown;
+        }
+        self.follow_scroll(&m);
         // The pane's width for the next frame; drawn again at once when it
         // changes whether the list fits.
         let measure = {
@@ -4539,6 +4466,19 @@ mod tests {
         assert_eq!(path_error(docker, "gone", &path), Some("Path is invalid"));
         assert_eq!(path_error("editor.fontFamily", "anything", &path), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn settings_links_use_the_laid_out_heading_and_stop_at_either_end() {
+        let section = TreeRow::Section(2);
+        let group = TreeRow::Group(2, 1);
+        let mut anchors = HashMap::from([(section, 812.), (group, 1237.)]);
+        assert_eq!(selection_top(&anchors, section, 16., 1300.), 812.);
+        assert_eq!(selection_top(&anchors, group, 16., 1300.), 1221.);
+        anchors.insert(group, 1900.);
+        assert_eq!(selection_top(&anchors, group, 16., 1300.), 1300.);
+        anchors.insert(group, 9.);
+        assert_eq!(selection_top(&anchors, group, 16., 1300.), 0.);
     }
 
     #[test]

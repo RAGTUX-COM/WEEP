@@ -312,9 +312,6 @@ pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
 }
 
 impl Workspace {
-    /// `weep/configure-workspace`: the Settings tab (an open one reused, as
-    /// `open-settings` does) switched to the workspace scope, Toolchains
-    /// selected and the page left at its top, as Fleet's row does.
     pub(super) fn configure_workspace(
         &mut self,
         _: &ConfigureWorkspace,
@@ -323,7 +320,7 @@ impl Workspace {
     ) {
         self.settings_tab(window, cx).update(cx, |view, cx| {
             view.set_scope(crate::settings_view::Scope::Workspace, cx);
-            view.mark_section("Toolchains", cx);
+            view.show_section("Toolchains", cx);
         });
     }
 }
