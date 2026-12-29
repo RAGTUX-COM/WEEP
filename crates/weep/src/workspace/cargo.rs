@@ -101,6 +101,7 @@ pub(super) struct CargoState {
     /// What the last read said beside its projects (what it left unread).
     read_notes: Vec<String>,
     errors: Vec<ImportError>,
+    output_scroll: ScrollHandle,
     /// The read in flight; a later one wins.
     loading: u64,
     /// The manifests' documents whose saves are watched.
@@ -622,6 +623,7 @@ impl Workspace {
             .map(|m| (m.tool.id.to_string(), m.paths.clone()))
             .collect();
         self.cargo.loading += 1;
+        self.cargo.output_scroll = ScrollHandle::new();
         self.cargo.errors.clear();
         if found.is_empty() {
             self.cargo.model.status = BuildStatus::NoManifest;

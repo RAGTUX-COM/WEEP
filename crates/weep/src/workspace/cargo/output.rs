@@ -80,14 +80,14 @@ impl Workspace {
                         }),
                 )
             });
+        let pad = px(m.panel_pad_x + m.debug_section_pad_x);
         let mut body = div()
-            .id(ElementId::NamedInteger(
-                "build-output".into(),
-                cargo.loading,
-            ))
+            .id("build-output")
             .flex_1()
             .min_h_0()
+            .px(pad)
             .overflow_y_scroll()
+            .track_scroll(&cargo.output_scroll)
             .flex()
             .flex_col()
             .whitespace_normal()
@@ -154,14 +154,19 @@ impl Workspace {
             .max_by_key(|(_, view)| view.read(cx).started())
         {
             let id = *id;
-            let started = view.read(cx).started();
-            let title = format!("Show output in Run · {}", view.read(cx).name());
+            let run = view.read(cx);
+            let started = run.started();
+            let title = format!("Show in Run · {}", run.name());
             body = body.child(
                 row()
                     .id("build-run")
                     .cursor_pointer()
                     .text_color(theme.link)
                     .hover(|s| s.underline())
+                    .when(run.failed(cx), |d| {
+                        d.child(icon("expui/status/error", m.icon_size, theme.icon_red))
+                            .tooltip(Tooltip::text("Run failed"))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this
                             .run_view(id)
@@ -187,9 +192,24 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .px(px(m.panel_pad_x + m.debug_section_pad_x))
-            .child(header)
-            .child(body)
+            .child(header.px(pad))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .child(crate::scrollbar::top_fade(&cargo.output_scroll, theme, m))
+                    .child(crate::scrollbar::scrollbar(
+                        "build-scroll",
+                        &cargo.output_scroll,
+                        m.scrollbar_thumb,
+                        theme,
+                        m,
+                    )),
+            )
             .into_any_element()
     }
 }
