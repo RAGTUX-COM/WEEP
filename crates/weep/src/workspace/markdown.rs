@@ -118,6 +118,7 @@ enum Placement {
     Tab,
     Tool,
     Hidden,
+    Collapsed,
 }
 
 impl Placement {
@@ -205,18 +206,22 @@ impl Previews {
     }
 
     fn follow(&mut self, source: Option<EntityId>, selected: bool) {
+        if self.tool == Some(Placement::Collapsed) && self.source == source && !selected {
+            return;
+        }
         if !selected || source.is_none() {
             self.tool = None;
-        } else if self.source != source || self.tool.is_none() {
+        } else if self.source != source || matches!(self.tool, None | Some(Placement::Collapsed)) {
             self.tool = Some(Placement::Tool);
         }
         self.source = source;
     }
 
-    fn toggle_tool(&mut self, id: EntityId) -> bool {
+    fn toggle_tool(&mut self, id: EntityId, standalone: bool) -> bool {
         self.tool = Some(match self.placement(id) {
+            Placement::Tool if standalone => Placement::Collapsed,
             Placement::Tool => Placement::Hidden,
-            Placement::Hidden => Placement::Tool,
+            Placement::Hidden | Placement::Collapsed => Placement::Tool,
             Placement::Tab => return false,
         });
         true
@@ -264,6 +269,13 @@ impl Workspace {
             .get(self.active_pane)?
             .active_tab()
             .filter(|tab| matches!(&tab.view, TabView::Tool(t) if t.tab.tool == Tool::Preview))
+    }
+
+    fn standalone_preview(&self) -> Option<Side> {
+        Side::ALL.into_iter().find(|&side| {
+            let panel = self.panel(side);
+            panel.halves.len() == 1 && panel.tools == [ToolTab::single(Tool::Preview)]
+        })
     }
 
     fn preview_tool_focused(&self, window: &Window, cx: &App) -> bool {
@@ -482,7 +494,15 @@ impl Workspace {
             return;
         };
         let id = editor.entity_id();
-        if self.markdown.toggle_tool(id) {
+        let panel = self.standalone_preview();
+        if self.markdown.toggle_tool(id, panel.is_some()) {
+            if let Some(side) = panel {
+                self.panel_mut(side).open = self.markdown.placement(id) == Placement::Tool;
+                self.save_layout();
+                editor.focus_handle(cx).focus(window, cx);
+                cx.notify();
+                return;
+            }
             if let Some((p, ix)) = self.tab_place(id) {
                 if self.panes[p].active != Some(ix) {
                     self.activate_tab(p, ix, window, cx);
@@ -530,6 +550,12 @@ impl Workspace {
             p.view.read(cx).focus_handle(cx).focus(window, cx);
         } else {
             editor.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        if self.markdown.placement(editor.entity_id()) == Placement::Tool {
+            if let Some(side) = self.standalone_preview() {
+                self.panel_mut(side).open = false;
+                self.save_layout();
+            }
         }
         self.markdown.return_to_tab(editor.entity_id());
         cx.notify();
@@ -1349,16 +1375,35 @@ mod tests {
         let mut previews = Previews::default();
         let editor = EntityId::from(1);
         previews.follow(Some(editor), true);
-        assert!(!previews.toggle_tool(EntityId::from(2)));
-        assert!(previews.toggle_tool(editor));
+        assert!(!previews.toggle_tool(EntityId::from(2), false));
+        assert!(previews.toggle_tool(editor, false));
         previews.follow(Some(editor), true);
         assert_eq!(previews.placement(editor), Placement::Hidden);
         assert_eq!(previews.placement(editor).in_tab(true, Only), None);
-        assert!(previews.toggle_tool(editor));
+        assert!(previews.toggle_tool(editor, false));
         assert_eq!(previews.placement(editor), Placement::Tool);
         previews.follow(Some(editor), false);
-        assert!(!previews.toggle_tool(editor));
+        assert!(!previews.toggle_tool(editor, false));
         assert_eq!(previews.placement(editor).in_tab(true, Only), Some(Only));
+    }
+
+    #[test]
+    fn a_standalone_preview_gives_the_width_back_until_reopened() {
+        let mut previews = Previews::default();
+        let id = EntityId::from(1);
+        previews.follow(Some(id), true);
+        assert!(previews.toggle_tool(id, true));
+        previews.follow(Some(id), false);
+        assert_eq!(previews.placement(id), Placement::Collapsed);
+        assert_eq!(previews.placement(id).in_tab(true, Right), None);
+        assert!(previews.toggle_tool(id, true));
+        assert_eq!(previews.placement(id), Placement::Tool);
+        assert!(previews.toggle_tool(id, true));
+        previews.follow(Some(id), true);
+        assert_eq!(previews.placement(id), Placement::Tool);
+        assert!(previews.toggle_tool(id, true));
+        previews.follow(Some(EntityId::from(2)), false);
+        assert_eq!(previews.placement(id), Placement::Tab);
     }
 
     #[test]
@@ -1368,11 +1413,11 @@ mod tests {
         previews.follow(Some(editor), true);
         previews.return_to_tab(editor);
         assert_eq!(previews.placement(editor).in_tab(true, Below), Some(Below));
-        assert!(!previews.toggle_tool(editor));
+        assert!(!previews.toggle_tool(editor, false));
         previews.return_to_tab(editor);
         previews.follow(Some(editor), true);
         assert_eq!(previews.placement(editor).in_tab(false, Below), None);
-        assert!(!previews.toggle_tool(editor));
+        assert!(!previews.toggle_tool(editor, false));
     }
 
     /// The layout's own button swapped to the right end.
