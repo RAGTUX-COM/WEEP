@@ -58,7 +58,8 @@ mod dotnet_tools; // the C# and F# pack's rung 6: NuGet packages checked, EF Cor
 mod empty_panel;
 mod kept_tools; // the panels' tools over a restart
 mod open_files;
-mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
+mod panel_keys; // Maximize Editor and a panel's tool tabs by keys
+pub(crate) use panel_keys::PanelCommand;
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)
 mod push;
@@ -1375,6 +1376,7 @@ pub struct Workspace {
     /// The editor region as last laid out, for the splitters and the band.
     editor_area: Rc<Cell<Bounds<Pixels>>>,
     panels: [Panel; 3],
+    hidden_panels: panel_keys::HiddenPanels,
     /// Paths of closed tabs, most recent last, for `tabs/reopen-closed-tab`.
     closed: Vec<Closed>,
     /// Where to send the next keystroke if the dialog is cancelled.
@@ -1753,6 +1755,7 @@ impl Workspace {
             active_pane: 0,
             editor_area: Rc::new(Cell::new(Bounds::default())),
             panels,
+            hidden_panels: Default::default(),
             closed: Vec::new(),
             dialog_return: None,
             status_notified: Default::default(),
@@ -2870,6 +2873,7 @@ impl Workspace {
         for panel in &mut self.panels {
             panel.open = false;
         }
+        self.set_hidden_panels(Default::default(), window, cx);
         self.focus_editor_now(window, cx);
         self.save_layout();
         cx.notify();
@@ -5464,6 +5468,10 @@ impl Workspace {
     /// anything but a panel's gap is dragged (a tab holding the layout, a
     /// split resized) or in the frame after. While a drawer slides the window is drawn again.
     fn follow_drawers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hidden_panels.any() {
+            let hidden = self.hidden_panels.without_reopened(self.open_panels());
+            self.set_hidden_panels(hidden, window, cx);
+        }
         // A panel's own gap dragged past its minimum, or its edge of the
         // window dragged in, slides shut or open like any other close.
         if !cx.has_active_drag() {
@@ -7150,6 +7158,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_left))
             .on_action(cx.listener(Self::toggle_bottom))
             .on_action(cx.listener(Self::toggle_right))
+            .when(self.panel_command().is_some(), |d| {
+                d.on_action(cx.listener(Self::maximize_editor))
+            })
             .on_action(cx.listener(Self::hide_all))
             .on_action(cx.listener(Self::hide_active))
             .on_action(cx.listener(Self::focus_editor))

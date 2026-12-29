@@ -309,6 +309,11 @@
       "action": "hide-all-panels"
     },
     {
+      "mac": "cmd-shift-f12",
+      "key": "ctrl-shift-f12",
+      "action": "weep/maximize-editor"
+    },
+    {
       "mac": "cmd-left",
       "action": "home"
     },

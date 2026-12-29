@@ -220,6 +220,7 @@ action_table! {
     "toggle-left-panel" => ToggleLeftPanel, WORKSPACE;
     "toggle-bottom-panel" => ToggleBottomPanel, WORKSPACE;
     "toggle-right-panel" => ToggleRightPanel, WORKSPACE;
+    "weep/maximize-editor" => MaximizeEditor, WORKSPACE;
     "hide-all-panels" => HideAllPanels, WORKSPACE;
     "hide-active-panel" => HideActivePanel, WORKSPACE;
     "focus-editor" => FocusEditor, WORKSPACE;
@@ -865,6 +866,7 @@ pub fn action_title(id: &str) -> String {
         "notifications/clear-all" => Some("Clear All Notifications"),
         "weep/show-smart-mode" => Some("Smart Mode"),
         "weep/show-workspace-menu" => Some("Workspace Menu"),
+        "weep/maximize-editor" => Some("Maximize Editor / Restore Panels"),
         "weep/next-tool-tab" => Some("Next Tool Tab"),
         "weep/prev-tool-tab" => Some("Previous Tool Tab"),
         "weep/close-tool-tab" => Some("Close Tool Tab"),
@@ -1770,9 +1772,10 @@ mod tests {
         // M12: the Symbols tool's 2 switches (`weep/symbols-tree/`),
         // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
         // `weep/recent-locations`, `weep/recent-changed-locations` and the
-        // bookmarks' 4; the frame rate counter's toggle; the keyboard's 6
-        // (the lightning, the workspace menu, the gear's settings menu, a
-        // panel's tool tabs); Linux's desktop entry, installed and removed;
+        // bookmarks' 4; the frame rate counter's toggle; the keyboard's 7
+        // (the lightning, the workspace menu, the gear's settings menu,
+        // Maximize Editor and a panel's tool tabs); Linux's desktop entry
+        // (install and remove);
         // the tab row's menu's move and copy into a new window; vim mode's
         // vimrc, edited and reloaded; the gear's Configure Workspace...;
         // the Plugins tab's install.
@@ -1799,7 +1802,7 @@ mod tests {
         // Helix mode's second pass: `weep/smart/restart-servers`.
         // The databases' step 18: `weep/database/explain` and
         // `explain-analyze`.
-        assert_eq!(own.len(), 186);
+        assert_eq!(own.len(), 187);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
@@ -1844,9 +1847,10 @@ mod tests {
     /// Ctrl+9, as Fleet's own file does, which frees it for bookmark 9.
     fn intellij_own_expected(breakpoint_moved: bool) -> Vec<(Platform, String, String)> {
         let mut out = Vec::new();
-        for (platform, ret, recent, toggle, tool, chooser) in [
+        for (platform, maximize, ret, recent, toggle, tool, chooser) in [
             (
                 Platform::Linux,
+                "ctrl-shift-f12",
                 "ctrl-return",
                 "ctrl-shift-e",
                 "f11",
@@ -1855,6 +1859,7 @@ mod tests {
             ),
             (
                 Platform::Windows,
+                "ctrl-shift-f12",
                 "ctrl-return",
                 "ctrl-shift-e",
                 "f11",
@@ -1863,6 +1868,7 @@ mod tests {
             ),
             (
                 Platform::Mac,
+                "cmd-shift-f12",
                 "cmd-return",
                 "cmd-shift-e",
                 "f3",
@@ -1871,6 +1877,7 @@ mod tests {
             ),
         ] {
             let mut push = |chord: String, action: String| out.push((platform, chord, action));
+            push(maximize.into(), "weep/maximize-editor".into());
             // Fleet's own keymap's, in a SQL file's editor: every preset.
             push(ret.to_string(), "weep/database/run".to_string());
             // The bookmarks' digits, in the bundled keymap where Fleet's
@@ -2002,6 +2009,35 @@ mod tests {
         let first = found.first()?.action().as_any();
         let first = first.downcast_ref::<crate::pack_host::RunPackAction>()?;
         Some(first.id.clone())
+    }
+
+    #[test]
+    fn maximize_editor_works_in_the_workspace_and_find() {
+        let id = "weep/maximize-editor";
+        let map = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        assert_eq!(action_title(id), "Maximize Editor / Restore Panels");
+        for (platform, key, hint) in [
+            (Platform::Windows, "ctrl-shift-f12", "Ctrl+Shift+F12"),
+            (Platform::Linux, "ctrl-shift-f12", "Ctrl+Shift+F12"),
+            (Platform::Mac, "cmd-shift-f12", "⇧⌘F12"),
+        ] {
+            for stack in [
+                &["Workspace", "Editor"][..],
+                &["Workspace", "DiffText"],
+                &["Workspace", "FindQuery", "Input"],
+                &["Workspace", "FileTree"],
+                &["Workspace", "Terminal"],
+            ] {
+                let action = heard(platform, None, r#"{"keymap":[]}"#, key, stack);
+                assert_eq!(action.as_deref(), Some(id), "{platform:?} {stack:?}");
+            }
+            let binding = map
+                .resolved(platform)
+                .into_iter()
+                .find(|r| r.action == id)
+                .unwrap();
+            assert_eq!(presentable_on(&binding.chord, platform), hint);
+        }
     }
 
     #[test]

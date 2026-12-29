@@ -2461,6 +2461,7 @@ impl Workspace {
             can_undo,
             can_redo,
             soft_wrap: acting.map(|e| e.read(cx).soft_wraps()),
+            panel_command: self.panel_command(),
             paste_history: !self.clipboard_history.is_empty(),
             split: self.panes.len() > 1,
             splits: self.panes.len() > 2,
@@ -2679,7 +2680,7 @@ impl Workspace {
     }
 
     /// `weep.editor.corner` "ide": the ⋮ at the end of a split's tab row,
-    /// as the JetBrains IDEs have one: going to files and places, then the
+    /// as the JetBrains IDEs have one: editor size, files and places, then the
     /// split's tabs, then splitting (`rust-rover-probe/reports/live-corner.md`;
     /// WEEP's actions and words).
     pub(super) fn tab_row_more_menu(
@@ -2690,19 +2691,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ix) = self.panes.get(p).and_then(|pane| pane.active) {
+        let Some(pane) = self.panes.get(p) else {
+            return;
+        };
+        if let Some(ix) = pane
+            .active
+            .filter(|_| !pane.focus_handle.contains_focused(window, cx))
+        {
             self.activate_tab(p, ix, window, cx);
         }
-        let editor = self
-            .panes
-            .get(p)
-            .and_then(Pane::active_tab)
-            .and_then(Tab::editor);
-        let focus = editor.map(|e| e.focus_handle(cx));
+        let focus = window.focused(cx);
+        let editor = self.panes[p].active_tab().and_then(Tab::editor);
         let mut entries = editor
             .filter(|_| compact)
             .map(|e| self.layout_entries(e, cx))
             .unwrap_or_default();
+        let state = self.main_menu_state(Some(window), cx);
+        let layout = vec![state.maximize_editor(), MainMenuRow::Separator];
+        entries.extend(Self::menu_rows(layout, &state, None, cx));
         entries.extend(Self::entries(
             &[
                 "Recent Files=goto/recent-file",

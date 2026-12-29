@@ -89,6 +89,7 @@ actions!(
         ToggleLeftPanel,
         ToggleBottomPanel,
         ToggleRightPanel,
+        MaximizeEditor,
         HideAllPanels,
         HideActivePanel,
         FocusEditor,

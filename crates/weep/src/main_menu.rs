@@ -32,6 +32,7 @@
 
 use crate::actions::*;
 use crate::layout::{Layout, Recent};
+use crate::workspace::PanelCommand;
 use gpui::{App, Window};
 
 /// Where Help › Documentation and Report Issue... go.
@@ -60,6 +61,7 @@ pub struct MenuState {
     pub can_redo: bool,
     /// Whether the focused editor soft-wraps; None without one.
     pub soft_wrap: Option<bool>,
+    pub panel_command: Option<PanelCommand>,
     /// Paste from History... has something to paste.
     pub paste_history: bool,
     /// The editor area is split (Unsplit), and in three or more (Unsplit
@@ -91,6 +93,18 @@ pub struct GitState {
 }
 
 impl MenuState {
+    pub fn maximize_editor(&self) -> Row {
+        let label = match self.panel_command {
+            Some(PanelCommand::Restore) => "Restore Panels",
+            _ => "Maximize Editor",
+        };
+        row(
+            label,
+            "weep/maximize-editor",
+            self.panel_command.is_some() || self.editor.is_none(),
+        )
+    }
+
     /// Rows that act in an editor are live.
     fn editor_rows(&self) -> bool {
         self.editor != Some(false)
@@ -99,7 +113,7 @@ impl MenuState {
 
 #[derive(Clone, Debug)]
 pub enum Row {
-    /// A row for a Fleet action id, under its label.
+    /// A row for an action id, under its label.
     Action {
         label: String,
         id: &'static str,
@@ -307,6 +321,7 @@ fn view(s: &MenuState) -> Vec<Row> {
         s.editor != Some(true),
     ));
     panels.extend(live(&["Hide All Panels=hide-all-panels"]));
+    panels.push(s.maximize_editor());
     rows.push(Row::Submenu("Side Panels", panels));
     rows.push(Row::Separator);
     let mut layout = given(&["Unsplit=unsplit"], s.split);
@@ -619,6 +634,7 @@ mod tests {
             editor: Some(true),
             can_undo: true,
             soft_wrap: Some(false),
+            panel_command: Some(PanelCommand::Maximize),
             git: GitState {
                 repo: true,
                 comparable_file: true,
@@ -767,6 +783,7 @@ mod tests {
                 "  -",
                 "  [Hide Active Panel]",
                 "  Hide All Panels",
+                "  Maximize Editor",
                 "-",
                 "Layout ›",
                 "  [Unsplit]",
@@ -785,6 +802,15 @@ mod tests {
                 "Enable Soft Wraps in Current Editor",
             ]
         );
+    }
+
+    #[test]
+    fn maximize_changes_to_restore_and_is_disabled_without_panels() {
+        let mut state = editor_focused();
+        state.panel_command = Some(PanelCommand::Restore);
+        assert!(submenu(&state, "View").contains(&"  Restore Panels".to_string()));
+        state.panel_command = None;
+        assert!(submenu(&state, "View").contains(&"  [Maximize Editor]".to_string()));
     }
 
     #[test]
