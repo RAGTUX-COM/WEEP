@@ -155,6 +155,14 @@ impl Filter {
 }
 
 impl GotoMode {
+    fn query_parts(self, query: &str) -> (&str, Option<(usize, usize)>) {
+        let query = query.trim();
+        match self {
+            Self::Everything | Self::Files => line_suffix(query),
+            _ => (query, None),
+        }
+    }
+
     fn tab(self) -> Tab {
         match self {
             GotoMode::Everything
@@ -882,10 +890,7 @@ impl GotoPanel {
             if item.disabled {
                 return;
             }
-            let line = match self.mode {
-                GotoMode::Everything | GotoMode::Files => line_suffix(&self.query(cx)).1,
-                _ => None,
-            };
+            let line = self.mode.query_parts(self.input.read(cx).text()).1;
             let target = match (&item.target, line) {
                 (GotoTarget::File(path), Some((line, column))) => GotoTarget::TextMatch {
                     path: path.clone(),
@@ -1214,10 +1219,7 @@ impl GotoPanel {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        let q = match self.mode {
-            GotoMode::Everything | GotoMode::Files => line_suffix(query.trim()).0,
-            _ => query.trim(),
-        };
+        let q = self.mode.query_parts(&query).0;
         let mut rows: Vec<Row> = Vec::new();
         // The row to start on when not the first (M12, Recent Locations).
         let mut start: Option<usize> = None;
@@ -3511,6 +3513,17 @@ mod tests {
         // A preview gone and back is placed afresh.
         place.clear();
         assert!(place.place(&b, &PreviewLocation::Symbol(3..5)));
+    }
+
+    #[test]
+    fn a_pasted_file_position_survives_trailing_spaces() {
+        for mode in [GotoMode::Everything, GotoMode::Files] {
+            assert_eq!(
+                mode.query_parts("  main.rs:21:5 "),
+                ("main.rs", Some((21, 5)))
+            );
+        }
+        assert_eq!(GotoMode::Actions.query_parts("go:12"), ("go:12", None));
     }
 
     #[test]

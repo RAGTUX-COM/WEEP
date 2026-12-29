@@ -64,7 +64,7 @@ impl GitLoad {
         self == Self::Reading
             && match mode {
                 GotoMode::Git => true,
-                GotoMode::Everything => ev::wanted(line_suffix(query.trim()).0),
+                GotoMode::Everything => ev::wanted(mode.query_parts(query).0),
                 _ => false,
             }
     }
