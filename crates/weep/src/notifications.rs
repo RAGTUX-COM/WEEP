@@ -95,6 +95,26 @@ pub enum NotificationsEvent {
     Changed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Card {
+    Toast,
+    Popup,
+    Panel,
+    Stacked,
+}
+
+impl Card {
+    fn panel(width: f32, m: &Metrics) -> Self {
+        let inset = m.notification_card_inset + m.notification_pad_x;
+        let icons = m.icon_size + m.notification_icon_gap + m.notification_meta_width;
+        if width - 2. * inset - icons < 5. * m.notification_line {
+            Self::Stacked
+        } else {
+            Self::Panel
+        }
+    }
+}
+
 pub struct Notifications {
     /// Newest first.
     items: Vec<Notification>,
@@ -103,8 +123,8 @@ pub struct Notifications {
     next_id: u64,
     /// "Mute All Notifications": no toasts (the popup's crossed bell).
     muted: bool,
-    /// The Fleet skin's list, in the tool and in the popup.
     scroll: gpui::ScrollHandle,
+    pub(crate) popup_scroll: gpui::ScrollHandle,
     /// The cards' stops in the open popup (`focus_cycle.rs`): each card's
     /// link and close cross, by the notification's id and `LINK`/`CLOSE`.
     stops: HashMap<(u64, u8), FocusHandle>,
@@ -143,6 +163,7 @@ impl Notifications {
             next_id: 1,
             muted: false,
             scroll: gpui::ScrollHandle::new(),
+            popup_scroll: gpui::ScrollHandle::new(),
             stops: HashMap::new(),
             home: None,
             header: Vec::new(),
@@ -372,19 +393,23 @@ impl Notifications {
     /// above the text and 4 under it, to the content's right edge, that the
     /// pointer washes (`notification.moreButton.background.hovered`). Lines
     /// are 18 apart.
-    #[allow(clippy::too_many_arguments)]
     fn content(
         n: &Notification,
         theme: &Theme,
         m: &Metrics,
-        group: &'static str,
+        card: Card,
         close: impl IntoElement,
-        title_reserve: f32,
         entity: &Entity<Notifications>,
         link_stop: Option<(FocusHandle, bool)>,
     ) -> gpui::Div {
         let hovered = theme.notification_bg_unread;
-        let toast = group == "toast";
+        let toast = card == Card::Toast;
+        let group = if toast { "toast" } else { "notification" };
+        let title_reserve = match card {
+            Card::Toast => m.icon_size,
+            Card::Stacked => 0.,
+            _ => m.notification_meta_width,
+        };
         // more-11: "Restore" in `link.text.default` at the title's left,
         // its line 10.5 under the title's.
         let link = n.link.clone().map(|link| {
@@ -431,7 +456,13 @@ impl Notifications {
             .w_full()
             .flex()
             .items_start()
-            .gap(px(m.notification_icon_gap))
+            .map(|row| {
+                if card == Card::Stacked {
+                    row.flex_col().gap(px(m.notification_message_pad))
+                } else {
+                    row.gap(px(m.notification_icon_gap))
+                }
+            })
             .line_height(px(m.notification_line))
             .text_color(theme.notification_text)
             .child(
@@ -448,8 +479,13 @@ impl Notifications {
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .map(|text| {
+                        if card == Card::Stacked {
+                            text.w_full()
+                        } else {
+                            text.flex_1().min_w_0()
+                        }
+                    })
                     .flex()
                     .flex_col()
                     .child(
@@ -530,18 +566,25 @@ impl Notifications {
         m: &Metrics,
         entity: &Entity<Notifications>,
         window: &Window,
+        card: Card,
     ) -> impl IntoElement {
         let id = n.id;
         let removing = entity.clone();
-        let close_stop = self.stop(id, CLOSE, window);
+        let stop = |kind| self.stop(id, kind, window).filter(|_| card == Card::Popup);
+        let close_stop = stop(CLOSE);
         let close_focused = close_stop.as_ref().is_some_and(|s| s.1);
+        let reveal = close_stop
+            .as_ref()
+            .map(|(h, _)| crate::focus_cycle::reveal(h));
         let close = Self::close_button(
             ElementId::NamedInteger("notification-close".into(), id),
             "notification",
             theme,
             m,
             move |window, cx| {
-                Self::go_home(&removing, window, cx);
+                if card == Card::Popup {
+                    Self::go_home(&removing, window, cx);
+                }
                 removing.update(cx, |this, cx| this.remove(id, cx))
             },
             close_stop,
@@ -577,7 +620,6 @@ impl Notifications {
         div()
             .id(ElementId::NamedInteger("notification".into(), id))
             .group("notification")
-            .flex_shrink_0()
             .relative()
             .flex_shrink_0()
             .mx(px(m.notification_card_inset))
@@ -588,19 +630,8 @@ impl Notifications {
             .pb(px(m.notification_pad_bottom))
             .rounded(px(m.notification_radius))
             .when(!n.read, |d| d.bg(theme.notification_bg_unread))
-            .child(
-                Self::content(
-                    n,
-                    theme,
-                    m,
-                    "notification",
-                    close,
-                    m.notification_meta_width,
-                    entity,
-                    self.stop(id, LINK, window),
-                )
-                .relative(),
-            )
+            .children(reveal)
+            .child(Self::content(n, theme, m, card, close, entity, stop(LINK)).relative())
             .child(time)
             .children(dot)
     }
@@ -688,10 +719,7 @@ impl Notifications {
                         spread_radius: px(0.),
                         inset: false,
                     }])
-                    .child(
-                        Self::content(n, theme, m, "toast", close, m.icon_size, entity, None)
-                            .relative(),
-                    )
+                    .child(Self::content(n, theme, m, Card::Toast, close, entity, None).relative())
             })
             .collect();
         Some(
@@ -1237,9 +1265,7 @@ fn full_rule(cell: Cell, color: gpui::Hsla, m: Metrics) -> impl IntoElement {
 
 /// The Notifications tool's body: the rows, newest first, or an empty state.
 impl Render for Notifications {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.header_stops(cx);
-        self.card_stops(cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(cx);
         }
@@ -1256,10 +1282,43 @@ impl Render for Notifications {
                 .child("No notifications")
                 .into_any_element();
         }
+        gpui::container_query(move |size, window, cx| {
+            let card = Card::panel(size.width.into(), &m);
+            entity.read(cx).cards(card, &theme, &m, &entity, window)
+        })
+        .size_full()
+        .into_any_element()
+    }
+}
+
+impl Notifications {
+    pub fn popup(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        entity: &Entity<Self>,
+        window: &Window,
+    ) -> AnyElement {
+        self.cards(Card::Popup, theme, m, entity, window)
+    }
+
+    fn cards(
+        &self,
+        card: Card,
+        theme: &Theme,
+        m: &Metrics,
+        entity: &Entity<Self>,
+        window: &Window,
+    ) -> AnyElement {
+        let scroll = if card == Card::Popup {
+            &self.popup_scroll
+        } else {
+            &self.scroll
+        };
         let rows: Vec<_> = self
             .items
             .iter()
-            .map(|n| self.render_row(n, &theme, &m, &entity, window))
+            .map(|n| self.render_row(n, theme, m, entity, window, card))
             .collect();
         // As tall as its rows up to its host's height (the tool's island, the
         // popup's cap), scrolling from there with the bar at its edge.
@@ -1269,14 +1328,14 @@ impl Render for Notifications {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(crate::focus_cycle::scrolls(&self.scroll))
+            .child(crate::focus_cycle::scrolls(scroll))
             .child(
                 div()
                     .id("notifications-list")
                     .min_h_0()
                     .pb(px(m.notification_card_inset))
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .track_scroll(scroll)
                     .flex()
                     .flex_col()
                     .children(rows),
@@ -1284,10 +1343,10 @@ impl Render for Notifications {
             .child(crate::focus_cycle::scrolls_end())
             .child(crate::scrollbar::scrollbar(
                 "notifications-scrollbar",
-                &self.scroll,
+                scroll,
                 m.scrollbar_thumb,
-                &theme,
-                &m,
+                theme,
+                m,
             ))
             .into_any_element()
     }
@@ -1302,6 +1361,15 @@ mod tests {
         let command = r#"git diff -- "C:\Мой проект\src\a-very-long-directory-name\file.rs""#;
         let output = notification_text(format!("Git\r\n\r\n  {command}\rfailed"));
         assert_eq!(&*output, format!("Git\n\n  {command}\nfailed"));
+    }
+
+    #[test]
+    fn narrow_notification_panels_reserve_a_line_for_the_time_and_icon() {
+        for zoom in [0.8, 1., 1.15, 1.55, 2.] {
+            let m = Metrics::at(zoom);
+            assert!(Card::panel(130. * zoom, &m) == Card::Stacked);
+            assert!(Card::panel(220. * zoom, &m) == Card::Panel);
+        }
     }
 
     #[test]

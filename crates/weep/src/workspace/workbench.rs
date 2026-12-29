@@ -3693,6 +3693,7 @@ impl Workspace {
             self.notifications.update(cx, |n, cx| {
                 n.home = Some(home);
                 n.dismiss_toasts(cx);
+                n.popup_scroll.set_offset(gpui::Point::default());
                 n.popup_stops(tui, cx);
             });
             self.notifications_opened += 1;
@@ -3722,7 +3723,7 @@ impl Workspace {
         }
         self.notifications_open = false;
         let back = self.notifications_return.take();
-        if self.notifications_focus.is_focused(window) {
+        if self.notifications_focus.contains_focused(window, cx) {
             match back {
                 Some(handle) => handle.focus(window, cx),
                 None => self.focus_editor_now(window, cx),
@@ -3752,7 +3753,15 @@ impl Workspace {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.render_notifications_popup_tui(theme, m);
         }
-        let empty = self.notifications.read(cx).is_empty();
+        let viewport = window.viewport_size();
+        let top = m.toolbar_height + m.notifications_top_gap;
+        let space =
+            f32::from(viewport.height) - top - m.notifications_header - m.island_margin - 2.;
+        let height = space.clamp(0., m.goto_max_height / 2.);
+        let width = (f32::from(viewport.width) - 2. * m.notifications_right)
+            .clamp(0., m.notifications_width);
+        let notifications = self.notifications.read(cx);
+        let empty = notifications.is_empty();
         // A header button as a stop with Fleet's ring while it has the focus.
         let header_stop = |el: gpui::Stateful<gpui::Div>,
                            ix: usize,
@@ -3781,6 +3790,13 @@ impl Workspace {
                     .rounded(px(m.button_radius))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.ghost_hovered))
+                    .tooltip(crate::tooltip::Tooltip::text(
+                        if ix == crate::notifications::CLEAR {
+                            "Clear All Notifications"
+                        } else {
+                            "Open Settings"
+                        },
+                    ))
                     .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
                     .child(icon(path, m.icon_size, theme.icon_primary));
                 header_stop(
@@ -3847,7 +3863,7 @@ impl Workspace {
             ));
         let body: AnyElement = if empty {
             div()
-                .h(px(m.notifications_empty_height))
+                .h(px(m.notifications_empty_height.min(height)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -3856,11 +3872,11 @@ impl Workspace {
                 .into_any_element()
         } else {
             div()
-                .max_h(px(m.goto_max_height / 2.))
+                .max_h(px(height))
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(self.notifications.clone())
+                .child(notifications.popup(theme, m, &self.notifications, window))
                 .into_any_element()
         };
         notifications_backdrop(
@@ -3872,8 +3888,8 @@ impl Workspace {
                 .occlude()
                 .absolute()
                 .right(px(m.notifications_right))
-                .top(px(m.toolbar_height + m.notifications_top_gap))
-                .w(px(m.notifications_width))
+                .top(px(top))
+                .w(px(width))
                 .flex()
                 .flex_col()
                 .rounded(px(m.popup_radius))
@@ -4065,6 +4081,14 @@ fn notifications_backdrop(
     popup: impl IntoElement,
 ) -> AnyElement {
     let (next, prev) = (notifications.clone(), notifications.clone());
+    let scroll = |direction| {
+        let notes = notifications.clone();
+        move |window: &mut Window, cx: &mut App| {
+            let handle = notes.read(cx).popup_scroll.clone();
+            let line = cx.global::<Metrics>().notification_line;
+            crate::list::scroll_handle(handle, line)(direction, window, cx);
+        }
+    };
     let step =
         move |n: &Entity<Notifications>, forward: bool, window: &mut Window, cx: &mut App| {
             let stops = n.update(cx, |n, cx| n.popup_stops(tui, cx));
@@ -4080,6 +4104,12 @@ fn notifications_backdrop(
             .occlude()
             .track_focus(focus)
             .key_context("Popup")
+            .when(!tui, |d| {
+                let up = scroll(crate::list::Move::PageUp);
+                let down = scroll(crate::list::Move::PageDown);
+                d.on_action(move |_: &crate::actions::PopupPageUp, w, cx| up(w, cx))
+                    .on_action(move |_: &crate::actions::PopupPageDown, w, cx| down(w, cx))
+            })
             .on_action(move |_: &crate::actions::PopupTab, window, cx| {
                 step(&next, true, window, cx)
             })
