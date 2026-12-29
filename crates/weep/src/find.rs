@@ -100,6 +100,14 @@ enum Host {
     Diff,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchFrom {
+    /// Opening a bar or editing the document may update the count, never the selection.
+    Caret,
+    Query,
+    Next,
+}
+
 impl EventEmitter<FindBarEvent> for FindBar {}
 
 impl FindBar {
@@ -182,7 +190,7 @@ impl FindBar {
         }
         let handle = self.find.read(cx).focus_handle(cx);
         handle.focus(window, cx);
-        self.search(true, cx);
+        self.search(SearchFrom::Query, cx);
         cx.notify();
     }
 
@@ -222,7 +230,8 @@ impl FindBar {
         self.editor_subscription = editor.map(|e| {
             cx.subscribe(e, |this, _, event: &EditorEvent, cx| {
                 if this.is_open() && matches!(event, EditorEvent::Changed) {
-                    this.search(false, cx);
+                    this.origin = this.selection(cx);
+                    this.search(SearchFrom::Caret, cx);
                 }
             })
         });
@@ -231,7 +240,7 @@ impl FindBar {
         self.matches = SearchMatches::default();
         if self.is_open() {
             self.origin = self.selection(cx);
-            self.search(true, cx);
+            self.search(SearchFrom::Caret, cx);
         }
         cx.notify();
     }
@@ -272,7 +281,7 @@ impl FindBar {
         };
         let handle = field.read(cx).focus_handle(cx);
         handle.focus(window, cx);
-        self.search_on_open(cx);
+        self.search(SearchFrom::Caret, cx);
         cx.notify();
     }
 
@@ -290,16 +299,10 @@ impl FindBar {
             return;
         }
         self.window = None;
-        if self.host != Host::Editor {
-            self.tally = (None, 0);
-            self.error = None;
-            cx.emit(FindBarEvent::Changed);
-            cx.emit(FindBarEvent::Closed);
-            cx.notify();
-            return;
-        }
-        cx.emit(FindBarEvent::Changed);
+        self.tally = (None, 0);
+        self.error = None;
         self.clear_editor(cx);
+        cx.emit(FindBarEvent::Changed);
         cx.emit(FindBarEvent::Closed);
         cx.notify();
     }
@@ -313,21 +316,7 @@ impl FindBar {
         }
     }
 
-    /// Runs the query; with `reseat`, the current match becomes the first at or
-    /// after the origin, otherwise the one nearest the previous current match.
-    /// The bar opened on the query it kept: only a match the caret (or the
-    /// selection's start) touches is current; elsewhere the counter shows the
-    /// count alone and the caret stays (M10 editor forms: Fleet's "8" in
-    /// `find-selection`, 1/8 in `find-tab` with the caret after a match).
-    fn search_on_open(&mut self, cx: &mut Context<Self>) {
-        self.search_with(true, true, cx);
-    }
-
-    fn search(&mut self, reseat: bool, cx: &mut Context<Self>) {
-        self.search_with(reseat, false, cx);
-    }
-
-    fn search_with(&mut self, reseat: bool, on_open: bool, cx: &mut Context<Self>) {
+    fn search(&mut self, from: SearchFrom, cx: &mut Context<Self>) {
         if self.host != Host::Editor {
             cx.emit(FindBarEvent::Query {
                 text: self.query(cx),
@@ -341,42 +330,35 @@ impl FindBar {
             return;
         };
         let query_text = self.query(cx);
-        let previous_start = self
-            .current
-            .and_then(|i| self.matches.get(i))
-            .map(|m| m.start);
+        let previous = self.current.and_then(|i| self.matches.get(i).cloned());
         (self.matches, self.error) = search_buffer(
             &editor.read(cx).document.read(cx).buffer,
             Query::new(&query_text, self.options()),
         );
-        self.current = if reseat {
-            match_at(&self.matches, &self.origin, on_open)
-        } else {
-            next_match(
+        self.current = match from {
+            SearchFrom::Caret => match_at(&self.matches, &self.origin, true),
+            SearchFrom::Query => match_at(&self.matches, &self.origin, false),
+            SearchFrom::Next => next_match(
                 &self.matches,
                 None,
-                previous_start.unwrap_or(self.origin.start),
+                previous
+                    .as_ref()
+                    .map_or(self.origin.start, |range| range.start),
                 true,
-            )
+            ),
         };
-        let select = !on_open && (reseat || previous_start.is_none());
-        self.push_to_editor(select, cx);
-        cx.notify();
-    }
-
-    fn push_to_editor(&mut self, select: bool, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
-            return;
-        };
-        let current = self.current.and_then(|i| self.matches.get(i).cloned());
         editor.update(cx, |e, cx| {
             e.set_search(Some(self.matches.clone()), cx);
-            if select {
-                if let Some(range) = current {
-                    e.select_range(range, cx);
-                }
+            if from == SearchFrom::Caret {
+                return;
+            }
+            if let Some(i) = self.current {
+                e.select_range(self.matches[i].clone(), cx);
+            } else if previous.is_some_and(|range| range == e.selection_range(cx)) {
+                e.select_range(self.origin.start..self.origin.start, cx);
             }
         });
+        cx.notify();
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -388,7 +370,9 @@ impl FindBar {
             return;
         };
         self.current = Some(next);
-        self.push_to_editor(true, cx);
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, cx| e.select_range(self.matches[next].clone(), cx));
+        }
         cx.notify();
     }
 
@@ -402,7 +386,7 @@ impl FindBar {
     fn occurrence(&mut self, forward: bool, cx: &mut Context<Self>) {
         if !self.is_open() && self.host == Host::Editor {
             self.origin = self.selection(cx);
-            self.search_on_open(cx);
+            self.search(SearchFrom::Caret, cx);
         }
         self.step(forward, cx);
     }
@@ -442,7 +426,7 @@ impl FindBar {
         // match is current and selected (the event's search then keeps it).
         self.origin = end..end;
         self.current = None;
-        self.search(false, cx);
+        self.search(SearchFrom::Next, cx);
     }
 
     fn replace_target(&self) -> Option<Entity<EditorView>> {
@@ -486,7 +470,7 @@ impl FindBar {
             Toggle::Word => self.whole_word = !self.whole_word,
             Toggle::Regex => self.regex = !self.regex,
         }
-        self.search(false, cx);
+        self.search(SearchFrom::Next, cx);
     }
 
     fn toggle_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -504,7 +488,7 @@ impl FindBar {
     fn on_find_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
             InputEvent::Changed => {
-                self.search(true, cx);
+                self.search(SearchFrom::Query, cx);
                 cx.emit(FindBarEvent::Changed);
             }
             InputEvent::Submit { shift } => self.step(!shift, cx),
