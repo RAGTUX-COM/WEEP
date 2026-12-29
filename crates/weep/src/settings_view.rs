@@ -425,6 +425,27 @@ pub enum Scope {
     Workspace,
 }
 
+impl Scope {
+    fn sections(self) -> &'static [Section] {
+        match self {
+            Scope::Global => global_sections(),
+            Scope::Workspace => crate::settings_schema::workspace_sections(),
+        }
+    }
+
+    fn group(self, title: &str) -> Option<(Scope, TreeRow)> {
+        for (s, section) in self.sections().iter().enumerate() {
+            if let Some(g) = section.groups.iter().position(|g| g.title == Some(title)) {
+                return Some((self, TreeRow::Group(s, g)));
+            }
+        }
+        match self {
+            Self::Global => None,
+            Self::Workspace => Self::Global.group(title),
+        }
+    }
+}
+
 /// M10: what the page asks of its workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsViewEvent {
@@ -672,10 +693,7 @@ impl SettingsView {
 
     /// M10: the scope's pages.
     fn sections(&self) -> &'static [Section] {
-        match self.scope {
-            Scope::Global => global_sections(),
-            Scope::Workspace => crate::settings_schema::workspace_sections(),
-        }
+        self.scope.sections()
     }
 
     /// M10: shows `scope`'s pages from their top.
@@ -1036,11 +1054,8 @@ impl SettingsView {
 
     /// The rows a scope shows for the query (the count on its chip).
     fn scope_count(&self, scope: Scope) -> usize {
-        let sections = match scope {
-            Scope::Global => global_sections(),
-            Scope::Workspace => crate::settings_schema::workspace_sections(),
-        };
-        sections
+        scope
+            .sections()
             .iter()
             .flat_map(|s| s.groups.iter().map(move |g| (s, g)))
             .map(|(s, g)| self.count_in(s, g))
@@ -1170,17 +1185,23 @@ impl SettingsView {
         }
     }
 
+    fn clear_search(&mut self, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            self.search.update(cx, |input, cx| input.set_text("", cx));
+            self.query.clear();
+            self.select_first_match(cx);
+        }
+    }
+
     /// Scrolls to the group titled `title` (`terminal/select-default-profile`
     /// lands on Tools > Terminal).
     pub fn show_group(&mut self, title: &str, cx: &mut Context<Self>) {
-        for (s, section) in self.sections().iter().enumerate() {
-            for (g, group) in section.groups.iter().enumerate() {
-                if group.title == Some(title) {
-                    self.collapsed.remove(&s);
-                    self.select(TreeRow::Group(s, g), cx);
-                    return;
-                }
-            }
+        if let Some((scope, row)) = self.scope.group(title) {
+            self.set_scope(scope, cx);
+            self.clear_search(cx);
+            self.collapsed.remove(&row.section());
+            self.select(row, cx);
+            self.reveal_tree_cursor();
         }
     }
 
@@ -1190,8 +1211,10 @@ impl SettingsView {
     /// probe, 2026-12-18).
     pub fn mark_section(&mut self, title: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.sections().iter().position(|s| s.title == title) {
+            self.clear_search(cx);
             self.collapsed.remove(&s);
             self.selected = TreeRow::Section(s);
+            self.reveal_tree_cursor();
             cx.notify();
         }
     }
@@ -1236,7 +1259,7 @@ impl SettingsView {
         let mut y = self.offset_of(row, &m);
         // The same in pixels, once the page has been laid out.
         let max = f32::from(self.content_scroll.max_offset().y);
-        if max > 0. {
+        if max > 0. && self.anchors.borrow().contains_key(&row) {
             y = y.min(max);
         }
         self.content_scroll.set_offset(point(px(0.), px(-y)));
@@ -4367,6 +4390,17 @@ mod tests {
         assert_eq!(after_stop(&stops, &"box-c"), Some(&"search"));
         assert_eq!(after_stop(&stops, &"gone"), None);
         assert_eq!(after_stop(&["reset"], &"reset"), None);
+    }
+
+    #[test]
+    fn settings_links_still_find_global_groups_from_the_workspace() {
+        for title in ["Terminal", "Pack Index"] {
+            let Some((scope, TreeRow::Group(s, g))) = Scope::Workspace.group(title) else {
+                panic!("missing settings group {title}");
+            };
+            assert_eq!(scope, Scope::Global);
+            assert_eq!(scope.sections()[s].groups[g].title, Some(title));
+        }
     }
 
     #[test]
