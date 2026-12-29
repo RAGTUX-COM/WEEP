@@ -67,7 +67,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use weep_settings::{CaretShape, LineNumbers, Settings};
 use weep_syntax::{enclosing_heads, Fold, Language};
 use weep_text::analysis;
@@ -438,6 +438,23 @@ fn wake_later(editor: &Entity<EditorView>, wake: Option<std::time::Duration>, cx
 }
 
 impl ViewOptions {
+    fn gliding_caret(
+        &self,
+        selections: &[(Selection, TextPoint)],
+        focused: bool,
+        reduce_motion: bool,
+    ) -> Option<TextPoint> {
+        let [(selection, head)] = selections else {
+            return None;
+        };
+        (self.smooth_caret
+            && focused
+            && !reduce_motion
+            && self.caret_shape != CaretShape::Block
+            && selection.is_empty())
+        .then_some(*head)
+    }
+
     /// `settings`, with the wrap a file of `language` always has.
     fn for_file(settings: &Settings, language: Option<Language>) -> ViewOptions {
         let mut options = ViewOptions::from(settings);
@@ -3219,6 +3236,7 @@ impl EditorView {
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
+        self.caret_glide = None;
         self.expand_last = None;
         self.reveal_carets(cx);
         self.scroll_to_cursor(cx);
@@ -5962,69 +5980,48 @@ fn paint_breakpoint(
     window.paint_quad(quad.corner_radii(Corners::all(d / 2.)));
 }
 
-/// A line's wash on the Fleet skin (the current line, the execution
-/// point): from `current_line_left` in from the island's edge `left` to
-/// `right`, its left corners rounded (batch 13).
-/// How long the caret glides (`editor.caretSmoothAnimation`): Fleet's Outline
-/// caret was 97.6 % of its way 44 ms after its first moved frame and home
-/// 44 ms later (M10 editor forms, frames 44 ms apart); an estimate.
-const CARET_GLIDE_MS: f32 = 60.;
+const CARET_GLIDE: Duration = Duration::from_millis(90);
 
-/// A caret's glide: where it left from, where it goes, since when.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 struct Glide {
-    from: (f32, f32),
-    to: (f32, f32),
-    start: std::time::Instant,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    start: Instant,
 }
 
-/// Fleet's ease out: fast at first, settling at the end.
-fn ease_out(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    1. - (1. - t).powi(3)
-}
-
-/// Where the caret shows at `now` on its way to `target`, and the glide to
-/// keep: a new target starts a glide from where the caret shows; the first
-/// target (no glide yet) and an arrival show it in place.
 fn glide_step(
-    glide: Option<Glide>,
-    target: (f32, f32),
-    now: std::time::Instant,
-) -> (Option<Glide>, (f32, f32)) {
-    let at = |g: &Glide| {
-        let t = now.saturating_duration_since(g.start).as_secs_f32() * 1000. / CARET_GLIDE_MS;
-        let k = ease_out(t);
-        (
-            g.from.0 + (g.to.0 - g.from.0) * k,
-            g.from.1 + (g.to.1 - g.from.1) * k,
-        )
+    state: &mut Option<Glide>,
+    target: Option<Point<Pixels>>,
+    viewport: Bounds<Pixels>,
+    now: Instant,
+) -> Point<Pixels> {
+    let Some(to) = target.filter(|p| viewport.contains(p)) else {
+        *state = None;
+        return Point::default();
     };
-    match glide {
-        None => (
-            Some(Glide {
-                from: target,
-                to: target,
-                start: now,
-            }),
-            target,
-        ),
-        Some(g) if g.to == target => {
-            let shown = at(&g);
-            (Some(g), shown)
-        }
+    let from = match *state {
         Some(g) => {
-            let from = at(&g);
-            (
-                Some(Glide {
-                    from,
-                    to: target,
-                    start: now,
-                }),
-                from,
-            )
+            let elapsed = now.saturating_duration_since(g.start);
+            let remaining = CARET_GLIDE
+                .saturating_sub(elapsed)
+                .div_duration_f32(CARET_GLIDE);
+            let shown = g.to + (g.from - g.to) * remaining.powi(2);
+            if !viewport.contains(&shown) {
+                to
+            } else if g.to == to {
+                return shown - to;
+            } else {
+                shown
+            }
         }
-    }
+        None => to,
+    };
+    *state = Some(Glide {
+        from,
+        to,
+        start: now,
+    });
+    from - to
 }
 
 /// The rows Page Up and Page Down move the caret: the view's rows, a part
@@ -6926,6 +6923,77 @@ pub struct Prepaint {
 }
 
 impl Prepaint {
+    fn caret_on(&self, laid: &LaidOutRow, p: TextPoint) -> bool {
+        p.row == laid.row
+            && (laid.cols.contains(&p.column)
+                || (p.column == laid.cols.end && !next_segment_owns(self, laid, p.column)))
+    }
+
+    fn caret_x(&self, laid: &LaidOutRow, p: TextPoint) -> Option<Pixels> {
+        self.caret_on(laid, p).then(|| {
+            let byte = laid.line.display_byte_for_char(p.column - laid.cols.start);
+            laid.shaped.x_for_index(byte)
+        })
+    }
+
+    fn caret_position(&self, p: TextPoint) -> Option<Point<Pixels>> {
+        self.rows.iter().find_map(|laid| {
+            let x = self.caret_x(laid, p)? + px(laid.wrap_x);
+            Some(point(x, self.map.top(laid.display)))
+        })
+    }
+
+    fn paint_carets(
+        &self,
+        editor: &Entity<EditorView>,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let target = self
+            .options
+            .gliding_caret(&self.selections, self.focused, cx.reduce_motion())
+            .and_then(|p| self.caret_position(p));
+        let viewport = window.content_mask().bounds - origin;
+        let offset = editor.update(cx, |e, _| {
+            glide_step(&mut e.caret_glide, target, viewport, Instant::now())
+        });
+        if offset != Point::default() {
+            window.request_animation_frame();
+        }
+        if !self.focused || !self.caret_visible {
+            return;
+        }
+
+        let color = cx.global::<Theme>().editor_caret;
+        let lh = px(self.tm.line_height);
+        let width = px(self.tm.caret_width);
+        for (_, head) in &self.selections {
+            let Some(pos) = target.or_else(|| self.caret_position(*head)) else {
+                continue;
+            };
+            let at = origin + pos + offset;
+            let quad = match self.options.caret_shape {
+                CaretShape::Line => fill(Bounds::new(at, size(width, lh)), color),
+                CaretShape::Thin => {
+                    let stroke = crate::theme::device_line(window, 1.);
+                    fill(Bounds::new(at, size(stroke, lh)), color)
+                }
+                CaretShape::Underline => {
+                    let bottom = point(at.x, at.y + lh - width);
+                    fill(Bounds::new(bottom, size(self.space_width, width)), color)
+                }
+                CaretShape::Outline => {
+                    let cell = Bounds::new(at, size(self.space_width, lh));
+                    gpui::outline(cell, color, gpui::BorderStyle::Solid)
+                        .border_widths(crate::theme::device_line(window, 1.))
+                }
+                CaretShape::Block => return,
+            };
+            window.paint_quad(quad);
+        }
+    }
+
     /// The breakpoint on a row's first segment.
     fn breakpoint_on(&self, laid: &LaidOutRow) -> Option<Look> {
         if laid.continuation {
@@ -7163,6 +7231,7 @@ impl Element for EditorElement {
                     0.
                 };
                 editor.tm = tm;
+                editor.caret_glide = None;
                 // What the view's own render reads from the metrics (the
                 // status badge's place on the first line, the "ide"
                 // corner's row and with it the scroll bar's top) was laid
@@ -8309,54 +8378,6 @@ impl Element for EditorElement {
         } else {
             Vec::new()
         };
-        // `editor.caretSmoothAnimation`: one caret glides to its new place (the
-        // block caret, which Fleet moves at once, does not).
-        let glide_offset = {
-            let target = (options.smooth_caret
-                && tm.cell.is_none()
-                && options.caret_shape != CaretShape::Block
-                && prepaint.selections.len() == 1)
-                .then(|| {
-                    let (_, p) = &prepaint.selections[0];
-                    prepaint.rows.iter().find_map(|laid| {
-                        let on_row = p.row == laid.row
-                            && (laid.cols.contains(&p.column)
-                                || (p.column == laid.cols.end
-                                    && !next_segment_owns(prepaint, laid, p.column)));
-                        on_row.then(|| {
-                            let x = laid.shaped.x_for_index(
-                                laid.line.display_byte_for_char(p.column - laid.cols.start),
-                            );
-                            let indent = laid.wrap_x;
-                            (
-                                f32::from(x) + indent,
-                                f32::from(prepaint.map.top(laid.display)),
-                            )
-                        })
-                    })
-                })
-                .flatten();
-            let now = std::time::Instant::now();
-            let shown = self.editor.update(cx, |e, _| match target {
-                Some(target) => {
-                    let glide = e.caret_glide.take();
-                    let (glide, shown) = glide_step(glide, target, now);
-                    e.caret_glide = glide;
-                    shown
-                }
-                None => {
-                    e.caret_glide = None;
-                    (0., 0.)
-                }
-            });
-            match target {
-                Some(target) if shown != target => {
-                    window.request_animation_frame();
-                    point(px(shown.0 - target.0), px(shown.1 - target.1))
-                }
-                _ => point(px(0.), px(0.)),
-            }
-        };
         let device_px = px(1. / window.scale_factor());
         let sticky_count = prepaint.sticky.len();
         // M10: an unmerged file's marker blocks (`editor/markers.rs`).
@@ -8729,14 +8750,7 @@ impl Element for EditorElement {
                         && options.caret_shape == CaretShape::Block
                     {
                         for (_, p) in &prepaint.selections {
-                            let on_row = p.row == laid.row
-                                && (laid.cols.contains(&p.column)
-                                    || (p.column == laid.cols.end
-                                        && !next_segment_owns(prepaint, laid, p.column)));
-                            if on_row {
-                                let x = laid.shaped.x_for_index(
-                                    laid.line.display_byte_for_char(p.column - laid.cols.start),
-                                );
+                            if let Some(x) = prepaint.caret_x(laid, *p) {
                                 window.paint_quad(fill(
                                     Bounds::new(
                                         point(row_text_x + x, y),
@@ -9034,65 +9048,12 @@ impl Element for EditorElement {
                             cx,
                         );
                     }
-                    // The carets.
-                    if prepaint.focused && prepaint.caret_visible {
-                        for (_, p) in &prepaint.selections {
-                            let on_row = p.row == laid.row
-                                && (laid.cols.contains(&p.column)
-                                    || (p.column == laid.cols.end
-                                        && !next_segment_owns(prepaint, laid, p.column)));
-                            if !on_row {
-                                continue;
-                            }
-                            let x = laid.shaped.x_for_index(
-                                laid.line.display_byte_for_char(p.column - laid.cols.start),
-                            ) + glide_offset.x;
-                            let y = y + glide_offset.y;
-                            match options.caret_shape {
-                                CaretShape::Line => window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(row_text_x + x, y),
-                                        size(px(tm.caret_width), lh),
-                                    ),
-                                    theme.editor_caret,
-                                )),
-                                CaretShape::Underline => window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(row_text_x + x, y + lh - px(tm.caret_width)),
-                                        size(prepaint.space_width, px(tm.caret_width)),
-                                    ),
-                                    theme.editor_caret,
-                                )),
-                                // 1 px on whole device pixels: 2 at 200 % (M10 pass).
-                                CaretShape::Thin => window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(row_text_x + x, y),
-                                        size(crate::theme::device_line(window, 1.), lh),
-                                    ),
-                                    theme.editor_caret,
-                                )),
-                                // A frame round the cell, the full line tall (M10 pass:
-                                // 461.5-469.5 x 120-142 on line 3, 2 device px strokes).
-                                CaretShape::Outline => {
-                                    let stroke = crate::theme::device_line(window, 1.);
-                                    window.paint_quad(
-                                        gpui::outline(
-                                            Bounds::new(
-                                                point(row_text_x + x, y),
-                                                size(prepaint.space_width, lh),
-                                            ),
-                                            theme.editor_caret,
-                                            gpui::BorderStyle::Solid,
-                                        )
-                                        .border_widths(stroke),
-                                    );
-                                }
-                                CaretShape::Block => {}
-                            }
-                        }
-                    }
                 });
             }
+            window.with_content_mask(Some(text_mask), |window| {
+                let origin = point(text_x, bounds.origin.y - prepaint.scroll_y);
+                prepaint.paint_carets(&self.editor, origin, window, cx);
+            });
             // M10: the rename's frame and pill, over the rows.
             rename::paint_rename(
                 &self.editor,
@@ -10256,11 +10217,10 @@ fn laid_text_width(laid: &LaidOutRow, space_width: Pixels, tm: &TextMetrics) -> 
 /// Whether a caret is on this display row of its line (the row's own
 /// segment of a soft-wrapped line; a line's only row when it has a caret).
 fn caret_on_display_row(prepaint: &Prepaint, laid: &LaidOutRow) -> bool {
-    prepaint.selections.iter().any(|(_, p)| {
-        p.row == laid.row
-            && (laid.cols.contains(&p.column)
-                || (p.column == laid.cols.end && !next_segment_owns(prepaint, laid, p.column)))
-    })
+    prepaint
+        .selections
+        .iter()
+        .any(|(_, p)| prepaint.caret_on(laid, *p))
 }
 
 /// A caret at the boundary between two wrapped segments belongs to the
@@ -10589,27 +10549,86 @@ mod tests {
     }
 
     #[test]
-    fn the_caret_glides_and_arrives() {
-        let t0 = std::time::Instant::now();
-        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
-        // The first place: no glide.
-        let (g, shown) = glide_step(None, (10., 0.), t0);
-        assert_eq!(shown, (10., 0.));
-        // A move starts from where the caret shows.
-        let (g, shown) = glide_step(g, (110., 22.), ms(5));
-        assert_eq!(shown, (10., 0.));
-        // Half the time is well over half the way (ease out).
-        let (g, shown) = glide_step(g, (110., 22.), ms(35));
-        assert!(shown.0 > 80. && shown.0 < 110.);
-        // At the end it is home.
-        let (g, shown) = glide_step(g, (110., 22.), ms(70));
-        assert_eq!(shown, (110., 22.));
-        // A new target mid-way starts from the place it shows.
-        let (g, _) = glide_step(g, (0., 0.), ms(80));
-        let (_, shown) = glide_step(g, (0., 0.), ms(80));
-        assert_eq!(shown, (110., 22.));
-        assert_eq!(ease_out(0.), 0.);
-        assert_eq!(ease_out(1.), 1.);
+    fn a_glide_stops_exactly_on_a_fractional_column() {
+        let start = Instant::now();
+        let viewport = Bounds::new(Point::default(), size(px(80.), px(22.)));
+        let mut state = None;
+        let mut step = |x, time| glide_step(&mut state, Some(point(px(x), px(0.))), viewport, time);
+        assert_eq!(step(31.2, start), Point::default());
+        assert!(step(7.8, start).x > px(0.));
+        assert_eq!(step(7.8, start + CARET_GLIDE), Point::default());
+        assert_eq!(step(7.8, start + Duration::from_secs(1)), Point::default());
+    }
+
+    #[test]
+    fn a_glide_can_turn_midway_without_a_jump() {
+        let start = Instant::now();
+        let viewport = Bounds::new(Point::default(), size(px(800.), px(600.)));
+        let mut state = None;
+        let mut shown = |target, ms| {
+            let time = start + Duration::from_millis(ms);
+            target + glide_step(&mut state, Some(target), viewport, time)
+        };
+        let a = point(px(0.), px(0.));
+        let b = point(px(8.), px(22.));
+        assert_eq!(shown(a, 0), a);
+        assert_eq!(shown(b, 5), a);
+        let first = shown(b, 38);
+        let next = shown(b, 71);
+        assert!(first.x.round() > a.x && first.x.round() < next.x.round());
+        assert!(next.x.round() < b.x && first.y < next.y && next.y < b.y);
+        assert_eq!(shown(a, 71), next);
+        assert_eq!(shown(a, 171), a);
+    }
+
+    #[test]
+    fn a_glide_never_starts_outside_the_visible_text() {
+        let now = Instant::now();
+        let area = size(px(800.), px(600.));
+        let mut state = None;
+        for pos in [
+            Point::default(),
+            point(px(0.), px(22000.)),
+            point(px(1200.), px(22000.)),
+        ] {
+            let visible = Bounds::new(pos, area);
+            assert_eq!(
+                glide_step(&mut state, Some(pos), visible, now),
+                Point::default()
+            );
+        }
+    }
+
+    #[test]
+    fn a_paused_glide_does_not_resume_from_an_old_position() {
+        let now = Instant::now();
+        let visible = Bounds::new(Point::default(), size(px(800.), px(600.)));
+        let mut state = None;
+        let mut step = |target| glide_step(&mut state, target, visible, now);
+        step(Some(Point::default()));
+        assert_ne!(step(Some(point(px(42.), px(22.)))), Point::default());
+        assert_eq!(step(None), Point::default());
+        assert_eq!(step(Some(point(px(60.), px(44.)))), Point::default());
+    }
+
+    #[test]
+    fn only_a_single_focused_caret_can_glide() {
+        let options = ViewOptions::from(&Settings::default());
+        let pos = TextPoint::new(0, 3);
+        let caret = (Selection::caret(3), pos);
+        let selection = (Selection { anchor: 0, head: 3 }, pos);
+        assert_eq!(options.gliding_caret(&[caret], true, false), Some(pos));
+        assert_eq!(options.gliding_caret(&[selection], true, false), None);
+        assert_eq!(options.gliding_caret(&[caret, caret], true, false), None);
+        assert_eq!(options.gliding_caret(&[caret], false, false), None);
+        assert_eq!(options.gliding_caret(&[caret], true, true), None);
+        for config in [
+            r#"{"editor.caretSmoothAnimation":false}"#,
+            r#"{"editor.caretShape":"Block"}"#,
+        ] {
+            let options = ViewOptions::from(&Settings::parse(config).unwrap());
+            assert_eq!(options.gliding_caret(&[caret], true, false), None);
+        }
     }
 
     #[test]
