@@ -692,14 +692,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_settings(&OpenSettings, window, cx);
-        for pane in &self.panes {
-            for tab in &pane.tabs {
-                if let TabView::Settings(view) = &tab.view {
-                    view.update(cx, |view, cx| view.show_group("Terminal", cx));
-                }
-            }
-        }
+        self.settings_tab(window, cx)
+            .update(cx, |view, cx| view.show_group("Terminal", cx));
     }
 
     /// `terminal/edit-profiles`: `settings.json`, where `terminal.profiles` lives.

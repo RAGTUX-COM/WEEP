@@ -3597,28 +3597,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Each pack's settings page shows: its pack is started for it
-        // (`workspace/packs.rs`).
+        self.settings_tab(window, cx);
+    }
+
+    pub(super) fn settings_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsView> {
         self.load_pack_pages(cx);
-        // The Settings tab dropped on a panel is shown there: there is one.
-        let docked = self
-            .docked
-            .iter()
-            .find_map(|(_, tab)| matches!(tab.view, TabView::Settings(_)).then(|| tab.id()));
-        if let Some(id) = docked {
-            if self.reveal_docked(id, cx) {
-                return;
-            }
-        }
-        for p in 0..self.panes.len() {
-            if let Some(ix) = self.panes[p]
-                .tabs
-                .iter()
-                .position(|t| matches!(t.view, TabView::Settings(_)))
-            {
-                self.activate_tab(p, ix, window, cx);
-                return;
-            }
+        if let Some(view) = self.focus_existing_tab(window, cx, |view| match view {
+            TabView::Settings(view) => Some(view),
+            _ => None,
+        }) {
+            return view;
         }
         let root_name = self.file_tree.read(cx).root_name();
         // M10: the workspace scope's toolchain rows come from this
@@ -3663,16 +3655,8 @@ impl Workspace {
             },
         )
         .detach();
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        pane.tabs.push(Tab {
-            view: TabView::Settings(view),
-            preview: false,
-        });
-        pane.active = Some(pane.tabs.len() - 1);
-        pane.scroll.scroll_to_item(pane.tabs.len() - 1);
-        self.focus_editor_now(window, cx);
-        self.after_activate(cx);
+        self.add_focused_tab(TabView::Settings(view.clone()), window, cx);
+        view
     }
     /// `notifications/toggle`: Fleet's Notifications popup under the toolbar's
     /// bell (batch 7); what it shows reads once it has been open

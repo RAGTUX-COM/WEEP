@@ -2355,6 +2355,41 @@ impl Workspace {
         });
     }
 
+    fn focus_existing_tab<T: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        get: impl Fn(&TabView) -> Option<&Entity<T>>,
+    ) -> Option<Entity<T>> {
+        let docked = self
+            .docked
+            .iter()
+            .find_map(|(_, tab)| get(&tab.view).cloned());
+        if let Some(view) = docked {
+            if self.reveal_docked(view.entity_id(), cx) {
+                return Some(view);
+            }
+        }
+        let (p, ix, view) = self.panes.iter().enumerate().find_map(|(p, pane)| {
+            pane.tabs
+                .iter()
+                .enumerate()
+                .find_map(|(ix, tab)| Some((p, ix, get(&tab.view)?.clone())))
+        })?;
+        self.activate_tab(p, ix, window, cx);
+        Some(view)
+    }
+
+    fn add_focused_tab(&mut self, view: TabView, window: &mut Window, cx: &mut Context<Self>) {
+        let p = self.active_pane;
+        let ix = self.panes[p].tabs.len();
+        self.panes[p].tabs.push(Tab {
+            view,
+            preview: false,
+        });
+        self.activate_tab(p, ix, window, cx);
+    }
+
     fn activate_tab(
         &mut self,
         pane: usize,

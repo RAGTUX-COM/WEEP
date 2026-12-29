@@ -29,9 +29,7 @@
 //! Escape writes the first one back, as Fleet does.
 
 use super::*;
-use crate::actions::{
-    ConfigureWorkspace, OpenKeymap, OpenSettings, SelectKeymap, SelectTheme, ShowSettingsMenu,
-};
+use crate::actions::{ConfigureWorkspace, OpenKeymap, SelectKeymap, SelectTheme, ShowSettingsMenu};
 use crate::dialog::DialogButton;
 use crate::keymap_view::{KeymapView, KeymapViewEvent};
 use crate::menu::{MenuEntry, MenuIcon};
@@ -323,23 +321,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_settings(&OpenSettings, window, cx);
-        let views: Vec<_> = self
-            .panes
-            .iter()
-            .flat_map(|pane| pane.tabs.iter().map(|tab| &tab.view))
-            .chain(self.docked.iter().map(|(_, tab)| &tab.view))
-            .filter_map(|view| match view {
-                TabView::Settings(view) => Some(view.clone()),
-                _ => None,
-            })
-            .collect();
-        for view in views {
-            view.update(cx, |view, cx| {
-                view.set_scope(crate::settings_view::Scope::Workspace, cx);
-                view.mark_section("Toolchains", cx);
-            });
-        }
+        self.settings_tab(window, cx).update(cx, |view, cx| {
+            view.set_scope(crate::settings_view::Scope::Workspace, cx);
+            view.mark_section("Toolchains", cx);
+        });
     }
 }
 
@@ -352,24 +337,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let docked = self
-            .docked
-            .iter()
-            .find_map(|(_, tab)| matches!(tab.view, TabView::Keymap(_)).then(|| tab.id()));
-        if let Some(id) = docked {
-            if self.reveal_docked(id, cx) {
-                return;
-            }
-        }
-        for p in 0..self.panes.len() {
-            if let Some(ix) = self.panes[p]
-                .tabs
-                .iter()
-                .position(|t| matches!(t.view, TabView::Keymap(_)))
-            {
-                self.activate_tab(p, ix, window, cx);
-                return;
-            }
+        if self
+            .focus_existing_tab(window, cx, |view| match view {
+                TabView::Keymap(view) => Some(view),
+                _ => None,
+            })
+            .is_some()
+        {
+            return;
         }
         let view = cx.new(crate::keymap_view::KeymapView::new);
         cx.subscribe(
@@ -416,16 +391,7 @@ impl Workspace {
             },
         )
         .detach();
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        pane.tabs.push(Tab {
-            view: TabView::Keymap(view),
-            preview: false,
-        });
-        pane.active = Some(pane.tabs.len() - 1);
-        pane.scroll.scroll_to_item(pane.tabs.len() - 1);
-        self.focus_editor_now(window, cx);
-        self.after_activate(cx);
+        self.add_focused_tab(TabView::Keymap(view), window, cx);
     }
 }
 
