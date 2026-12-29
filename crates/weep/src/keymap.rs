@@ -43,6 +43,7 @@ const DATA_GRID: Option<&str> = Some("DataGrid");
 /// The Files tree (`file_tree.rs`): its Alt+Left and Alt+Right step through
 /// a compact folder's names there, and are `back` and `forward` elsewhere.
 const FILE_TREE: Option<&str> = Some("FileTree");
+const TREE_EDIT: Option<&str> = Some("FileTree && !Input");
 /// The Docker tool's tree (`docker_tool.rs`).
 const DOCKER_TOOL: Option<&str> = Some("DockerTool");
 /// A list's element (`list.rs`): every tool's rows.
@@ -351,7 +352,7 @@ action_table! {
     "files/rename" => RenameFile, FILE_EDIT;
     "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
     "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
-    "files/delete" => DeleteFile, FILE_EDIT;
+    "files/delete" => DeleteFile, FILE_EDIT + TREE_EDIT;
     "files/new-folder" => NewFolder, WORKSPACE;
     "toggle-hidden-files" => ToggleHiddenFiles, WORKSPACE;
     "open-in-associated-application" => OpenInAssociatedApplication, WORKSPACE;
@@ -765,9 +766,9 @@ action_table! {
     "remove-tab" => Outdent, EDITOR;
     "undo" => Undo, EDITOR;
     "redo" => Redo, EDITOR;
-    "copy" => Copy, EDITOR + DIFF_TEXT;
-    "cut" => Cut, EDITOR;
-    "paste" => Paste, EDITOR;
+    "copy" => Copy, EDITOR + DIFF_TEXT + TREE_EDIT;
+    "cut" => Cut, EDITOR + TREE_EDIT;
+    "paste" => Paste, EDITOR + TREE_EDIT;
     "select-all" => SelectAll, EDITOR + DIFF_TEXT;
     "comment-line" => CommentLine, EDITOR;
     "join-lines" => JoinLines, EDITOR;
@@ -2018,6 +2019,25 @@ mod tests {
                 );
             }
             assert_ne!(first(&["Workspace", "Input"]).as_deref(), Some(action));
+        }
+    }
+
+    #[test]
+    fn clipboard_shortcuts_follow_tree_focus_and_leave_the_rename_field_alone() {
+        const NONE: &str = r#"{"keymap": []}"#;
+        for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+            let modifier = if platform == Platform::Mac {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            for (key, action) in [("x", "cut"), ("c", "copy"), ("v", "paste")] {
+                let chord = format!("{modifier}-{key}");
+                let first = |contexts: &[&str]| heard(platform, None, NONE, &chord, contexts);
+                assert_eq!(first(&["Workspace", "FileTree"]).as_deref(), Some(action));
+                assert_eq!(first(&["Workspace", "Editor"]).as_deref(), Some(action));
+                assert_eq!(first(&["Workspace", "FileTree", "Input"]), None);
+            }
         }
     }
 

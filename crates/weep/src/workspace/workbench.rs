@@ -636,10 +636,20 @@ impl Workspace {
             &["-", "Rename...=files/rename", "Delete...=files/delete", "-"],
             cx,
         ));
-        entries.push(MenuEntry::disabled("Cut"));
-        entries.push(MenuEntry::disabled("Copy"));
+        let root = self.file_tree.read(cx).root_path();
+        let can_copy = selected.iter().any(|target| target.path != root);
+        let can_paste = file_clipboard::can_paste(cx);
+        let clipboard = |id, enabled| {
+            let mut entry = MenuEntry::action(id, cx)?;
+            if let MenuEntry::Item(item) = &mut entry {
+                item.enabled = enabled;
+            }
+            Some(entry)
+        };
+        entries.extend(clipboard("cut", can_copy));
+        entries.extend(clipboard("copy", can_copy));
         entries.extend(Self::entries(&["copy-path", "copy-relative-path"], cx));
-        entries.push(MenuEntry::disabled("Paste"));
+        entries.extend(clipboard("paste", can_paste));
         entries.push(MenuEntry::Separator);
         let mut git = Self::git_menu(cx);
         for entry in &mut git {

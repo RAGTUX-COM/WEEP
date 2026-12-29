@@ -34,6 +34,7 @@ mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/
 mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd), JSON as C# types
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
+mod file_clipboard;
 mod file_create;
 mod file_delete;
 mod file_rename;
@@ -7354,6 +7355,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_hidden_files))
             .on_action(cx.listener(Self::open_in_associated_application))
             .on_action(cx.listener(Self::show_in_file_manager))
+            .on_action(cx.listener(Self::cut_files))
+            .on_action(cx.listener(Self::copy_files))
+            .on_action(cx.listener(Self::paste_files))
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::show_context_menu))
             .on_action(cx.listener(Self::show_main_menu))
