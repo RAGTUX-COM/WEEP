@@ -79,10 +79,28 @@ fn settings_for(root: &Path, cx: &App) -> (Result<TodoPatterns, String>, ScanOpt
     (patterns, options)
 }
 
+// The built-in patterns include the rest of the comment. Select just
+// the marker so a long task opens at its beginning. Custom matches are exact.
+fn mark_tasks<'a>(files: impl IntoIterator<Item = &'a mut FileMatches>, defaults: bool) {
+    if !defaults {
+        return;
+    }
+    for file in files {
+        for line in &mut file.lines {
+            for hit in &mut line.ranges {
+                if let Some(len) = line.text[hit.clone()].find(|c: char| !c.is_alphabetic()) {
+                    hit.end = hit.start + len;
+                }
+            }
+        }
+    }
+}
+
 pub struct TodoTool {
     shell: ToolShell,
     root: PathBuf,
     files: Vec<FileMatches>,
+    total: usize,
     /// The patterns of the last scan, for one file's rescan.
     patterns: Option<TodoPatterns>,
     /// `weep.todo.patterns` as last read, to notice a change.
@@ -146,6 +164,7 @@ impl TodoTool {
             shell: ToolShell::new(cx),
             root,
             files: Vec::new(),
+            total: 0,
             patterns: None,
             setting: None,
             started: false,
@@ -187,6 +206,7 @@ impl TodoTool {
             Err(message) => {
                 self.error = Some(message);
                 self.files.clear();
+                self.total = 0;
                 self.patterns = None;
                 self.scanning = false;
                 self.scanned = true;
@@ -202,17 +222,20 @@ impl TodoTool {
         let root = self.root.clone();
         let overrides = (self.overrides)(cx);
         let generation = self.generation;
+        let defaults = self.setting.is_none();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
-                    scan(
+                    let mut files = scan(
                         &root,
                         &patterns,
                         &options,
                         &|path| overrides.get(path).map(ToString::to_string),
                         &comments_of,
                         &|| cancel.load(Ordering::Relaxed),
-                    )
+                    )?;
+                    mark_tasks(&mut files, defaults);
+                    Some(files)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -224,7 +247,7 @@ impl TodoTool {
                 this.files = files;
                 this.scanning = false;
                 this.scanned = true;
-                this.tree.rebuild(&this.files, &this.root, location);
+                this.rebuild(location);
                 cx.notify();
             });
         })
@@ -242,6 +265,7 @@ impl TodoTool {
             return;
         };
         let generation = self.generation;
+        let defaults = self.setting.is_none();
         let key = path.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -249,7 +273,11 @@ impl TodoTool {
                 .await;
             let scanned = path.clone();
             let found = cx
-                .background_spawn(async move { scan_file(&patterns, &path, &text, &comments_of) })
+                .background_spawn(async move {
+                    let mut file = scan_file(&patterns, &path, &text, &comments_of);
+                    mark_tasks(&mut file, defaults);
+                    file
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.rescans.remove(&scanned);
@@ -259,15 +287,16 @@ impl TodoTool {
                 }
                 let location = this.tree.location(&this.files);
                 put_file(&mut this.files, &scanned, found);
-                this.tree.rebuild(&this.files, &this.root, location);
+                this.rebuild(location);
                 cx.notify();
             });
         });
         self.rescans.insert(key, task);
     }
 
-    fn total(&self) -> usize {
-        self.files.iter().map(FileMatches::count).sum()
+    fn rebuild(&mut self, location: Option<crate::search_tool::Location>) {
+        self.total = self.files.iter().map(FileMatches::count).sum();
+        self.tree.rebuild(&self.files, &self.root, location);
     }
 
     fn reveal(&mut self, cx: &mut Context<Self>) {
@@ -319,11 +348,11 @@ impl TodoTool {
         if let Some(err) = &self.error {
             return (err.clone().into(), theme.text_dangerous);
         }
-        if !self.scanned {
-            return ("".into(), theme.line_number);
+        if self.scanning {
+            return ("Scanning…".into(), theme.line_number);
         }
         (
-            counter(self.total(), self.files.len()).into(),
+            counter(self.total, self.files.len()).into(),
             theme.line_number,
         )
     }
@@ -413,6 +442,10 @@ impl TodoTool {
                 m.icon_size,
                 theme.icon_primary,
             ));
+        let compact = (self.error.is_none() && !self.scanning).then(|| {
+            let noun = if self.total == 1 { "result" } else { "results" };
+            SharedString::from(format!("{} {noun}", self.total))
+        });
         let counter_row = div()
             .mt(px(m.search_counter_top))
             .h(px(m.search_counter_row))
@@ -423,10 +456,13 @@ impl TodoTool {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .id("todo-count")
+                    .mr(px(m.panel_pad_x))
                     .text_color(counter_color)
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(counter),
+                    .tooltip(Tooltip::text(counter.clone()))
+                    .child(crate::label::fitted(counter).compact(compact)),
             )
             .child(refresh);
         let focused = self.shell.focus_handle().is_focused(window);
@@ -441,7 +477,7 @@ impl TodoTool {
             let this = entity.read(cx);
             let list = this.result_list(focused, entity.clone());
             range
-                .map(|ix| list.row(ix, &this.tree.rows[ix], &row_theme, &m))
+                .map(|ix| list.task_row(ix, &this.tree.rows[ix], &row_theme, &m))
                 .collect()
         })
         .track_scroll(&self.scroll)
@@ -586,6 +622,24 @@ impl TodoTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_markers_open_at_the_label_and_custom_patterns_keep_their_range() {
+        let path = Path::new("x.rs");
+        let text = "/* Январь: FiXmE — include the store. */ let n = 1; // Todo: count\n";
+        let selected = |patterns, defaults| {
+            let mut file = scan_file(&patterns, path, text, &comments_of).unwrap();
+            mark_tasks([&mut file], defaults);
+            let line = &file.lines[0];
+            line.ranges
+                .iter()
+                .map(|r| line.text[r.clone()].to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(TodoPatterns::default(), true), ["FiXmE", "Todo"]);
+        let numbered = TodoPatterns::new(&["Todo: count".into()]).unwrap();
+        assert_eq!(selected(numbered, false), ["Todo: count"]);
+    }
 
     fn kept(path: &str, text: &str) -> Vec<String> {
         let patterns = TodoPatterns::default();

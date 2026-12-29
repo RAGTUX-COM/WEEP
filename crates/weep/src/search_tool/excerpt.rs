@@ -172,6 +172,54 @@ impl ResultList<'_> {
         (body, pick)
     }
 
+    pub(crate) fn task_row(
+        &self,
+        ix: usize,
+        row: &ResultRow,
+        theme: &Theme,
+        m: &Metrics,
+    ) -> Stateful<Div> {
+        let ResultRow::Match {
+            file, line, range, ..
+        } = *row
+        else {
+            return self.row(ix, row, theme, m);
+        };
+        let file = &self.files[file];
+        let (number, _) = line_number(file, line);
+        let source = &file.lines[line];
+        let (snippet, hit) = source.snippet(&source.ranges[range]);
+        let text = snippet[hit.start..].replace('\t', " ");
+        let path = file.path.strip_prefix(self.root).unwrap_or(&file.path);
+        let tip = format!("{}:{}\n{text}", path.display(), source.row + 1);
+        let marker = HighlightStyle {
+            color: Some(theme.interline_match_text),
+            background_color: Some(theme.interline_match_bg),
+            ..Default::default()
+        };
+        let label = fitted(text).highlights([(0..hit.len(), marker)]);
+        let (outer, inner) = self.row_frame(ix, row, theme, m);
+        self.clickable(outer, row, None)
+            .tooltip(crate::tooltip::Tooltip::text(tip))
+            .child(
+                inner
+                    .pl(px(m.search_result_chevron_x))
+                    .gap(px(m.panel_pad_x))
+                    .text_color(theme.list_text)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(theme.mono_font.clone())
+                            .font_weight(FontWeight::NORMAL)
+                            .when(self.selected != Some(row), |d| {
+                                d.text_color(theme.line_number)
+                            })
+                            .child(SharedString::from(number)),
+                    )
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(label)),
+            )
+    }
+
     pub(super) fn source_row(
         &self,
         ix: usize,
