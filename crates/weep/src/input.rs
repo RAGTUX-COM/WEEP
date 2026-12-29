@@ -82,12 +82,10 @@ fn submit_keys() -> [KeyBinding; 5] {
     ]
 }
 
-pub fn bind_keys(cx: &mut App) {
+fn field_keys() -> impl IntoIterator<Item = KeyBinding> {
     let ctx = Some("Input");
     let single = Some("Input && !Multiline");
-    cx.bind_keys(submit_keys());
-    multiline::bind_keys(cx);
-    cx.bind_keys([
+    [
         KeyBinding::new("left", InputLeft, ctx),
         KeyBinding::new("right", InputRight, ctx),
         KeyBinding::new("shift-left", InputSelectLeft, ctx),
@@ -101,10 +99,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", InputDelete, ctx),
         KeyBinding::new("ctrl-insert", InputCopy, ctx),
         KeyBinding::new("shift-insert", InputPaste, ctx),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("shift-delete", InputCut, Some("Input && !RunPopup")),
         KeyBinding::new("escape", InputCancel, ctx),
         KeyBinding::new("tab", InputTab, ctx),
         KeyBinding::new("shift-tab", InputBackTab, ctx),
-    ]);
+    ]
+}
+
+pub fn bind_keys(cx: &mut App) {
+    let ctx = Some("Input");
+    let single = Some("Input && !Multiline");
+    cx.bind_keys(submit_keys());
+    multiline::bind_keys(cx);
+    cx.bind_keys(field_keys());
     // The platform's own text-field chords: Option moves by words and Command
     // to the line's ends and the clipboard on macOS, Ctrl elsewhere.
     if cfg!(target_os = "macos") {
@@ -1403,6 +1411,55 @@ impl InputElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn editing_keys_stay_in_the_focused_field() {
+        use crate::actions::{DeleteFile, RunDeleteConfiguration};
+        use gpui::{KeyContext, Keymap, Keystroke};
+        use std::any::TypeId;
+
+        let mut keys = Vec::from_iter(field_keys());
+        keys.extend(submit_keys());
+        keys.extend([
+            KeyBinding::new("shift-delete", DeleteFile, Some("Workspace")),
+            KeyBinding::new("shift-delete", RunDeleteConfiguration, Some("Popup")),
+        ]);
+        let keymap = Keymap::new(keys);
+        let tree = ["Workspace", "FileTree"].map(|s| KeyContext::parse(s).unwrap());
+        let action = |stack: &[KeyContext], chord: &'static str| {
+            let typed = [Keystroke::parse(chord).unwrap()];
+            let (matches, _) = keymap.bindings_for_input(&typed, stack);
+            matches[0].action().as_any().type_id()
+        };
+        assert_eq!(action(&tree, "shift-delete"), TypeId::of::<DeleteFile>());
+        let run = ["Workspace", "Popup RunPopup", "Input"].map(|s| KeyContext::parse(s).unwrap());
+        assert_eq!(
+            action(&run, "shift-delete"),
+            TypeId::of::<RunDeleteConfiguration>()
+        );
+        for (field, enter) in [
+            ("Input", TypeId::of::<InputSubmit>()),
+            ("Input Multiline", TypeId::of::<InputLineBreak>()),
+        ] {
+            let mut stack = tree.to_vec();
+            stack.push(KeyContext::parse(field).unwrap());
+            for (key, expected) in [
+                ("enter", enter),
+                ("ctrl-insert", TypeId::of::<InputCopy>()),
+                ("shift-insert", TypeId::of::<InputPaste>()),
+                ("shift-delete", TypeId::of::<InputCut>()),
+                ("delete", TypeId::of::<InputDelete>()),
+                ("backspace", TypeId::of::<InputBackspace>()),
+                ("shift-backspace", TypeId::of::<InputBackspace>()),
+                ("escape", TypeId::of::<InputCancel>()),
+                ("tab", TypeId::of::<InputTab>()),
+                ("shift-tab", TypeId::of::<InputBackTab>()),
+            ] {
+                assert_eq!(action(&stack, key), expected, "{field} {key}");
+            }
+        }
+    }
 
     #[test]
     fn multiline_keeps_paragraphs_and_single_line_flattens_them() {

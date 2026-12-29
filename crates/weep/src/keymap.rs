@@ -21,6 +21,7 @@ use weep_keymap::{Keymap, Platform};
 const EDITOR: Option<&str> = Some("Editor");
 const DIFF_TEXT: Option<&str> = Some("DiffText");
 const WORKSPACE: Option<&str> = Some("Workspace");
+const FILE_DELETE: Option<&str> = Some("Workspace && !Input");
 /// Alt+2 is also `toggle-bottom-panel`; the Goto preview toggle applies only while
 /// a popup has the focus, as Fleet resolves it by context.
 const POPUP: Option<&str> = Some("Popup");
@@ -351,7 +352,7 @@ action_table! {
     "files/rename" => RenameFile, WORKSPACE;
     "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
     "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
-    "files/delete" => DeleteFile, WORKSPACE;
+    "files/delete" => DeleteFile, FILE_DELETE;
     "files/new-folder" => NewFolder, WORKSPACE;
     "toggle-hidden-files" => ToggleHiddenFiles, WORKSPACE;
     "open-in-associated-application" => OpenInAssociatedApplication, WORKSPACE;
@@ -2001,6 +2002,24 @@ mod tests {
         let first = found.first()?.action().as_any();
         let first = first.downcast_ref::<crate::pack_host::RunPackAction>()?;
         Some(first.id.clone())
+    }
+
+    #[test]
+    fn file_deletion_stops_at_a_focused_input() {
+        const NONE: &str = r#"{"keymap": []}"#;
+        for (platform, key) in [
+            (Platform::Windows, "shift-delete"),
+            (Platform::Linux, "shift-delete"),
+            (Platform::Mac, "cmd-backspace"),
+        ] {
+            let first = |contexts: &[&str]| heard(platform, None, NONE, key, contexts);
+            assert_eq!(
+                first(&["Workspace", "FileTree"]).as_deref(),
+                Some("files/delete")
+            );
+            assert_eq!(first(&["Workspace", "FileTree", "Input"]), None);
+            assert_eq!(first(&["Workspace", "Input Multiline"]), None);
+        }
     }
 
     /// A focused terminal's program gets every Ctrl+digit the terminal
