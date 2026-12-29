@@ -42,7 +42,7 @@ fn same_name(a: &OsStr, b: &OsStr) -> bool {
             && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
-fn same_entry(a: &Path, b: &Path) -> bool {
+pub(super) fn same_entry(a: &Path, b: &Path) -> bool {
     let (Some(left), Some(right)) = (a.file_name(), b.file_name()) else {
         return false;
     };

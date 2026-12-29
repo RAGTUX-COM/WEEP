@@ -34,6 +34,7 @@ mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/
 mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd), JSON as C# types
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
+mod file_delete;
 mod file_rename;
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
 mod git_compare;
@@ -3174,38 +3175,53 @@ impl Workspace {
         self.open_prompt(PromptKind::Rename { path }, &name, Vec::new(), window, cx);
     }
 
-    /// `files/delete`: Fleet removes a file at once, no dialog (ninth pass),
-    /// and asks first for a folder ("Delete Folder", M10 pass); WEEP sends
-    /// them to the system trash (every selected row when the tree has the
-    /// focus) and closes their tabs. With another tool of a panel focused it
-    /// does nothing: the key is that tool's, and the editor's file is not
-    /// what the user is at (the file went to the trash without a word).
+    /// Fleet deletes clean files at once and asks about folders. Also ask
+    /// before discarding edits, even in a document without an open tab.
     fn delete_file(&mut self, _: &DeleteFile, window: &mut Window, cx: &mut Context<Self>) {
         let tree = self.file_tree.read(cx).focus_handle(cx);
         if !tree.contains_focused(window, cx) && self.focused_panel(window, cx).is_some() {
             return;
         }
-        let paths = self.target_files(window, cx);
-        let folders = paths.iter().filter(|p| p.is_dir()).count();
-        if folders == 0 {
-            for path in &paths {
-                self.delete_path(path, cx);
+        let mut targets = Vec::new();
+        for path in file_delete::roots(self.target_files(window, cx)) {
+            match self.delete_target(&path, cx) {
+                Ok(target) => targets.push(target),
+                Err(e) => {
+                    self.notify_error("Cannot delete", format!("{}: {e}", path.display()), cx);
+                    return;
+                }
             }
+        }
+        if !targets.iter().any(file_delete::Target::asks) {
+            self.delete_paths(targets, cx);
             return;
         }
-        let name = |p: &Path| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
+        let unsaved: Vec<_> = targets
+            .iter()
+            .flat_map(|t| t.unsaved.iter().map(|e| e.0))
+            .collect();
+        let (title, what) = match targets.as_slice() {
+            [one] => {
+                let title = if one.folder {
+                    "Delete Folder"
+                } else {
+                    "Delete File"
+                };
+                let name = one.path.file_name().unwrap_or_default().to_string_lossy();
+                (title, format!("'{name}'"))
+            }
+            _ => ("Delete", format!("{} items", targets.len())),
         };
-        // Fleet's words for one folder; several rows are WEEP's (estimate).
-        let (title, what) = match paths.as_slice() {
-            [one] => ("Delete Folder", format!("'{}'", name(one))),
-            _ => ("Delete", format!("{} items", paths.len())),
+        let warning = if unsaved.is_empty() {
+            "This action cannot be undone."
+        } else {
+            "Unsaved changes will be lost."
         };
-        self.confirm(
+        self.confirm_holding(
+            closing::Asking::Other,
+            unsaved,
             title.into(),
-            Some(format!("Do you want to delete {what}? This action cannot be undone.").into()),
+            Some(format!("Do you want to delete {what}? {warning}").into()),
             vec![
                 DialogButton::dangerous("Delete"),
                 DialogButton::secondary("Cancel"),
@@ -3213,58 +3229,82 @@ impl Workspace {
             cx,
             move |this, choice, cx| {
                 if choice == 0 {
-                    for path in &paths {
-                        this.delete_path(path, cx);
-                    }
+                    this.delete_paths(targets, cx);
                 }
             },
         );
     }
 
-    fn delete_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let result = trash::delete(path).map_err(|e| std::io::Error::other(e.to_string()));
-        if let Err(e) = result {
-            self.notify_error("Cannot delete", format!("{}: {e}", path.display()), cx);
-            return;
-        }
-        // M12: its bookmarks go with it.
-        if let Some(store) = crate::bookmarks::BookmarkStore::try_global(cx) {
-            store.update(cx, |store, cx| store.remove_under(path, cx));
-        }
-        for p in 0..self.panes.len() {
-            for ix in (0..self.panes[p].tabs.len()).rev() {
-                let under = self.panes[p].tabs[ix]
-                    .path(cx)
-                    .is_some_and(|f| f == path || f.starts_with(path));
-                if under {
-                    self.panes[p].tabs.remove(ix);
-                    let pane = &mut self.panes[p];
-                    pane.active = if pane.tabs.is_empty() {
-                        None
-                    } else {
-                        Some(pane.active.unwrap_or(0).min(pane.tabs.len() - 1))
-                    };
+    fn delete_target(
+        &self,
+        path: &Path,
+        cx: &Context<Self>,
+    ) -> Result<file_delete::Target<EntityId>, String> {
+        let mut target = file_delete::Target::read(path)?;
+        let local = self.documents.iter().filter_map(|d| {
+            let doc = d.read(cx);
+            let edit = doc
+                .is_dirty()
+                .then(|| (d.entity_id(), doc.buffer.version()));
+            Some((doc.path.as_deref()?, edit))
+        });
+        let elsewhere =
+            closing::documents_elsewhere(cx.entity_id(), cx).filter_map(|d| d.path.as_deref());
+        target.check_open(local, elsewhere)?;
+        Ok(target)
+    }
+
+    fn delete_paths(
+        &mut self,
+        targets: Vec<file_delete::Target<EntityId>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut removed = Vec::new();
+        let mut discarded = Vec::new();
+        for target in targets {
+            let current = self.delete_target(&target.path, cx);
+            match target.delete(current, |path| {
+                trash::delete(path).map_err(|e| e.to_string())
+            }) {
+                Ok(ids) => {
+                    removed.push(target.path);
+                    discarded.extend(ids);
                 }
+                Err(e) => self.notify_error(
+                    "Cannot delete",
+                    format!("{}: {e}", target.path.display()),
+                    cx,
+                ),
             }
         }
-        // Its tabs dropped on panels go too.
-        let docked: Vec<EntityId> = self
-            .docked
-            .iter()
-            .filter(|(_, tab)| {
-                tab.path(cx)
-                    .is_some_and(|f| f == path || f.starts_with(path))
-            })
-            .map(|(_, tab)| tab.id())
-            .collect();
-        for id in docked {
-            self.remove_docked(id, cx);
+        if removed.is_empty() {
+            return;
         }
-        self.closed.retain(|c| c.path().is_none_or(|c| c != path));
-        self.prune_documents(cx);
+        if let Some(store) = crate::bookmarks::BookmarkStore::try_global(cx) {
+            store.update(cx, |store, cx| {
+                for path in &removed {
+                    store.remove_under(path, cx);
+                }
+            });
+        }
+        let deleted = |file: &Path| removed.iter().any(|path| file.starts_with(path));
+        let tabs: Vec<_> = self
+            .every_tab()
+            .filter(|tab| tab.path(cx).is_some_and(|path| deleted(&path)))
+            .map(Tab::id)
+            .collect();
+        for id in tabs {
+            if let Some((p, ix)) = self.tab_place(id) {
+                self.remove_tab(p, ix, cx);
+            } else {
+                self.remove_docked(id, cx);
+            }
+        }
+        self.closed.retain(|c| c.path().is_none_or(|p| !deleted(p)));
+        self.prune_discarding(&discarded, cx);
         self.files_changed(cx);
         self.focus_active_editor(cx);
-        cx.notify();
+        self.after_activate(cx);
     }
 
     fn change_line_endings(
