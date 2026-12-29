@@ -2686,14 +2686,24 @@ impl Workspace {
         &mut self,
         p: usize,
         position: Point<Pixels>,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(ix) = self.panes.get(p).and_then(|pane| pane.active) {
             self.activate_tab(p, ix, window, cx);
         }
-        let focus = self.active_editor().map(|e| e.read(cx).focus_handle(cx));
-        let entries = Self::entries(
+        let editor = self
+            .panes
+            .get(p)
+            .and_then(Pane::active_tab)
+            .and_then(Tab::editor);
+        let focus = editor.map(|e| e.focus_handle(cx));
+        let mut entries = editor
+            .filter(|_| compact)
+            .map(|e| self.layout_entries(e, cx))
+            .unwrap_or_default();
+        entries.extend(Self::entries(
             &[
                 "Recent Files=goto/recent-file",
                 "Recent Locations=weep/recent-locations",
@@ -2707,7 +2717,7 @@ impl Workspace {
                 "split-down",
             ],
             cx,
-        );
+        ));
         self.open_menu(entries, position, focus, cx);
     }
 

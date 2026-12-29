@@ -4529,7 +4529,7 @@ impl Workspace {
                 .child(icon(path, m.icon_size, theme.text_tertiary))
         };
         let row_menu = cx.entity();
-        div()
+        let row = div()
             .id(ElementId::NamedInteger("tab-row".into(), p as u64))
             .h(px(m.editor_tab_bar_height))
             .flex_shrink_0()
@@ -4581,44 +4581,60 @@ impl Workspace {
                     "expui/general/chevronRight",
                     -120. * m.zoom,
                 ))
-            })
-            // `weep.editor.corner` "ide": the active file's layouts at the
-            // row's end (`markdown::layout_toggles`).
-            .children(self.layout_toggles(pane.active_tab().and_then(|t| t.editor()), theme, m, cx))
-            // Then the row's ⋮ (`tab_row_more_menu`).
-            .when(
-                crate::editor::corner::is_ide(cx)
-                    && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui,
-                |d| {
-                    let more = cx.entity();
-                    d.child(
-                        div()
-                            .id(ElementId::NamedInteger("tab-row-more".into(), p as u64))
-                            .ml(px(m.corner_gap))
-                            .size(px(m.md_layout_cell))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(m.md_layout_radius))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.problems_weak_tag_bg))
-                            .tooltip(crate::tooltip::Tooltip::text("Recent Files, Tabs and More"))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |event, window, cx| {
-                                let position = event.position();
-                                more.update(cx, |this, cx| {
-                                    this.tab_row_more_menu(p, position, window, cx)
-                                });
-                            })
-                            .child(icon(
-                                "expui/general/moreVertical",
-                                m.icon_size,
-                                theme.text_tertiary,
-                            )),
-                    )
-                },
-            )
+            });
+        if !crate::editor::corner::is_ide(cx)
+            || crate::skin::Skin::current(cx) == crate::skin::Skin::Tui
+        {
+            return row.into_any_element();
+        }
+        let workspace = cx.entity();
+        let button = div()
+            .id(ElementId::NamedInteger("tab-row-more".into(), p as u64))
+            .ml(px(m.corner_gap))
+            .size(px(m.md_layout_cell))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(m.md_layout_radius))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.problems_weak_tag_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(icon(
+                "expui/general/moreVertical",
+                m.icon_size,
+                theme.text_tertiary,
+            ));
+        let more = move |compact: bool| {
+            let tip = if compact {
+                "Preview, Recent Files, Tabs and More"
+            } else {
+                "Recent Files, Tabs and More"
+            };
+            button
+                .tooltip(crate::tooltip::Tooltip::text(tip))
+                .on_click(move |event, window, cx| {
+                    let position = event.position();
+                    workspace.update(cx, |this, cx| {
+                        this.tab_row_more_menu(p, position, compact, window, cx)
+                    });
+                })
+        };
+        let Some(toggles) =
+            self.layout_toggles(pane.active_tab().and_then(Tab::editor), theme, m, cx)
+        else {
+            return row.child(more(false)).into_any_element();
+        };
+        let min_width = px(markdown::layout_width(m, pane.tabs.len() > 1));
+        gpui::container_query(move |size, _, _| {
+            let compact = size.width < min_width;
+            row.w_full()
+                .when(!compact, |row| row.child(toggles))
+                .child(more(compact))
+        })
+        .h(px(m.editor_tab_bar_height))
+        .flex_shrink_0()
+        .into_any_element()
     }
 
     fn render_tab_view(

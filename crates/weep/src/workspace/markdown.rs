@@ -104,6 +104,23 @@ impl Toggle {
     }
 }
 
+pub(super) fn layout_width(m: &Metrics, multiple: bool) -> f32 {
+    let controls = 4. * m.md_layout_cell + 2. * (m.corner_toggle_gap + m.corner_gap);
+    let arrows = if multiple {
+        2. * m.editor_tab_scroll_box + m.editor_tab_gap
+    } else {
+        0.
+    };
+    // Reserve five em for the filename between the icon and the close button.
+    let tab = 2. * (m.editor_tab_border + m.icon_size)
+        + m.editor_tab_pad_left
+        + m.editor_tab_pad_right
+        + m.editor_tab_icon_gap
+        + m.editor_tab_close_gap
+        + 5. * m.ui_font_size;
+    controls + arrows + tab + 2. * m.panel_pad_x
+}
+
 /// The toggle that is on for a preview `shown` (or not) in `layout`.
 fn toggle_of(shown: bool, layout: PreviewLayout) -> Toggle {
     match (shown, layout) {
@@ -1013,6 +1030,54 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn set_markdown_layout(
+        &mut self,
+        editor: &Entity<EditorView>,
+        toggle: Toggle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.markdown.views.get(&editor.entity_id()) else {
+            return;
+        };
+        let layout = match toggle {
+            Toggle::Text => None,
+            Toggle::TextAndPreview => Some(p.split),
+            Toggle::Preview => Some(PreviewLayout::Only),
+        };
+        self.set_preview(editor, layout.is_some(), layout, window, cx);
+    }
+
+    pub(super) fn layout_entries(
+        &self,
+        editor: &Entity<EditorView>,
+        cx: &Context<Self>,
+    ) -> Vec<MenuEntry> {
+        let Some(p) = self.markdown.views.get(&editor.entity_id()) else {
+            return Vec::new();
+        };
+        let active = toggle_of(self.markdown.in_tab(editor.entity_id()).is_some(), p.layout);
+        let mut entries = Vec::new();
+        for toggle in Toggle::ALL {
+            let workspace = cx.weak_entity();
+            let editor = editor.clone();
+            let mut entry = MenuEntry::custom(toggle.title(), move |window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.set_markdown_layout(&editor, toggle, window, cx);
+                });
+            });
+            if let MenuEntry::Item(row) = &mut entry {
+                row.extra.icon_room = true;
+                if toggle == active {
+                    row.extra.dot = Some(cx.global::<Theme>().border_focused);
+                }
+            }
+            entries.push(entry);
+        }
+        entries.push(MenuEntry::Separator);
+        entries
+    }
+
     /// `weep.editor.corner` "ide": a Markdown editor's three layouts as
     /// toggles at the end of its tab row, as the JetBrains IDEs have them
     /// (`rust-rover-probe/reports/live-corner.md`): the text alone, the text
@@ -1027,10 +1092,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let editor = editor?;
-        if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui
-            || !crate::editor::corner::is_ide(cx)
-            || !can_preview(editor, cx)
-        {
+        if !can_preview(editor, cx) {
             return None;
         }
         let p = self.markdown.views.get(&editor.entity_id())?;
@@ -1075,17 +1137,7 @@ impl Workspace {
                 ))
                 .on_click(move |_, window, cx| {
                     workspace.update(cx, |this, cx| {
-                        let split = this
-                            .markdown
-                            .views
-                            .get(&editor.entity_id())
-                            .map_or(PreviewLayout::Right, |p| p.split);
-                        let (shown, layout) = match t {
-                            Toggle::Text => (false, None),
-                            Toggle::TextAndPreview => (true, Some(split)),
-                            Toggle::Preview => (true, Some(PreviewLayout::Only)),
-                        };
-                        this.set_preview(&editor, shown, layout, window, cx);
+                        this.set_markdown_layout(&editor, t, window, cx);
                     });
                 })
         };
@@ -1431,8 +1483,17 @@ mod tests {
     use gpui::{point, px, size, Bounds};
     use weep_keymap::{Keymap, Platform};
 
-    /// The line's centre follows the pointer: a 1002 wide body with a 2 px
-    /// line has 1000 of room, so the pointer at 301 gives the text 300.
+    #[test]
+    fn narrow_rows_keep_space_for_the_name_and_tab_navigation() {
+        for zoom in [0.7, 1., 1.15, 1.55, 2.] {
+            let m = super::Metrics::at(zoom);
+            let one = super::layout_width(&m, false);
+            let many = super::layout_width(&m, true);
+            assert!(one > 200. * zoom && many < 300. * zoom);
+            assert!((many - one - 2. * m.editor_tab_scroll_box - m.editor_tab_gap).abs() < 0.001);
+        }
+    }
+
     #[test]
     fn the_lit_toggle_follows_the_preview() {
         assert_eq!(toggle_of(false, Only), Toggle::Text);
