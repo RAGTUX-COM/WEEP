@@ -3031,9 +3031,7 @@ impl Workspace {
                     moved |= *path != to;
                     *path = to;
                 }
-                Err(error) => {
-                    self.notify_error("Cannot move", format!("{}: {error}", path.display()), cx);
-                }
+                Err(error) => self.file_error("move to", folder, error, cx),
             }
         }
         if moved {
@@ -3043,6 +3041,15 @@ impl Workspace {
                 .update(cx, |tree, cx| tree.finish_move(folder, &selected, cx));
             cx.notify();
         }
+    }
+
+    fn file_error(&mut self, action: &str, path: &Path, error: String, cx: &mut Context<Self>) {
+        let name = if path == self.root {
+            self.file_tree.read(cx).root_name()
+        } else {
+            crate::debug_tool::relative_path(path, &self.root)
+        };
+        self.notify_error(&format!("Cannot {action} '{name}'"), error, cx);
     }
 
     /// Only after the file or folder moved on disk do its documents, tabs,
@@ -3208,7 +3215,7 @@ impl Workspace {
             match self.delete_target(&path, cx) {
                 Ok(target) => targets.push(target),
                 Err(e) => {
-                    self.notify_error("Cannot delete", format!("{}: {e}", path.display()), cx);
+                    self.file_error("delete", &path, e, cx);
                     return;
                 }
             }
@@ -3233,10 +3240,11 @@ impl Workspace {
             }
             _ => ("Delete", format!("{} items", targets.len())),
         };
-        let warning = if unsaved.is_empty() {
-            "This action cannot be undone."
-        } else {
+        let discards_edits = !unsaved.is_empty();
+        let warning = if discards_edits {
             "Unsaved changes will be lost."
+        } else {
+            "This action cannot be undone."
         };
         self.confirm_holding(
             closing::Asking::Other,
@@ -3254,6 +3262,11 @@ impl Workspace {
                 }
             },
         );
+        if discards_edits {
+            if let Some(dialog) = &self.dialog {
+                dialog.update(cx, |d, cx| d.focus_button(1, cx));
+            }
+        }
     }
 
     fn delete_target(
@@ -3291,11 +3304,7 @@ impl Workspace {
                     removed.push(target.path);
                     discarded.extend(ids);
                 }
-                Err(e) => self.notify_error(
-                    "Cannot delete",
-                    format!("{}: {e}", target.path.display()),
-                    cx,
-                ),
+                Err(e) => self.file_error("delete", &target.path, e, cx),
             }
         }
         if removed.is_empty() {
