@@ -1505,9 +1505,6 @@ pub struct EditorView {
     longest: Option<(u64, usize)>,
     badge: (usize, usize, usize),
     blame_hovered: bool,
-    /// How far below the editor's top the status badge sits: under the find
-    /// bar's band while the bar is open (`FindBar`).
-    status_top: Pixels,
     /// A Markdown preview to the right of this editor, as wide as it, with
     /// this gap between: Fleet's status badge (and the problems widget it
     /// opens) sits at the preview's top right then (`workspace/markdown.rs`).
@@ -1711,7 +1708,6 @@ impl EditorView {
             hbar_hovered: false,
             longest: None,
             badge: (0, 0, 0),
-            status_top: px(0.),
             status_beside: std::cell::Cell::new(None),
             top_inset: px(0.),
             caret_glide: None,
@@ -2022,7 +2018,7 @@ impl EditorView {
         // Over a Markdown preview to the right the find bar is not above it.
         let status_top = match self.status_beside.get() {
             Some(_) => px(0.),
-            None => self.status_top,
+            None => self.top_inset,
         }
         .max(crate::debug_panel::status_top_under_panel(cx.entity_id(), cx).unwrap_or(px(0.)));
         let shift = self
@@ -3124,7 +3120,7 @@ impl EditorView {
         // last frame's may belong to a scope the caret has left: Page Up from the
         // end of `main.rs` to line 5 keeps Fleet's one row of margin, M10).
         let sticky = lh * self.sticky_rows.iter().filter(|r| **r < point.row).count() as f32;
-        let (above, below) = if height
+        let (above, below) = if height - self.top_inset
             >= lh * (EDITOR_SCROLL_MARGIN_TOP_LINES + EDITOR_SCROLL_MARGIN_BOTTOM_LINES + 1.)
                 + sticky
         {
@@ -3182,7 +3178,12 @@ impl EditorView {
         let point = self.cursor_position(cx);
         let row = self.map.display_row(point.row, point.column);
         let max = self.max_scroll_y(cx);
-        let above = jump_offset(height, lh, self.goto_preview && self.tm.cell.is_none());
+        let above = self.top_inset
+            + jump_offset(
+                height - self.top_inset,
+                lh,
+                self.goto_preview && self.tm.cell.is_none(),
+            );
         self.scroll_y = (self.map.top(row) - above).clamp(self.min_scroll_y(), max);
     }
 
@@ -3204,7 +3205,8 @@ impl EditorView {
         // match there into the band's room, M10 editor forms).
         if top < self.scroll_y + self.top_inset || top + lh > self.scroll_y + height {
             let max = self.max_scroll_y(cx);
-            self.scroll_y = (top - height / 2.).clamp(self.min_scroll_y(), max);
+            let above = self.top_inset + jump_offset(height - self.top_inset, lh, false);
+            self.scroll_y = (top - above).clamp(self.min_scroll_y(), max);
         }
     }
 
@@ -3991,24 +3993,16 @@ impl EditorView {
 
     /// How far below the top the status badge sits (the find bar's band).
     pub fn status_top(&self) -> Pixels {
-        self.status_top
+        self.top_inset
     }
 
-    /// Fleet keeps the status badge under the find bar (seventeenth pass).
-    pub fn set_status_top(&mut self, top: Pixels, cx: &mut Context<Self>) {
-        if self.status_top != top {
-            self.status_top = top;
-            cx.notify();
-        }
-    }
-
-    /// The find bar's band (`top_inset`): opening it leaves the view where it
-    /// was and adds the band to the scroll range above the text, as Fleet's
-    /// thumb shows (M10 editor forms, `find`); closing it takes the band away.
-    pub fn set_top_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+    pub fn set_find_inset(&mut self, inset: Pixels, reveal: bool, cx: &mut Context<Self>) {
         if self.top_inset != inset {
             self.top_inset = inset;
             self.scroll_y = self.scroll_y.max(-inset);
+            if reveal {
+                self.center_cursor(cx);
+            }
             cx.notify();
         }
     }

@@ -2102,8 +2102,10 @@ fn find_bar_cover(
         - m.find_bar_detached_right
         - m.find_bar_detached_width
         - m.find_bar_cover_left;
-    let bar_bottom =
-        f32::from(bounds.top()) + m.find_bar_top + m.find_bar_height + m.find_bar_cover_bottom;
+    let bar_bottom = f32::from(bounds.top())
+        + m.find_bar_top
+        + crate::find::terminal_bar_height(bounds.size, m)
+        + m.find_bar_cover_bottom;
     cells_under(
         (f32::from(origin.x), f32::from(origin.y)),
         (f32::from(cell.0), f32::from(cell.1)),
