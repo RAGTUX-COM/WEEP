@@ -87,7 +87,7 @@ impl TextInput {
         {
             return;
         }
-        let (text, run, font_size, _) = self.display(window, cx);
+        let (text, run, font_size, _) = self.display(window, cx, px(0.));
         let state = self.multiline.as_mut().unwrap();
         let width = (state.width > px(0.)).then_some(state.width);
         let _ = state.shape(text, run, font_size, width, window);
@@ -312,9 +312,10 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (text, run, font_size, tui) = self.display(window, cx);
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
+        let caret = px(m.caret_width / 2.).max(px(1.));
+        let (text, run, font_size, tui) = self.display(window, cx, bounds.size.width - caret);
         let head = self.cursor_offset();
         let hint = self.is_empty();
         let focused = self.focus_handle.is_focused(window);
@@ -335,7 +336,6 @@ impl TextInput {
             ElementInputHandler::new(viewport, cx.entity()),
             cx,
         );
-        let caret = px(m.caret_width / 2.).max(px(1.));
         let gutter = if state.count > MAX_ROWS || state.scroll.max_offset().y > px(0.) {
             px(tui.map_or(m.scrollbar_thumb_hovered, |cell| cell.w))
         } else {

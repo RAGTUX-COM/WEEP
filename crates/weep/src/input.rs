@@ -154,6 +154,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: String,
     placeholder: SharedString,
+    short_hints: Vec<SharedString>,
     /// Byte offsets into `content`.
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -271,6 +272,7 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             content: String::new(),
             placeholder: placeholder.into(),
+            short_hints: Vec::new(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -366,12 +368,18 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn short_hints(mut self, hints: impl IntoIterator<Item = SharedString>) -> Self {
+        self.short_hints = hints.into_iter().collect();
+        self
+    }
+
     pub fn set_placeholder(
         &mut self,
         placeholder: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
         self.placeholder = placeholder.into();
+        self.short_hints.clear();
         cx.notify();
     }
 
@@ -1027,11 +1035,16 @@ struct TuiPaint {
 }
 
 impl TextInput {
-    fn display(&self, window: &Window, cx: &App) -> (SharedString, TextRun, f32, Option<Cell>) {
+    fn display(
+        &self,
+        window: &Window,
+        cx: &App,
+        width: Pixels,
+    ) -> (SharedString, TextRun, f32, Option<Cell>) {
         let theme = cx.global::<Theme>();
         let m = cx.global::<Metrics>();
         let placeholder = self.content.is_empty();
-        let text: SharedString = if placeholder && self.placeholder.contains(['\n', '\r']) {
+        let mut text: SharedString = if placeholder && self.placeholder.contains(['\n', '\r']) {
             field_text(&self.placeholder, false).into_owned().into()
         } else if placeholder {
             self.placeholder.clone()
@@ -1057,7 +1070,7 @@ impl TextInput {
         } else {
             self.color.unwrap_or(theme.input_text)
         };
-        let run = TextRun {
+        let mut run = TextRun {
             len: text.len(),
             font,
             color,
@@ -1069,6 +1082,37 @@ impl TextInput {
             }),
             strikethrough: None,
         };
+        if placeholder && tui.is_none() && !text.is_empty() {
+            let size = px(font_size);
+            let room = width.max(px(0.));
+            for next in self.short_hints.iter().map(Some).chain([None]) {
+                let line = window.text_system().shape_line(
+                    text.clone(),
+                    size,
+                    std::slice::from_ref(&run),
+                    None,
+                );
+                if line.width <= room {
+                    break;
+                }
+                text = match next {
+                    Some(hint) => hint.clone(),
+                    None => {
+                        let mut wrapper = cx.text_system().line_wrapper(run.font.clone(), size);
+                        wrapper
+                            .truncate_line(
+                                text,
+                                room,
+                                "…",
+                                std::slice::from_ref(&run),
+                                gpui::TruncateFrom::End,
+                            )
+                            .0
+                    }
+                };
+                run.len = text.len();
+            }
+        }
         (text, run, font_size, tui)
     }
 }
@@ -1110,7 +1154,7 @@ impl Element for InputElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let input = self.input.read(cx);
-        let (text, run, font_size, tui) = input.display(window, cx);
+        let (text, run, font_size, tui) = input.display(window, cx, bounds.size.width);
         let font = run.font.clone();
         let placeholder = input.content.is_empty();
         let line = window

@@ -627,7 +627,13 @@ impl GitTool {
         let chord = crate::keymap::chord_text("Ctrl+Enter", "cmd-return");
         let placeholder = format!("Commit message, press {chord} to commit");
         let message = cx.new(|cx| {
-            let mut input = TextInput::new(placeholder, cx).multiline();
+            let mut input = TextInput::new(placeholder, cx)
+                .short_hints([
+                    format!("Commit message ({chord})").into(),
+                    "Commit message".into(),
+                    "Message".into(),
+                ])
+                .multiline();
             input.pass_tab = true;
             input
         });
