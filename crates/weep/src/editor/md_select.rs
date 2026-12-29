@@ -165,7 +165,7 @@ impl EditorView {
             || self.bare
             || self.embed.is_some()
             || self.md_select.shut.is_some()
-            || !shows(self.md_select.armed, self.dragging, &selections)
+            || !shows(self.md_select.armed, self.dragging.is_some(), &selections)
         {
             self.md_select.menu = false;
             return Vec::new();

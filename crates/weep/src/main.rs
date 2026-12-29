@@ -360,15 +360,20 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
                 source: Default::default(),
             }),
         ],
-        ("drag", 4) | ("hold", 4) => {
-            let mut events = vec![hover(at(0), None), press(at(0), MouseButton::Left)];
+        ("drag" | "mdrag" | "hold", 4) => {
+            let button = if kind == "mdrag" {
+                MouseButton::Middle
+            } else {
+                MouseButton::Left
+            };
+            let mut events = vec![hover(at(0), None), press(at(0), button)];
             for i in 1..=8 {
                 let t = i as f32 / 8.;
                 let p = point(px(n[0] + (n[2] - n[0]) * t), px(n[1] + (n[3] - n[1]) * t));
-                events.push(hover(p, Some(MouseButton::Left)));
+                events.push(hover(p, Some(button)));
             }
-            if kind == "drag" {
-                events.push(release(at(2), MouseButton::Left));
+            if kind != "hold" {
+                events.push(release(at(2), button));
             }
             events
         }
@@ -385,7 +390,7 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
 /// `dclick:x;y` (a double click), `rclick:x;y`, `shift-click:x;y` and
 /// `alt-click:x;y` (the modifier held through the click), `scroll:x;y;dy` turns the wheel by `dy` pixels (negative
 /// scrolls down) and `drag:x1;y1;x2;y2` presses, moves in steps and releases
-/// (`hold:` the same without the release, to see what is dragged).
+/// (`mdrag:` uses the middle button, `hold:` keeps the left button down).
 fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
     let Ok(keys) = std::env::var("WEEP_KEYS") else {
         return;

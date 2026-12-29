@@ -977,7 +977,7 @@ impl EditorView {
             None => weep_vim::CaretShape::Block,
         };
         // Still while the mouse drags: the bar is where the selection ends.
-        let held = self.dragging || self.carries_text();
+        let held = self.dragging.is_some() || self.carries_text();
         let blink = blink && !held;
         Some(match held_shape(shape, held) {
             weep_vim::CaretShape::Block => (CaretShape::Block, false),

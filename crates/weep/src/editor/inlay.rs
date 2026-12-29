@@ -229,7 +229,7 @@ fn hints_with<'a>(hints: &'a [LineHint], cols: &Range<usize>, len: usize) -> &'a
 /// The last column a caret on a display row of `cols` can be at: the end
 /// of one whose row `continues` is the next one's start, where the caret is
 /// drawn.
-fn last_column(cols: &Range<usize>, continues: bool) -> usize {
+pub(super) fn last_column(cols: &Range<usize>, continues: bool) -> usize {
     cols.end - usize::from(continues && cols.end > cols.start)
 }
 

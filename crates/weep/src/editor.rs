@@ -16,6 +16,7 @@
 mod annotate; // M9: line-end notes, gutter marks, coverage stripes
 mod blame; // M10: the blame column in Fleet's form
 mod bookmarks; // M12: the toggle, the gutter mark
+mod column;
 pub(crate) mod corner; // `weep.editor.corner` "ide": the problem counters at the top right
 pub mod debug; // M8: quick evaluate (agent E)
 mod embed; // M10: a view hosted at its full height (the merge card's result)
@@ -1348,7 +1349,7 @@ pub struct EditorView {
     text_zoom: f32,
     options: ViewOptions,
     focus_handle: FocusHandle,
-    dragging: bool,
+    dragging: Option<column::SelectionDrag>,
     /// A press on selected text and the drag it became (`editor/text_drag.rs`).
     text_drag: Option<text_drag::TextDrag>,
     marked: Option<Range<usize>>,
@@ -1630,7 +1631,7 @@ impl EditorView {
             text_zoom: 1.,
             options,
             focus_handle: cx.focus_handle(),
-            dragging: false,
+            dragging: None,
             text_drag: None,
             marked: None,
             search: None,
@@ -3741,6 +3742,9 @@ impl EditorView {
             cx.notify();
             return;
         }
+        if self.selecting_columns() {
+            self.dragging = None;
+        }
         self.go(cx, |c, b| {
             let head = c.selection.head;
             c.clear_extra();
@@ -4380,11 +4384,11 @@ impl EditorView {
                     &self.options,
                     window,
                 );
-                let disp = tail.closest_index_for_x(x - mark_right);
+                let disp = crate::text_rows::closest_byte(&tail, x - mark_right);
                 let col = tail_col + tail_line.char_for_display_byte(disp);
                 return Hit::Text(buffer.point_to_offset(TextPoint::new(fold.end_row, col)));
             }
-            let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
+            let disp_byte = crate::text_rows::closest_byte(&shaped, x.max(px(0.)));
             let column = line.char_for_display_byte(disp_byte);
             return Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)));
         }
@@ -4397,7 +4401,7 @@ impl EditorView {
             .iter()
             .find(|m| x >= shaped.x_for_index(m.start) && x < shaped.x_for_index(m.end))
             .map(|m| range.start + line.char_for_display_byte(m.start));
-        let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
+        let disp_byte = crate::text_rows::closest_byte(&shaped, x.max(px(0.)));
         let continues = self.map.continues(row, seg);
         let column = line.clicked_column(disp_byte, &range, continues);
         let on_mark = on_mark.map(|c| buffer.point_to_offset(TextPoint::new(row, c)));
@@ -4698,7 +4702,7 @@ impl EditorView {
                     }
                 });
                 if clicks < 2 {
-                    self.dragging = true;
+                    self.dragging = Some(column::SelectionDrag::Linear);
                 }
                 self.expand_last = None;
                 self.restart_blink(cx);
@@ -4739,7 +4743,7 @@ impl EditorView {
             self.drag_selection(event.position, over, cx);
             return;
         }
-        if !self.dragging {
+        if !matches!(self.dragging, Some(column::SelectionDrag::Linear)) {
             return;
         }
         if let Hit::Text(offset) = self.hit(event.position, window, cx) {
@@ -4756,7 +4760,7 @@ impl EditorView {
         self.smart.hover_selecting = false;
         self.bar.drag = None;
         self.hbar.drag = None;
-        self.dragging = false;
+        self.dragging = None;
         // A Markdown selection's toolbar waits for the button's release.
         self.md_select_mouse_up();
         // Selected text let go: moved, or copied with Ctrl (Option on macOS).
@@ -7208,6 +7212,7 @@ impl Element for EditorElement {
             } else if reveal_x && bounds.size.width > px(0.) {
                 editor.reveal_caret_x(window, cx);
             }
+            editor.advance_column_drag(max, window, cx);
             if let Some(cell) = tm.cell {
                 // The tui grid scrolls by whole rows and columns, whatever
                 // moved it (the caret, a jump, a page).
@@ -9346,32 +9351,41 @@ impl Element for EditorElement {
         let hitbox = prepaint.hitbox.clone();
         let editor = self.editor.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble
-                && hitbox.is_hovered(window)
-                && event.button == MouseButton::Left
-            {
-                editor.update(cx, |editor, cx| editor.mouse_down(event, window, cx));
-            } else if phase == DispatchPhase::Bubble
-                && hitbox.is_hovered(window)
-                && event.button == MouseButton::Right
-            {
-                editor.update(cx, |editor, cx| editor.right_click(event, window, cx));
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                editor.update(cx, |editor, cx| match event.button {
+                    MouseButton::Left => editor.mouse_down(event, window, cx),
+                    MouseButton::Middle => editor.start_columns(event.position, window, cx),
+                    MouseButton::Right => editor.right_click(event, window, cx),
+                    _ => {}
+                });
             }
         });
         let editor = self.editor.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble {
-                return;
-            }
-            if event.pressed_button == Some(MouseButton::Left) {
-                editor.update(cx, |editor, cx| editor.mouse_drag(event, window, cx));
-            } else {
-                editor.update(cx, |editor, cx| editor.mouse_hover(event.position, cx));
+            if editor.read(cx).selecting_columns() {
+                if phase.capture() {
+                    editor.update(cx, |editor, cx| editor.queue_column_drag(event, cx));
+                }
+            } else if phase.bubble() {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    editor.update(cx, |editor, cx| editor.mouse_drag(event, window, cx));
+                } else {
+                    editor.update(cx, |editor, cx| editor.mouse_hover(event.position, cx));
+                }
             }
         });
         let editor = self.editor.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
-            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase.capture()
+                && event.button == MouseButton::Middle
+                && editor.read(cx).selecting_columns()
+            {
+                editor.update(cx, |editor, cx| {
+                    editor.select_columns(event.position, window, cx);
+                    editor.close_status(cx);
+                    editor.mouse_up(event, cx);
+                });
+            } else if phase.bubble() && event.button == MouseButton::Left {
                 editor.update(cx, |editor, cx| editor.mouse_up(event, cx));
             }
         });
