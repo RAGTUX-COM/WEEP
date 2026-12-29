@@ -744,7 +744,7 @@ impl Workspace {
         saved
     }
 
-    fn editor_of(&self, document: EntityId, cx: &App) -> Option<Entity<EditorView>> {
+    pub(super) fn editor_of(&self, document: EntityId, cx: &App) -> Option<Entity<EditorView>> {
         let mut editors = self.every_tab();
         editors
             .find_map(|t| {

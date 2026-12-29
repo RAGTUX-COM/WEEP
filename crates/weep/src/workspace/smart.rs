@@ -4331,10 +4331,7 @@ impl Workspace {
         if document.update(cx, |d, cx| !d.would_overwrite(cx) && !d.needs_reload()) {
             return true;
         }
-        let path = document.read(cx).path.clone().unwrap_or_default();
-        let message = format!("{} has been changed on disk", path.display());
-        self.notify_error("Save failed", message, cx);
-        cx.notify();
+        self.notify_disk_change(&document, "File not saved", cx);
         false
     }
 

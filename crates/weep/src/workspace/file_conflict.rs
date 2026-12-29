@@ -99,11 +99,7 @@ impl Workspace {
             }
             Change::Overwrite => {
                 if doc.disk_generation != generation || doc.disk_changed() {
-                    self.notify_error(
-                        "File changed again",
-                        format!("Review {} again before overwriting it.", doc.title()),
-                        cx,
-                    );
+                    self.notify_disk_change(&document, "File changed again", cx);
                     return;
                 }
                 self.unwritten.save_asked(document.entity_id());
@@ -117,6 +113,45 @@ impl Workspace {
                 }
             }
         }
+        cx.notify();
+    }
+
+    pub(super) fn notify_disk_change(
+        &mut self,
+        document: &Entity<Document>,
+        title: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = document.read(cx);
+        let Some(path) = doc.path.as_ref() else {
+            return;
+        };
+        let name = crate::debug_tool::relative_path(path, &self.root);
+        let message = format!("{name} changed on disk.");
+        if !doc.conflict {
+            self.notify_error(title, message, cx);
+            return;
+        }
+        let workspace = cx.weak_entity();
+        let id = document.entity_id();
+        let generation = doc.disk_generation;
+        let compare: crate::notifications::LinkFn = std::rc::Rc::new(move |_, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                let Some(editor) = this.editor_of(id, cx) else {
+                    return;
+                };
+                this.resolve_disk_change(&editor, Change::Compare, generation, cx);
+            });
+        });
+        self.notifications.update(cx, |n, cx| {
+            n.push_linked(
+                Level::Error,
+                title,
+                Some(message),
+                ("Compare".into(), compare),
+                cx,
+            )
+        });
         cx.notify();
     }
 
