@@ -4319,11 +4319,23 @@ impl Workspace {
         self.end_rename_for_save(editor, cx);
         let document = editor.read(cx).document.entity_id();
         self.unwritten.save_asked(document);
-        if crate::settings::for_root(cx, &self.root).editor_format_on_save() {
+        if !crate::settings::for_root(cx, &self.root).editor_format_on_save() {
+            self.write_editor(editor, cx);
+        } else if self.can_save_editor(editor, cx) {
             self.reformat(editor, format::Purpose::Save, cx);
-            return;
         }
-        self.write_editor(editor, cx);
+    }
+
+    fn can_save_editor(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) -> bool {
+        let document = editor.read(cx).document.clone();
+        if document.update(cx, |d, cx| !d.would_overwrite(cx) && !d.needs_reload()) {
+            return true;
+        }
+        let path = document.read(cx).path.clone().unwrap_or_default();
+        let message = format!("{} has been changed on disk", path.display());
+        self.notify_error("Save failed", message, cx);
+        cx.notify();
+        false
     }
 
     /// Writes the editor's document as it is, showing a failure; whether it
@@ -4334,7 +4346,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         // Nothing left over from a closed window writes its documents.
-        if self.window_closed {
+        if self.window_closed || !self.can_save_editor(editor, cx) {
             return false;
         }
         self.end_rename_for_save(editor, cx);

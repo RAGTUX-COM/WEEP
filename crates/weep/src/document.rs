@@ -284,6 +284,8 @@ pub struct Document {
     indent_source: Option<IndentSource>,
     /// The file's modification time when it was read or written.
     disk_modified: Option<std::time::SystemTime>,
+    /// External changes invalidate a pending format on save. Autosave does not.
+    pub(crate) disk_generation: u64,
     /// The file changed on disk while this text had unsaved edits: the editor
     /// shows Fleet's banner until Overwrite or Reload.
     pub conflict: bool,
@@ -404,6 +406,7 @@ impl Document {
             source_icons: None,
             indent_source: None,
             disk_modified: None,
+            disk_generation: 0,
             conflict: false,
             hunks: Default::default(),
             line_status: Default::default(),
@@ -458,12 +461,25 @@ impl Document {
         self.conflict
     }
 
+    pub(crate) fn needs_reload(&self) -> bool {
+        !self.is_dirty() && self.disk_changed()
+    }
+
+    pub(crate) fn same_save_target(&self, path: &std::path::Path, disk_generation: u64) -> bool {
+        self.path.as_deref() == Some(path) && self.disk_generation == disk_generation
+    }
+
+    fn record_disk_change(&mut self) {
+        self.disk_modified = self.path.as_deref().and_then(modified_time);
+        self.disk_generation += 1;
+    }
+
     /// The file changed under the document: a clean one follows the disk, an
     /// edited one raises the banner.
     pub fn note_disk_change(&mut self, cx: &mut Context<Self>) {
         if self.is_dirty() {
             self.conflict = true;
-            self.disk_modified = self.path.as_deref().and_then(modified_time);
+            self.record_disk_change();
             cx.notify();
         } else if let Err(e) = self.reload_from_disk(cx) {
             eprintln!("weep: cannot reload {}: {e:#}", self.title());
@@ -480,7 +496,7 @@ impl Document {
         }
         let text = std::fs::read_to_string(&path)?;
         self.edit(cx, |buffer| buffer.reload(&text));
-        self.disk_modified = modified_time(&path);
+        self.record_disk_change();
         self.conflict = false;
         cx.emit(DocumentEvent::Saved);
         cx.notify();
@@ -795,7 +811,7 @@ impl Document {
         }
         self.buffer.set_crlf(crlf);
         self.buffer.mark_saved();
-        self.disk_modified = self.path.as_deref().and_then(modified_time);
+        self.record_disk_change();
         self.conflict = false;
         cx.emit(DocumentEvent::Saved);
         cx.notify();
@@ -2941,6 +2957,45 @@ mod tests {
         assert!(differs_from_disk(None, Some(then)));
         assert!(!differs_from_disk(Some(then), None));
         assert!(!differs_from_disk(None, None));
+    }
+
+    #[test]
+    fn a_clean_buffer_needs_a_reload_before_saving_over_a_disk_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open.txt");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(Some(path.clone()), "", &settings);
+        assert!(!doc.needs_reload());
+        std::fs::write(&path, "external").unwrap();
+        assert!(doc.needs_reload());
+        doc.buffer.set_text("edited");
+        assert!(!doc.needs_reload());
+    }
+
+    #[test]
+    fn a_pending_save_survives_undo_but_expires_on_disk_change_or_save_as() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open.txt");
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(Some(path.clone()), "", &settings);
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.insert(&mut doc.buffer, "edited");
+        let requested = doc.disk_generation;
+        cursor.undo(&mut doc.buffer);
+        assert!(!doc.is_dirty());
+        assert!(doc.same_save_target(&path, requested));
+
+        std::fs::write(&path, "external").unwrap();
+        doc.record_disk_change();
+        assert!(!doc.disk_changed());
+        assert!(!doc.same_save_target(&path, requested));
+        let requested = doc.disk_generation;
+        doc.retarget(Some(dir.path().join("copy.txt")));
+        assert!(!doc.same_save_target(&path, requested));
     }
 
     #[test]

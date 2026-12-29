@@ -71,6 +71,7 @@ struct Run {
     then_save: bool,
     editor: WeakEntity<EditorView>,
     path: PathBuf,
+    disk_generation: u64,
     /// Kills the command line tool running for the step.
     cancel: Option<weep_format::Cancel>,
 }
@@ -148,7 +149,8 @@ impl Workspace {
         let document = editor.read(cx).document.entity_id();
         let mut then_save = false;
         if let Some(old) = self.smart.format.running.remove(&document) {
-            then_save = old.saves();
+            let doc = editor.read(cx).document.read(cx);
+            then_save = old.saves() && doc.same_save_target(&old.path, old.disk_generation);
             if let Some(cancel) = old.cancel {
                 cancel.cancel();
             }
@@ -185,6 +187,7 @@ impl Workspace {
             then_save,
             editor: editor.downgrade(),
             path,
+            disk_generation: editor.read(cx).document.read(cx).disk_generation,
             cancel: None,
         };
         self.smart.format.running.insert(document, run);
@@ -356,20 +359,24 @@ impl Workspace {
             .is_some_and(|r| r.serial == serial && r.step == step)
     }
 
-    /// Whether an answer for a save may still be used (the closing
-    /// dialogs' rule, `FormatReply`); a reformat's always may while its
-    /// editor is open. A save that may not is dropped here (an owed one is
-    /// written when its dialog lets it go, as it is).
+    /// Drop stale saves before applying the formatter's edits. A close
+    /// dialog can defer the write until the user answers (`FormatReply`).
     fn format_may_go_on(&mut self, document: EntityId, cx: &mut Context<Self>) -> bool {
         let Some(run) = self.smart.format.running.get(&document) else {
             return false;
         };
-        let alive = run.editor.upgrade().is_some();
-        let go = alive
-            && match run.purpose {
-                Purpose::Save => self.format_arrived(document, cx) == FormatReply::Save,
-                Purpose::Reformat(_) => true,
-            };
+        let go = match run.editor.upgrade() {
+            None => false,
+            Some(editor) if run.saves() => {
+                let doc = editor.read(cx).document.read(cx);
+                let current = doc.same_save_target(&run.path, run.disk_generation);
+                let manual = run.purpose != Purpose::Save;
+                self.can_save_editor(&editor, cx)
+                    && current
+                    && (manual || self.format_arrived(document, cx) == FormatReply::Save)
+            }
+            Some(_) => true,
+        };
         if !go {
             self.smart.format.running.remove(&document);
         }
@@ -474,7 +481,9 @@ impl Workspace {
                 {
                     cancel.cancel();
                 }
-                this.format_next(document, cx);
+                if this.format_may_go_on(document, cx) {
+                    this.format_next(document, cx);
+                }
             });
         })
         .detach();

@@ -2440,7 +2440,10 @@ impl Workspace {
         if let Some(from) = &from {
             self.smart_document_closed(from);
         }
-        doc.update(cx, |d, cx| d.set_path(Some(to.clone()), cx));
+        doc.update(cx, |d, cx| {
+            d.set_path(Some(to.clone()), cx);
+            d.conflict = false;
+        });
         self.save_editor(editor, cx);
         self.smart_document_opened(&doc, cx);
         self.smart_refresh_editors(cx);

@@ -726,11 +726,8 @@ impl Workspace {
         }
     }
 
-    /// Writes the dirty ones of `documents` that a tab shows, as they are
-    /// (nothing is formatted), but none over a change on disk: that takes
-    /// the banner's Overwrite or a save of the file itself. Every one is
-    /// tried and each failure shown; false when any of them still has
-    /// unsaved edits.
+    /// Saves every open dirty document in the list without formatting.
+    /// Returns false if any write fails or edits remain.
     pub(super) fn save_documents(
         &mut self,
         documents: &[EntityId],
@@ -742,15 +739,6 @@ impl Workspace {
             let Some(editor) = editor else {
                 continue;
             };
-            let document = editor.read(cx).document.clone();
-            if document.update(cx, |d, cx| d.would_overwrite(cx)) {
-                saved = false;
-                let path = document.read(cx).path.clone().unwrap_or_default();
-                let message = format!("{} has been changed on disk", path.display());
-                self.notify_error("Save failed", message, cx);
-                cx.notify();
-                continue;
-            }
             saved &= self.write_editor(&editor, cx) && !editor.read(cx).is_dirty(cx);
         }
         saved
