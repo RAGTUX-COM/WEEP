@@ -7,6 +7,38 @@ pub(super) enum Destination<'a> {
     Folder(&'a Path),
 }
 
+pub(super) fn check_name(name: &str) -> Result<(), &'static str> {
+    if name.contains('\0') {
+        return Err("A name cannot contain a null character");
+    }
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    if name.ends_with(['.', ' ']) {
+        return Err("A name cannot end in a space or a period on Windows");
+    }
+    if name.contains(['<', '>', ':', '"', '|', '?', '*']) || name.chars().any(|c| c < ' ') {
+        return Err("Use a name without control characters or < > : \" | ? *");
+    }
+    let stem = name
+        .split_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    if matches!(stem.as_str(), "CON" | "NUL" | "PRN" | "AUX")
+        || matches!(
+            port,
+            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        )
+    {
+        return Err("This name is reserved by Windows");
+    }
+    Ok(())
+}
+
 pub(super) fn rename<'a>(
     from: &Path,
     destination: Destination<'_>,
@@ -15,13 +47,10 @@ pub(super) fn rename<'a>(
 ) -> Result<PathBuf, String> {
     let to = match destination {
         Destination::Name(name) => {
-            if name.trim().is_empty()
-                || matches!(name, "." | "..")
-                || name.contains(['/', '\\', '\0'])
-                || cfg!(windows) && (name.contains(':') || name.ends_with(['.', ' ']))
-            {
+            if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\']) {
                 return Err("Enter a file or folder name, without a path".into());
             }
+            check_name(name)?;
             from.with_file_name(name)
         }
         Destination::Folder(folder) => {

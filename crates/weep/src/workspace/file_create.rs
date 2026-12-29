@@ -1,4 +1,4 @@
-use super::file_rename::same_entry;
+use super::file_rename::{check_name, same_entry};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,10 +14,14 @@ pub(super) fn create(dir: &Path, name: &str, kind: Kind, open: &[&Path]) -> io::
     let relative = Path::new(name);
     if relative.has_root()
         || relative.file_name().is_none()
-        || name.contains('\0')
-        || cfg!(windows) && (name.contains(':') || name.ends_with('.'))
+        || matches!(kind, Kind::File) && name.ends_with(std::path::is_separator)
     {
         return Err(io::Error::other("Enter a name or relative path"));
+    }
+    for part in name.split(std::path::is_separator) {
+        if !matches!(part, "" | "." | "..") {
+            check_name(part).map_err(io::Error::other)?;
+        }
     }
     if !dir.is_dir() {
         return Err(io::Error::other(
@@ -78,6 +82,31 @@ pub(super) fn scratch(dir: &Path, open: &[&Path]) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use Kind::{File, Folder};
+
+    #[test]
+    fn a_file_needs_a_name_after_the_last_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(create(dir.path(), "notes/draft/", File, &[]).is_err());
+        assert!(!dir.path().join("notes").exists());
+        assert!(create(dir.path(), "notes/draft/", Folder, &[]).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_components_leave_no_directories_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in [
+            "a/b?.txt",
+            r"b\bad.\c",
+            "c/CON.txt",
+            "d/LPT2/x",
+            "e/ok/invalid|name",
+        ] {
+            assert!(create(dir.path(), path, File, &[]).is_err(), "{path}");
+            assert!(dir.path().read_dir().unwrap().next().is_none(), "{path}");
+        }
+        assert!(create(dir.path(), "ok/COM20.txt", File, &[]).is_ok());
+    }
 
     #[test]
     fn create_nested_entries_once_and_retry_under_a_new_name() {
