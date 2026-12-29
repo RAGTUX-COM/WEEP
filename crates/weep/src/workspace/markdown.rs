@@ -38,7 +38,17 @@ pub(super) enum PreviewLayout {
 }
 
 impl PreviewLayout {
-    /// The group's order, left to right.
+    fn fit(self, size: gpui::Size<Pixels>, m: &Metrics) -> Self {
+        if self == Self::Right
+            && size.width < px(2. * m.editor_min_width + m.md_split_line)
+            && size.height >= px(2. * m.md_split_min + m.md_split_line)
+        {
+            Self::Below
+        } else {
+            self
+        }
+    }
+
     /// The group's buttons from the left for the layout `self`: `ALL` with
     /// its own swapped to the right end, where the button stands alone
     /// when the group is shut (Fleet: Below, Right, Only for Only and
@@ -144,6 +154,7 @@ impl Placement {
     }
 }
 
+#[derive(Clone)]
 struct Preview {
     view: Entity<MarkdownPreview>,
     shown: bool,
@@ -173,8 +184,10 @@ impl Preview {
 
 /// The line between a Markdown file's text and its preview being dragged:
 /// the editor whose tab it is in.
+#[derive(Clone, Copy)]
 struct MdSplitDrag {
     editor: EntityId,
+    layout: PreviewLayout,
 }
 
 /// The text half's share of the room (the body's `extent` less the
@@ -582,16 +595,16 @@ impl Workspace {
     /// the text half's share follows the pointer.
     fn md_split_moved(
         &mut self,
-        editor: EntityId,
+        drag: MdSplitDrag,
         at: Point<Pixels>,
         body: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
         let m = *cx.global::<Metrics>();
-        let Some(p) = self.markdown.views.get_mut(&editor) else {
+        let Some(p) = self.markdown.views.get_mut(&drag.editor) else {
             return;
         };
-        let (extent, pointer) = match p.layout {
+        let (extent, pointer) = match drag.layout {
             PreviewLayout::Below => (body.size.height, at.y - body.top()),
             _ => (body.size.width, at.x - body.left()),
         };
@@ -601,7 +614,7 @@ impl Workspace {
             f32::from(pointer),
             m.md_split_min,
         );
-        match p.layout {
+        match drag.layout {
             PreviewLayout::Below => p.ratio_below = ratio,
             _ => p.ratio_right = ratio,
         }
@@ -641,12 +654,10 @@ impl Workspace {
             .then(|| crate::skin::Cell::current(cx));
         let shown = self.markdown.in_tab(editor.entity_id()).is_some();
         let layout = preview.layout;
+        let ide = crate::editor::corner::is_ide(cx);
         // The "ide" corner's counters stay over the text half, as the IDEs'
         // do; Fleet's badge goes over the preview.
-        let beside = shown
-            && layout == PreviewLayout::Right
-            && tui.is_none()
-            && !crate::editor::corner::is_ide(cx);
+        let beside = shown && layout == PreviewLayout::Right && tui.is_none() && !ide;
         // The badge goes past the text half by the line and the preview:
         // the editor adds its own width, so the preview's excess over it
         // (last frame's, as the editor's width is) goes in the gap.
@@ -661,14 +672,30 @@ impl Workspace {
         editor.read(cx).set_status_beside(beside.then_some(gap));
         // The "ide" corner has its toggles at the end of the tab row instead
         // (`layout_toggles`).
-        let buttons = match tui {
-            Some(_) => None,
-            None if crate::editor::corner::is_ide(cx) => None,
-            None => Some(self.layout_buttons(editor, shown, layout, theme, m, window, cx)),
-        };
-        let body = if !shown {
-            text(editor).into_any_element()
-        } else {
+        let buttons = (tui.is_none() && !ide)
+            .then(|| self.layout_buttons(editor, shown, layout, theme, m, window, cx));
+        let text = text(editor);
+        let frame = div().relative().size_full();
+        if !shown {
+            return frame.child(text).children(buttons).into_any_element();
+        }
+        let id = editor.entity_id();
+        let moved = cx.listener(move |this, e: &DragMoveEvent<MdSplitDrag>, _, cx| {
+            let drag = *e.drag(cx);
+            if drag.editor == id {
+                this.md_split_moved(drag, e.event.position, e.bounds, cx);
+            }
+        });
+        let preview = preview.clone();
+        let metrics = *m;
+        let body = gpui::container_query(move |size, _, cx| {
+            let m = &metrics;
+            let theme = cx.global::<Theme>();
+            let layout = if tui.is_none() && ide {
+                layout.fit(size, m)
+            } else {
+                layout
+            };
             let line = preview.line.clone();
             // Below, the line is stretched across the column (a percentage
             // width there came out 0).
@@ -744,7 +771,7 @@ impl Workspace {
             let handle = |below: bool| {
                 let cell = line.clone();
                 let hit = px(m.md_split_hit);
-                let key = editor.entity_id().as_u64();
+                let key = id.as_u64();
                 let mut handle = div()
                     .id(ElementId::NamedInteger("md-split".into(), key))
                     .size_full()
@@ -760,12 +787,9 @@ impl Workspace {
                         theme,
                         m,
                     ))
-                    .on_drag(
-                        MdSplitDrag {
-                            editor: editor.entity_id(),
-                        },
-                        |_, _, _, cx| cx.new(|_| EmptyView),
-                    )
+                    .on_drag(MdSplitDrag { editor: id, layout }, |_, _, _, cx| {
+                        cx.new(|_| EmptyView)
+                    })
                     .into_any_element();
                 canvas(
                     move |_, window, cx| {
@@ -783,12 +807,6 @@ impl Workspace {
                 .absolute()
                 .inset_0()
             };
-            let id = editor.entity_id();
-            let moved = cx.listener(move |this, e: &DragMoveEvent<MdSplitDrag>, _, cx| {
-                if e.drag(cx).editor == id {
-                    this.md_split_moved(id, e.event.position, e.bounds, cx);
-                }
-            });
             // The halves share the room by the ratio, each keeping
             // `md_split_min`; the tui skin's stay halves of the grid.
             let ratio = preview.ratio(layout);
@@ -821,7 +839,7 @@ impl Workspace {
                             .child(preview.view.clone()),
                     )
                     .child(separator(false))
-                    .child(half(div(), ratio).h_full().child(text(editor)))
+                    .child(half(div(), ratio).h_full().child(text))
                     .child(drag::bounds_canvas(&preview.body))
                     .when(tui.is_none(), |d| {
                         d.child(handle(false)).on_drag_move(moved)
@@ -834,7 +852,7 @@ impl Workspace {
                     .flex_col()
                     // Stretched across, not `w_full`: a percentage of the
                     // column's width left the text half 0 wide.
-                    .child(half(div(), ratio).child(text(editor)))
+                    .child(half(div(), ratio).child(text))
                     .child(separator(true))
                     .child(
                         half(div(), 1. - ratio)
@@ -848,13 +866,8 @@ impl Workspace {
                     .child(preview.view.clone())
                     .into_any_element(),
             }
-        };
-        div()
-            .relative()
-            .size_full()
-            .child(body)
-            .children(buttons)
-            .into_any_element()
+        });
+        frame.child(body).children(buttons).into_any_element()
     }
 
     /// Each editor's group of layout buttons follows the pointer, once a
@@ -1500,6 +1513,21 @@ mod tests {
         assert_eq!(toggle_of(true, Right), Toggle::TextAndPreview);
         assert_eq!(toggle_of(true, Below), Toggle::TextAndPreview);
         assert_eq!(toggle_of(true, Only), Toggle::Preview);
+    }
+
+    #[test]
+    fn a_narrow_split_stacks_when_both_halves_can_still_be_resized() {
+        for zoom in [0.7, 1., 1.15, 1.55, 2.] {
+            let m = super::Metrics::at(zoom);
+            let narrow = size(px(226. * zoom), px(330. * zoom));
+            let squat = size(narrow.width, px(120. * zoom));
+            let wide = size(px(720. * zoom), narrow.height);
+            assert_eq!(Right.fit(narrow, &m), Below);
+            assert_eq!(Right.fit(squat, &m), Right);
+            assert_eq!(Right.fit(wide, &m), Right);
+            assert_eq!(Only.fit(narrow, &m), Only);
+            assert_eq!(Below.fit(wide, &m), Below);
+        }
     }
 
     #[test]

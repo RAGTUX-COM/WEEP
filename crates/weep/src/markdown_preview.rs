@@ -734,15 +734,21 @@ impl Render for MarkdownPreview {
                 select: &frame.select,
                 pieces: StdCell::new(0),
             };
-            // The page's padding and the gaps between blocks are the items'.
             div()
-                .px(pad_x)
                 .pt(if ix == 0 { pad_y } else { gap })
                 .when(ix + 1 == count, |d| d.pb(pad_y))
                 .child(painter.block(&parsed.blocks[ix], 0, text_color))
                 .into_any_element()
         })
         .size_full();
+        let blocks = gpui::container_query(move |size, _, _| {
+            let inset = if tui.is_some() {
+                pad_x
+            } else {
+                pad_x.min(size.width / 12.)
+            };
+            blocks.px(inset)
+        });
         // Fleet's list keys scroll it while it has the focus: a click gives
         // it the focus, as the Only layout does (the sweep: focus never
         // entered, nothing moved it).
