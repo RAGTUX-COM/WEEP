@@ -183,10 +183,14 @@ pub struct Buffer {
 /// A file's text as a [`Buffer`] opens it: CRLF endings become LF (a lone
 /// CR stays). Offsets into a file that is not open count in this text.
 pub fn normalise_endings(text: &str) -> Cow<'_, str> {
+    file_text(text).0
+}
+
+fn file_text(text: &str) -> (Cow<'_, str>, bool) {
     if text.contains("\r\n") {
-        text.replace("\r\n", "\n").into()
+        (text.replace("\r\n", "\n").into(), true)
     } else {
-        text.into()
+        (text.into(), false)
     }
 }
 
@@ -232,8 +236,8 @@ impl Buffer {
     /// A buffer holding `text`. CRLF endings are normalised to LF in memory
     /// and remembered, so a Windows file is written back as it came.
     pub fn new(text: &str) -> Self {
-        let crlf = text.contains("\r\n");
-        let rope = Rope::from_str(&normalise_endings(text));
+        let (text, crlf) = file_text(text);
+        let rope = Rope::from_str(&text);
         Buffer {
             saved: rope.clone(),
             odd_breaks: has_odd_breaks(&rope),
@@ -248,8 +252,15 @@ impl Buffer {
         }
     }
 
-    /// Replaces the whole text (a reload from disk), as one undo step. Only
-    /// what differs is replaced: the start and the end the two texts share
+    pub fn reload(&mut self, text: &str) {
+        let (text, crlf) = file_text(text);
+        self.set_text(&text);
+        self.crlf = crlf;
+        self.mark_saved();
+    }
+
+    /// Replaces LF text as one undo step. Only what differs is replaced:
+    /// the start and the end the two texts share
     /// stay, and with them the carets, the breakpoints and the run icons on
     /// them (a reload once put every caret at the file's end).
     pub fn set_text(&mut self, text: &str) {
@@ -914,6 +925,28 @@ mod tests {
         assert!(b.uses_crlf());
         assert_eq!(b.text(), "a\nb\n");
         assert_eq!(b.text_for_file(), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn reload_picks_up_line_endings_and_preserves_undo() {
+        let mut b = Buffer::new("one\r\ntwo\r\n");
+        b.set_text("edited\ntwo\n");
+        b.reload("новая строка\r\ntwo\r\n");
+        assert_eq!(b.text(), "новая строка\ntwo\n");
+        assert_eq!(b.text_for_file(), "новая строка\r\ntwo\r\n");
+        assert!(!b.is_dirty());
+        b.undo();
+        assert_eq!(b.text(), "edited\ntwo\n");
+        assert!(b.is_dirty());
+
+        b.reload("edited\ntwo\n");
+        assert!(!b.uses_crlf());
+        assert_eq!(b.text_for_file(), "edited\ntwo\n");
+        let version = b.version();
+        b.reload("edited\r\ntwo\r\n");
+        assert!(b.uses_crlf());
+        assert_eq!(b.version(), version);
+        assert_eq!(b.text_for_file(), "edited\r\ntwo\r\n");
     }
 
     #[test]

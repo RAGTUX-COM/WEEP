@@ -479,8 +479,7 @@ impl Document {
             return Ok(());
         }
         let text = std::fs::read_to_string(&path)?;
-        self.edit(cx, |buffer| buffer.set_text(&text));
-        self.buffer.mark_saved();
+        self.edit(cx, |buffer| buffer.reload(&text));
         self.disk_modified = modified_time(&path);
         self.conflict = false;
         cx.emit(DocumentEvent::Saved);
