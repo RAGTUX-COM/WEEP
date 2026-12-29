@@ -57,6 +57,7 @@ pub(crate) use packs::packs_gone_globally;
 mod dotnet_tools; // the C# and F# pack's rung 6: NuGet packages checked, EF Core's commands
 mod empty_panel;
 mod kept_tools; // the panels' tools over a restart
+mod open_files;
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)

@@ -1,4 +1,4 @@
-use super::{file_delete, file_rename, Workspace};
+use super::{file_delete, file_rename, open_files::entry_type, Workspace};
 use crate::actions::{Copy, Cut, Paste};
 use anyhow::{ensure, Context as _, Result};
 use gpui::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Focusable, Global, Window};
@@ -228,26 +228,6 @@ impl Workspace {
         })
         .detach();
     }
-}
-
-fn entry_type(path: &Path) -> Result<fs::FileType> {
-    let meta = path.symlink_metadata()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        ensure!(
-            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "Unsupported link: {}",
-            path.display()
-        );
-    }
-    ensure!(
-        meta.is_file() || meta.is_dir(),
-        "Unsupported link or special file: {}",
-        path.display()
-    );
-    Ok(meta.file_type())
 }
 
 fn checked_path(path: &Path) -> Result<fs::FileType> {
