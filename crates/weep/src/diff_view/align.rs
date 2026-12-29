@@ -1,62 +1,16 @@
 use super::{change_words, expanded_text, InlineWords, Side, Tone};
 
-fn words(line: &Option<Side>) -> Vec<&str> {
-    let text = line.as_ref().map_or("", |s| s.text.as_ref());
-    let mut parts: Vec<_> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.is_empty() {
-        parts.push(text.trim());
-    }
-    parts
-}
-
-fn similarity(a: &[&str], b: &[&str]) -> (usize, usize) {
-    let pairs = a.iter().zip(b);
-    let prefix = pairs.clone().take_while(|(l, r)| l == r).count();
-    let suffix = a
-        .iter()
-        .rev()
-        .zip(b.iter().rev())
-        .take_while(|(l, r)| l == r)
-        .count();
-    (prefix, suffix.max(pairs.filter(|(l, r)| l == r).count()))
-}
-
 fn pad(short: &mut Vec<Option<Side>>, long: &[Option<Side>]) {
-    const MAX_PAIRS: usize = 256 * 1024;
-    let count = short.len();
-    let extra = long.len() - count;
-    let offsets = if count.saturating_mul(extra + 1) > MAX_PAIRS {
-        vec![0, extra]
-    } else {
-        (0..=extra).collect()
-    };
-    let width = offsets.len();
-    let lines: Vec<_> = long.iter().map(words).collect();
-    let mut best = vec![(0, 0); width];
-    let mut skip = vec![false; count * width];
-    for (i, line) in short.iter().enumerate() {
-        let terms = words(line);
-        for (j, gap) in offsets.iter().enumerate() {
-            let (prefix, shared) = similarity(&terms, &lines[i + gap]);
-            best[j].0 += prefix;
-            best[j].1 += shared;
-            if j > 0 && best[j - 1] >= best[j] {
-                best[j] = best[j - 1];
-                skip[i * width + j] = true;
-            }
-        }
+    fn texts(sides: &[Option<Side>]) -> Vec<&str> {
+        sides
+            .iter()
+            .map(|s| s.as_ref().map_or("", |s| s.text.as_ref()))
+            .collect()
     }
-
+    let pairs = crate::diff_words::align::pair(&texts(short), &texts(long));
     short.resize_with(long.len(), || None);
-    let mut j = width - 1;
-    for i in (0..count).rev() {
-        while skip[i * width + j] {
-            j -= 1;
-        }
-        short.swap(i, i + offsets[j]);
+    for (i, j) in pairs.into_iter().enumerate().rev() {
+        short.swap(i, j);
     }
 }
 
@@ -224,6 +178,26 @@ mod tests {
         assert_eq!(rows[255], (256, 256));
         assert!(rows[256..768].iter().all(|&(left, _)| left == 0));
         assert_eq!(rows[768], (257, 769));
+    }
+
+    #[test]
+    fn separate_insertions_between_repeated_edits_keep_their_line_numbers() {
+        let old = "let price = 1;\n".repeat(600);
+        let edited = "let price = 2;\n".repeat(200);
+        let added = "let tax = 1;\n".repeat(300);
+        let new = format!("{edited}{added}{edited}{added}{edited}");
+        let forward = numbers(&display(&old, &new, Skin::Fleet));
+        let reverse = numbers(&display(&new, &old, Skin::Fleet));
+        for line in 1..=1200 {
+            let original = match line {
+                1..=200 => line,
+                501..=700 => line - 300,
+                1001..=1200 => line - 600,
+                _ => 0,
+            };
+            assert_eq!(forward[line - 1], (original, line));
+            assert_eq!(reverse[line - 1], (line, original));
+        }
     }
 
     #[test]

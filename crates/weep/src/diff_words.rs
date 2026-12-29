@@ -3,6 +3,8 @@ use crate::theme::{Metrics, Theme};
 use crate::{editor, skin};
 use gpui::{fill, point, px, Bounds, Corners, Hsla, Pixels, Window};
 
+pub(crate) mod align;
+
 pub(crate) type WordSpan = (std::ops::Range<usize>, Tone);
 
 /// What a change is: lines only the new text has, only the old one, or
