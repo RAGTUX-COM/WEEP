@@ -1344,14 +1344,19 @@ fn file_height(m: &Metrics) -> f32 {
     m.git_row - m.git_rows_gap
 }
 
-fn compact_caption(ix: usize, file: &StatusEntry, theme: &Theme, m: &Metrics) -> gpui::AnyElement {
+fn compact_caption(
+    ix: usize,
+    file: &StatusEntry,
+    root: &std::path::Path,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::AnyElement {
     let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+    let path = crate::debug_tool::relative_path(&file.path, root);
     let description = match &file.old_path {
-        Some(old) => format!("{} ({})", file.path.display(), old.display()),
-        None if file.status == Status::Recreated => {
-            format!("{} · Deletion staged", file.path.display())
-        }
-        None => file.path.display().to_string(),
+        Some(old) => format!("{path} ({})", crate::debug_tool::relative_path(old, root)),
+        None if file.status == Status::Recreated => format!("{path} · Deletion staged"),
+        None => path,
     };
     div()
         .id(("git-caption", ix))
@@ -1859,7 +1864,12 @@ impl GitTool {
                         });
                     })
                     .child(if layout.narrow && !merging && with_box {
-                        compact_caption(ix, e, theme, m)
+                        let root = self
+                            .repo
+                            .as_ref()
+                            .map(|r| r.root.as_path())
+                            .unwrap_or_else(|| std::path::Path::new(""));
+                        compact_caption(ix, e, root, theme, m)
                     } else {
                         file_caption(e, theme, m).into_any_element()
                     })

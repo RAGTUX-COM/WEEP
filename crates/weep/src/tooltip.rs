@@ -348,6 +348,11 @@ impl Render for Tooltip {
         }
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
+        let width = if self.one_line {
+            m.tooltip_line_max_width
+        } else {
+            m.tooltip_max_width
+        };
         // gpui places the view's top-left at the pointer; Fleet's box starts 16 px
         // lower, so a transparent spacer leads.
         div()
@@ -356,11 +361,7 @@ impl Render for Tooltip {
             .child(div().h(px(m.tooltip_offset_y)))
             .child(
                 div()
-                    .max_w(px(if self.one_line {
-                        m.tooltip_line_max_width
-                    } else {
-                        m.tooltip_max_width
-                    }))
+                    .max_w(px(width).min(window.viewport_size().width))
                     .px(px(m.tooltip_pad_x))
                     .py(px(m.tooltip_pad_y))
                     .rounded(px(m.tooltip_radius))
