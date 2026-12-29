@@ -72,6 +72,13 @@ pub struct CompletionPopup {
     docs_shown: bool,
 }
 
+impl CompletionPopup {
+    fn selected_item(&self) -> Option<&Candidate> {
+        let row = self.filtered.get(self.selected)?;
+        Some(&self.candidates[row.ix])
+    }
+}
+
 pub struct SignaturePopup {
     help: SignatureHelp,
 }
@@ -302,9 +309,13 @@ pub struct SmartState {
 }
 
 impl SmartState {
+    fn selected_completion(&self) -> Option<&Candidate> {
+        self.completion.as_ref()?.selected_item()
+    }
+
     /// A popup up that Escape closes (vim mode lets it have the named keys).
     pub(super) fn any_popup(&self) -> bool {
-        self.completion.is_some()
+        self.selected_completion().is_some()
             || self.signature.is_some()
             || self.hover.is_some()
             || self.quick_fixes.is_some()
@@ -600,12 +611,7 @@ impl EditorView {
         if start > caret {
             return;
         }
-        let keep_selected = self
-            .smart
-            .completion
-            .as_ref()
-            .and_then(|p| p.filtered.get(p.selected))
-            .map(|f| p_label(&self.smart.completion.as_ref().expect("checked").candidates[f.ix]));
+        let keep_selected = self.smart.selected_completion().map(p_label);
         self.smart.completion_serial += 1;
         self.smart.completion = Some(CompletionPopup {
             serial: self.smart.completion_serial,
@@ -613,15 +619,8 @@ impl EditorView {
             start,
             version,
             is_incomplete,
-            filtered: Vec::new(),
-            selected: 0,
-            scroll_top: 0,
-            followed: None,
-            wheel: 0.,
-            tui_scroll: crate::skin::RowScroll::default(),
-            docs: None,
-            docs_for: None,
             docs_shown: self.smart.docs_wanted,
+            ..Default::default()
         });
         self.refilter_completions(cx);
         if let (Some(label), Some(popup)) = (keep_selected, self.smart.completion.as_mut()) {
@@ -633,12 +632,7 @@ impl EditorView {
                 popup.selected = ix;
             }
         }
-        let empty = self
-            .smart
-            .completion
-            .as_ref()
-            .is_some_and(|p| p.filtered.is_empty());
-        if empty && !explicit {
+        if self.smart.selected_completion().is_none() {
             self.smart.completion = None;
         }
         cx.notify();
@@ -676,16 +670,7 @@ impl EditorView {
             candidates,
             start: range.start,
             version,
-            is_incomplete: false,
-            filtered: Vec::new(),
-            selected: 0,
-            scroll_top: 0,
-            followed: None,
-            wheel: 0.,
-            tui_scroll: crate::skin::RowScroll::default(),
-            docs: None,
-            docs_for: None,
-            docs_shown: false,
+            ..Default::default()
         });
         self.refilter_completions(cx);
         cx.notify();
@@ -823,7 +808,12 @@ impl EditorView {
     /// documentation pane, which then stays for later popups; `false` when
     /// no popup is open (the workspace then asks for the hover at the caret).
     pub fn toggle_completion_docs(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(popup) = self.smart.completion.as_mut() else {
+        let Some(popup) = self
+            .smart
+            .completion
+            .as_mut()
+            .filter(|p| p.selected_item().is_some())
+        else {
             return false;
         };
         popup.docs_shown = !popup.docs_shown;
@@ -946,7 +936,12 @@ impl EditorView {
         if self.md_select_close(cx) {
             return;
         }
-        if self.smart.completion.take().is_some() {
+        if self
+            .smart
+            .completion
+            .take()
+            .is_some_and(|p| p.selected_item().is_some())
+        {
             cx.notify();
             return;
         }
@@ -998,11 +993,9 @@ impl EditorView {
         let Some(popup) = self.smart.completion.take() else {
             return false;
         };
-        let Some(f) = popup.filtered.get(popup.selected) else {
-            cx.notify();
-            return true;
+        let Some(candidate) = popup.selected_item() else {
+            return false;
         };
-        let candidate = popup.candidates[f.ix].clone();
         let item = &candidate.item;
         // M10: a snippet's choice goes to every occurrence of its tabstop.
         if item.data.as_ref().and_then(|d| d.as_str()) == Some(SNIPPET_CHOICE)
@@ -1503,12 +1496,7 @@ impl EditorView {
         let bounds = self.last_bounds;
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             let cell = crate::skin::Cell::current(cx);
-            if self
-                .smart
-                .completion
-                .as_ref()
-                .is_some_and(|p| !p.filtered.is_empty())
-            {
+            if self.smart.selected_completion().is_some() {
                 out.extend(self.render_completion_tui(&theme, m, bounds, cell, window, cx));
             }
             if self.smart.signature.is_some() {
@@ -1523,10 +1511,8 @@ impl EditorView {
             return out;
         }
         let lh = self.line_height();
-        if let Some(popup) = &self.smart.completion {
-            if !popup.filtered.is_empty() {
-                out.extend(self.render_completion(&theme, &m, bounds, lh, window, cx));
-            }
+        if self.smart.selected_completion().is_some() {
+            out.extend(self.render_completion(&theme, &m, bounds, lh, window, cx));
         }
         if self.smart.signature.is_some() {
             out.extend(self.render_signature(&theme, &m, bounds, lh, window, cx));
