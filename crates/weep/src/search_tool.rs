@@ -19,7 +19,6 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window,
 };
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -34,8 +33,7 @@ pub(crate) mod match_paths;
 mod run;
 mod tree;
 pub(crate) use run::SearchRun;
-pub(crate) use tree::Location;
-use tree::Tree;
+pub(crate) use tree::{Location, OpenMatch, OpenMode, Tree};
 
 pub(crate) struct SearchSeed {
     pub text: String,
@@ -55,16 +53,8 @@ const EMPTY_QUERY: &str = "Type a search query to find text in files";
 const NOTHING_FOUND: &str = "Nothing found";
 
 #[derive(Clone, Debug)]
-pub enum SearchToolEvent {
-    /// Open the file at the match: `range` is the byte range inside the line.
-    OpenMatch {
-        path: PathBuf,
-        row: usize,
-        range: Range<usize>,
-        split: bool,
-        /// Keep focus in Search while showing the match in the editor.
-        preview: bool,
-    },
+pub(crate) enum SearchToolEvent {
+    OpenMatch(OpenMatch),
     /// Replace every match of the current query in the listed files.
     ReplaceAll {
         query: GrepQuery,
@@ -337,7 +327,7 @@ impl SearchTool {
             }
             self.reveal(cx);
         }
-        self.open_row(split, false, cx);
+        self.open_row(OpenMode::confirm(split), cx);
     }
 
     fn on_query_input(
@@ -606,13 +596,11 @@ impl SearchTool {
 
     fn preview(&mut self, cx: &mut Context<Self>) {
         self.reveal(cx);
-        if self
+        if let Some(target) = self
             .tree
-            .selected()
-            .and_then(|row| row.position(0))
-            .is_some()
+            .target(self.run.results.files(), OpenMode::Preview)
         {
-            self.open_row(false, true, cx);
+            cx.emit(SearchToolEvent::OpenMatch(target));
         }
     }
 
@@ -677,30 +665,17 @@ impl SearchTool {
                     this.tree.occurrence = occurrence;
                     this.focus_handle.focus(window, cx);
                     this.reveal(cx);
-                    let split = event.modifiers().shift;
-                    this.open_row(split, !split && event.click_count() == 1, cx);
+                    this.open_row(OpenMode::click(event), cx);
                 })
             }),
         }
     }
 
-    fn open_row(&mut self, split: bool, preview: bool, cx: &mut Context<Self>) {
-        let Some(row) = self.tree.selected() else {
-            return;
-        };
+    fn open_row(&mut self, mode: OpenMode, cx: &mut Context<Self>) {
         let files = self.run.results.files();
-        if let Some((file, line, range)) = row.position(self.tree.occurrence) {
-            let file = &files[file];
-            let line = &file.lines[line];
-            cx.emit(SearchToolEvent::OpenMatch {
-                path: file.path.clone(),
-                row: line.row,
-                range: line.ranges.get(range).cloned().unwrap_or(0..0),
-                split,
-                preview,
-            });
-        } else if let Some(key) = fold_key(files, row) {
-            self.tree.toggle(files, &self.root, key);
+        if let Some(target) = self.tree.activate(files, &self.root, mode) {
+            cx.emit(SearchToolEvent::OpenMatch(target));
+        } else {
             self.reveal(cx);
         }
     }
@@ -1745,15 +1720,15 @@ impl crate::list::ListKeys for SearchTool {
         Some(self.focus_handle.clone())
     }
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_row(false, false, cx);
+        self.open_row(OpenMode::Open, cx);
     }
     fn list_alternative_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_row(true, false, cx);
+        self.open_row(OpenMode::Split, cx);
     }
     /// Space: the match in the preview tab, the focus staying in the
     /// results (the keyboard probe, §2).
     fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_row(false, true, cx);
+        self.open_row(OpenMode::Preview, cx);
     }
 }
 

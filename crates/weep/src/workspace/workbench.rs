@@ -25,7 +25,7 @@ use crate::keymap::{action_for, hint_for, is_editor_action};
 use crate::main_menu::{MenuState as MainMenuState, Row as MainMenuRow};
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent, MenuItem};
 use crate::notifications::{Level, Notifications};
-use crate::search_tool::{SearchTool, SearchToolEvent};
+use crate::search_tool::{OpenMatch, OpenMode, SearchTool, SearchToolEvent};
 use crate::settings_view::SettingsView;
 use gpui::{deferred, Action, BoxShadow};
 use gpui::{AnyElement, ClipboardItem, FocusHandle};
@@ -3948,6 +3948,40 @@ impl Workspace {
 
     // ---- the Search tool's events ------------------------------------------------------
 
+    pub(super) fn open_result(
+        &mut self,
+        tab: ToolTab,
+        target: &OpenMatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let OpenMatch {
+            path,
+            row,
+            range,
+            mode,
+        } = target;
+        if *mode == OpenMode::Preview {
+            if let Some(editor) = self.preview_path(path, tab, cx) {
+                editor.update(cx, |e, cx| {
+                    let chars = e.document.read(cx).buffer.search_range(*row, range.clone());
+                    e.select_range(chars, cx);
+                });
+            }
+        } else {
+            self.open_goto_target(
+                GotoTarget::TextMatch {
+                    path: path.clone(),
+                    row: *row,
+                    range: range.clone(),
+                },
+                *mode == OpenMode::Split,
+                window,
+                cx,
+            );
+        }
+    }
+
     fn on_search_tool_event(
         &mut self,
         tab: ToolTab,
@@ -3956,39 +3990,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SearchToolEvent::OpenMatch {
-                path,
-                row,
-                range,
-                split: _,
-                preview: true,
-            } => {
-                let select = |e: &mut EditorView, cx: &mut Context<EditorView>| {
-                    let chars = e.document.read(cx).buffer.search_range(*row, range.clone());
-                    e.select_range(chars, cx);
-                };
-                if let Some(editor) = self.preview_path(path, tab, cx) {
-                    editor.update(cx, select);
-                }
-            }
-            SearchToolEvent::OpenMatch {
-                path,
-                row,
-                range,
-                split,
-                preview: false,
-            } => {
-                self.open_goto_target(
-                    GotoTarget::TextMatch {
-                        path: path.clone(),
-                        row: *row,
-                        range: range.clone(),
-                    },
-                    *split,
-                    window,
-                    cx,
-                );
-            }
+            SearchToolEvent::OpenMatch(target) => self.open_result(tab, target, window, cx),
             SearchToolEvent::ReplaceAll {
                 query,
                 replacement,

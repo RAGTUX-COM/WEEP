@@ -9,8 +9,8 @@
 
 use super::*;
 use crate::document::DocumentEvent;
-use crate::goto::GotoTarget;
-use crate::todo_tool::{TodoEvent, TodoTool};
+use crate::search_tool::OpenMatch;
+use crate::todo_tool::TodoTool;
 
 pub(super) struct TodoState {
     pub(super) tool: Entity<TodoTool>,
@@ -32,34 +32,14 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
 
 impl Workspace {
     pub(super) fn init_todo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tool = self.todo.tool.clone();
-        cx.subscribe_in(&tool, window, Self::on_todo_event).detach();
-    }
-
-    fn on_todo_event(
-        &mut self,
-        _: &Entity<TodoTool>,
-        event: &TodoEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            TodoEvent::OpenMatch {
-                path,
-                row,
-                range,
-                split,
-            } => self.open_goto_target(
-                GotoTarget::TextMatch {
-                    path: path.clone(),
-                    row: *row,
-                    range: range.clone(),
-                },
-                *split,
-                window,
-                cx,
-            ),
-        }
+        cx.subscribe_in(
+            &self.todo.tool,
+            window,
+            |this, _, event: &OpenMatch, window, cx| {
+                this.open_result(ToolTab::single(Tool::Todo), event, window, cx);
+            },
+        )
+        .detach();
     }
 
     /// A document opened: its edits and saves reach the tool.

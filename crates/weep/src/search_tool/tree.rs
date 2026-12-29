@@ -1,5 +1,6 @@
 use super::fold_key;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use weep_search::{result_rows, FileMatches, ResultLayout, ResultRow};
 
@@ -18,8 +19,41 @@ pub(crate) enum Location {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenMode {
+    Preview,
+    Open,
+    Split,
+}
+
+impl OpenMode {
+    pub fn confirm(split: bool) -> Self {
+        if split {
+            Self::Split
+        } else {
+            Self::Open
+        }
+    }
+
+    pub fn click(event: &gpui::ClickEvent) -> Self {
+        if !event.modifiers().shift && event.click_count() == 1 {
+            Self::Preview
+        } else {
+            Self::confirm(event.modifiers().shift)
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OpenMatch {
+    pub path: PathBuf,
+    pub row: usize,
+    pub range: Range<usize>,
+    pub mode: OpenMode,
+}
+
 #[derive(Default)]
-pub(super) struct Tree {
+pub(crate) struct Tree {
     pub rows: Vec<ResultRow>,
     pub layout: ResultLayout,
     pub occurrence: usize,
@@ -56,6 +90,31 @@ impl Tree {
     pub fn select(&mut self, index: usize) {
         self.cursor = index.min(self.rows.len().saturating_sub(1));
         self.occurrence = 0;
+    }
+
+    pub fn target(&self, files: &[FileMatches], mode: OpenMode) -> Option<OpenMatch> {
+        let (file, line, range) = self.selected()?.position(self.occurrence)?;
+        let file = &files[file];
+        let line = &file.lines[line];
+        Some(OpenMatch {
+            path: file.path.clone(),
+            row: line.row,
+            range: line.ranges.get(range).cloned().unwrap_or(0..0),
+            mode,
+        })
+    }
+
+    pub fn activate(
+        &mut self,
+        files: &[FileMatches],
+        root: &Path,
+        mode: OpenMode,
+    ) -> Option<OpenMatch> {
+        if let Some(key) = fold_key(files, self.selected()?) {
+            self.toggle(files, root, key);
+            return None;
+        }
+        self.target(files, mode)
     }
 
     pub fn location(&self, files: &[FileMatches]) -> Option<Location> {
@@ -219,6 +278,29 @@ mod tests {
                 lines: query.search_text("x x"),
             })
             .into()
+    }
+
+    #[test]
+    fn opening_after_an_earlier_file_is_removed_follows_the_path_and_byte_range() {
+        let files = files();
+        let root = Path::new("project");
+        let mut tree = Tree::default();
+        tree.rebuild(&files, root, None);
+        assert!(tree.target(&files, OpenMode::Preview).is_none());
+        tree.select(5);
+        let location = tree.location(&files);
+        let files = &files[1..];
+        tree.rebuild(files, root, location);
+        for mode in [OpenMode::Preview, OpenMode::Open, OpenMode::Split] {
+            let at = tree.target(files, mode).unwrap();
+            assert_eq!(at.path, root.join("src/two"));
+            assert_eq!(at.row, 0);
+            assert_eq!(at.range, 2..3);
+            assert_eq!(at.mode, mode);
+        }
+        tree.branch(files, root, false);
+        tree.branch(files, root, false);
+        assert!(tree.target(files, OpenMode::Open).is_none());
     }
 
     #[test]
