@@ -2337,21 +2337,15 @@ impl Workspace {
         self.active_focus_handle(cx).focus(window, cx);
     }
 
-    /// After a popup or a dialog closed: the active editor gets the focus.
-    /// Without one, the active tab (as when Goto closes, whatever it shows:
-    /// Changed Files and Settings have no editor) or the file tree, unless
-    /// a click that closed it already moved the focus from `closed`.
     fn focus_after(&self, closed: FocusHandle, cx: &mut Context<Self>) {
-        if self.active_editor().is_some() {
-            self.focus_active_editor(cx);
-            return;
-        }
-        let target = self.active_focus_handle(cx);
+        let target = self
+            .active_editor()
+            .map(|editor| editor.read(cx).focus_handle(cx))
+            .unwrap_or_else(|| self.active_focus_handle(cx));
         let window = self.window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                // The focus may be in the closed dialog's field, which has
-                // a handle of its own below `closed`.
+                // A click outside the popup may already have focused another tool.
                 if closed.contains_focused(window, cx) {
                     target.focus(window, cx);
                 }

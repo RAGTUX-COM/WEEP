@@ -459,8 +459,13 @@ impl Workspace {
         let this = |t: &ToolTab| t.tool == Tool::Terminal && t.instance == id;
         // Among the editor's tabs: the tab closes there.
         if let Some((p, ix)) = self.hosted_tool(this) {
+            let focused = self.panes[p].tabs[ix]
+                .focus_handle(cx)
+                .contains_focused(window, cx);
             self.remove_tab(p, ix, cx);
-            self.focus_editor_now(window, cx);
+            if focused {
+                self.focus_editor_now(window, cx);
+            }
             self.after_activate(cx);
             return;
         }
