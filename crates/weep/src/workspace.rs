@@ -3367,23 +3367,28 @@ impl Workspace {
         let open: Vec<Option<PathBuf>> =
             self.panes[target].tabs.iter().map(|t| t.path(cx)).collect();
         let dest = &mut self.panes[target];
-        let mut active = None;
         for (i, tab) in pane.tabs.into_iter().enumerate() {
+            let selected = pane.active == Some(i);
             let path = tab.path(cx);
             let ix = match path.and_then(|p| open.iter().position(|o| o.as_ref() == Some(&p))) {
-                Some(ix) => ix,
+                Some(ix) => {
+                    let kept = &mut dest.tabs[ix];
+                    kept.preview &= tab.preview;
+                    if selected {
+                        kept.view = tab.view;
+                    }
+                    ix
+                }
                 None => {
                     dest.tabs.push(tab);
                     dest.tabs.len() - 1
                 }
             };
-            if pane.active == Some(i) {
-                active = Some(ix);
+            if selected {
+                dest.active = Some(ix);
             }
         }
-        if active.is_some() {
-            dest.active = active;
-        } else if dest.active.is_none() && !dest.tabs.is_empty() {
+        if dest.active.is_none() && !dest.tabs.is_empty() {
             dest.active = Some(0);
         }
         self.active_pane = target;
