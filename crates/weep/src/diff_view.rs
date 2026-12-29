@@ -1226,15 +1226,12 @@ impl DiffView {
             rows.push(DiffRow::context(make(end)));
             line_end::finish(&mut rows);
         }
-        let context = rows
-            .iter()
-            .any(|r| matches!(r, DiffRow::Fold(f) if f.len != 0))
-            .then(|| {
-                Box::new(fold::ContextLines {
-                    old: fold::Snapshot::new(old.unwrap_or_default(), &old_lines, old_spans),
-                    new: fold::Snapshot::new(new.unwrap_or_default(), &new_lines, new_spans),
-                })
-            });
+        let context = rows.iter().any(|r| matches!(r, DiffRow::Fold(_))).then(|| {
+            Box::new(fold::ContextLines {
+                old: fold::Snapshot::new(old.unwrap_or_default(), &old_lines, old_spans),
+                new: fold::Snapshot::new(new.unwrap_or_default(), &new_lines, new_spans),
+            })
+        });
         (
             SplitRows {
                 viewport: Rc::default(),
@@ -1529,12 +1526,9 @@ fn build_rows(
         .iter()
         .map(|op| !matches!(op, LineOp::Keep(..)))
         .collect();
-    let first_change = changed.iter().position(|c| *c);
+    let unchanged = !changed.contains(&true);
     let visible = |i: usize| -> bool {
-        if i == 0
-            || i + 1 == n
-            || (first_change.is_none() && n <= DIFF_CONTEXT_AFTER + DIFF_CONTEXT_LINES)
-        {
+        if i == 0 || i + 1 == n || (unchanged && n <= DIFF_CONTEXT_AFTER + DIFF_CONTEXT_LINES) {
             return true;
         }
         let after = (i.saturating_sub(DIFF_CONTEXT_AFTER)..i).any(|j| changed[j]);
@@ -1607,19 +1601,12 @@ fn build_rows(
             }
             hunk += 1;
         } else if let LineOp::Keep(old, new) = ops[i] {
-            if visible(i) {
+            if visible(i)
+                || (skin == Skin::Fleet
+                    && !matches!(rows.last(), Some(DiffRow::Fold(_)))
+                    && visible(i + 1))
+            {
                 rows.push(DiffRow::context(make(ops[i])));
-                if i == 0
-                    && skin == Skin::Fleet
-                    && first_change.is_some_and(|c| c > DIFF_CONTEXT_LINES)
-                {
-                    rows.push(DiffRow::Fold(fold::Fold {
-                        old: old + 1,
-                        new: new + 1,
-                        len: 0,
-                        open: false,
-                    }));
-                }
             } else if let Some(DiffRow::Fold(fold)) = rows.last_mut() {
                 fold.len += 1;
             } else {
@@ -1627,7 +1614,7 @@ fn build_rows(
                     old,
                     new,
                     len: 1,
-                    open: first_change.is_none(),
+                    open: unchanged,
                 }));
             }
             i += 1;

@@ -105,8 +105,7 @@ impl SplitRows {
             for row in &mut self.paired {
                 if let DiffRow::Fold(fold) = row {
                     let start = if pane.right() { fold.new } else { fold.old };
-                    fold.open |=
-                        fold.len != 0 && start < lines.end && lines.start < start + fold.len;
+                    fold.open |= start < lines.end && lines.start < start + fold.len;
                 }
             }
         }

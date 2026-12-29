@@ -665,7 +665,7 @@ mod tests {
             .paired
             .iter()
             .filter_map(|row| match row {
-                DiffRow::Fold(f) if f.len != 0 => Some(f.open),
+                DiffRow::Fold(f) => Some(f.open),
                 _ => None,
             })
             .all(|open| open));

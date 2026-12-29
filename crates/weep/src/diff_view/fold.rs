@@ -99,16 +99,14 @@ impl SplitRows {
                 continue;
             };
             let end = fold.new + fold.len;
-            if fold.len == 0 {
-                paired.push(DiffRow::Fold(fold));
-                continue;
-            }
             while let Some(at) = anchors.next_if(|&n| n < end) {
                 if at < fold.new {
                     continue;
                 }
                 let skip = at - fold.new;
-                if skip != 0 {
+                if skip == 1 {
+                    paired.push(lines.row(fold.old, fold.new));
+                } else if skip != 0 {
                     paired.push(DiffRow::Fold(Fold { len: skip, ..fold }));
                 }
                 paired.push(lines.row(fold.old + skip, at));
@@ -116,7 +114,9 @@ impl SplitRows {
                 fold.old += skip + 1;
                 fold.len -= skip + 1;
             }
-            if fold.len != 0 {
+            if fold.len == 1 {
+                paired.push(lines.row(fold.old, fold.new));
+            } else if fold.len != 0 {
                 paired.push(DiffRow::Fold(fold));
             }
         }
@@ -287,14 +287,8 @@ mod tests {
     }
 
     #[test]
-    fn the_first_line_has_its_own_separator_beyond_the_leading_context() {
-        for (prefix, hidden) in [
-            (0, None),
-            (3, None),
-            (4, Some(0)),
-            (5, Some(1)),
-            (6, Some(2)),
-        ] {
+    fn a_fold_must_save_at_least_one_row() {
+        for (prefix, hidden) in [(0, None), (3, None), (4, None), (5, None), (6, Some(2))] {
             let text = "a\n".repeat(prefix);
             let added = format!("{text}b");
             let (mut rows, _) =
@@ -308,10 +302,22 @@ mod tests {
                 assert_eq!((f.old, f.new), (1, 1));
                 assert_eq!(height(&rows.paired), 7);
                 assert!(rows.reveal(1, f));
-                assert_eq!(height(&rows.paired), prefix + 2);
             }
-            assert_eq!(rows.context.is_some(), hidden.is_some_and(|n| n > 0));
+            assert_eq!(rows.context.is_some(), hidden.is_some());
+            assert_eq!(
+                height(&rows.paired),
+                if prefix == 0 { 1 } else { prefix + 2 }
+            );
         }
+    }
+
+    #[test]
+    fn one_unchanged_line_between_two_runs_of_context_is_visible() {
+        let mut ops = (0..16).map(|i| Keep(i, i)).collect::<Vec<_>>();
+        ops[0] = Remove(0);
+        ops[9] = Remove(9);
+        let rows = build_rows(&ops, Skin::Fleet, |_| (None, None));
+        assert!(rows.iter().all(|r| matches!(r, DiffRow::Pair { .. })));
     }
 
     #[test]
