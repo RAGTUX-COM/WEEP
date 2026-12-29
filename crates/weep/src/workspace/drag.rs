@@ -1520,7 +1520,6 @@ impl Workspace {
                 self.focus_later(handle, cx);
             }
         }
-        self.chooser = None;
         self.save_layout();
         cx.notify();
         true

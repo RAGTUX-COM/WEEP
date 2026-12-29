@@ -81,6 +81,18 @@ pub(crate) fn dropdown(
     Bounds::new(point(left, top), size(width, height))
 }
 
+pub(crate) fn filtered_dropdown(
+    trigger: Bounds<Pixels>,
+    desired: Size<Pixels>,
+    full_height: Pixels,
+    viewport: Bounds<Pixels>,
+    gap: Pixels,
+) -> Bounds<Pixels> {
+    let mut placed = dropdown(trigger, size(desired.width, full_height), viewport, gap);
+    placed.size.height = placed.size.height.min(desired.height);
+    placed
+}
+
 /// The tui skin's dropdown on a grid of `grid` (columns, rows) cells, by
 /// `dropdown`'s rule: a box of `desired` (columns, rows) whose corner is on
 /// the trigger's first column, in the row under the trigger (`trigger`: its
@@ -185,6 +197,24 @@ mod tests {
         assert_eq!(dropdown_cells((3, 1, 2), (24, 5), (20, 40)), (0, 2, 5));
         // A trigger off the grid's end leaves the box on it.
         assert_eq!(dropdown_cells((0, 45, 46), (24, 5), (100, 40)), (0, 35, 5));
+    }
+
+    #[test]
+    fn filtering_above_a_button_keeps_the_search_field_still() {
+        let viewport = Bounds::new(Point::default(), size(px(600.), px(510.)));
+        let button = Bounds::new(point(px(280.), px(330.)), size(px(90.), px(24.)));
+        let place = |height| {
+            filtered_dropdown(
+                button,
+                size(px(170.), px(height)),
+                px(310.),
+                viewport,
+                px(4.),
+            )
+        };
+        assert_eq!(place(310.).bottom(), px(326.));
+        assert_eq!(place(110.).origin, place(310.).origin);
+        assert_eq!(place(110.).size.height, px(110.));
     }
 
     #[test]

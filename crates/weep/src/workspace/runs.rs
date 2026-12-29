@@ -784,7 +784,6 @@ impl Workspace {
         });
         panel.active = panel.tools.len() - 1;
         panel.open = true;
-        self.chooser = None;
         self.show_run_tab(id, cx);
         id
     }
@@ -812,7 +811,6 @@ impl Workspace {
         if let Some(ix) = panel.seek(this) {
             panel.active = ix;
             panel.open = true;
-            self.chooser = None;
             if let Some(view) = self.run_view(id) {
                 let handle = view.read(cx).focus_handle(cx);
                 self.focus_later(handle, cx);

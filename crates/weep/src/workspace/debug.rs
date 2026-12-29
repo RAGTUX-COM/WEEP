@@ -984,7 +984,6 @@ impl Workspace {
         panel.tools.push(ToolTab { tool, instance });
         panel.active = panel.tools.len() - 1;
         panel.open = true;
-        self.chooser = None;
         let ix = self.panel(side).active;
         self.focus_tool_tab(side, ix, window, cx);
         self.save_layout();

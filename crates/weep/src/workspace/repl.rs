@@ -147,7 +147,6 @@ impl Workspace {
         });
         panel.active = panel.tools.len() - 1;
         panel.open = true;
-        self.chooser = None;
         if focus {
             let handle = view.read(cx).focus_handle(cx);
             handle.focus(window, cx);
@@ -161,7 +160,6 @@ impl Workspace {
     /// tabs), with the focus when asked.
     fn show_repl(&mut self, id: usize, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.last_repl = Some(id);
-        self.chooser = None;
         let tab = move |t: &ToolTab| console_language(t.tool).is_some() && t.instance == id;
         if let Some((p, ix)) = self.hosted_tool(tab) {
             if focus {

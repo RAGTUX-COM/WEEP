@@ -71,6 +71,7 @@ pub struct RowExtra {
     pub title: bool,
     /// An action above the results, such as Fetch in Remote Branches.
     pub hide_on_search: bool,
+    pub alias: Option<&'static str>,
     pub matches: Vec<std::ops::Range<usize>>,
 }
 
@@ -277,7 +278,10 @@ pub fn filter_entries(all: &[MenuEntry], query: &str) -> Vec<MenuEntry> {
             _ => {
                 let Some(label) = entry.label() else { continue };
                 let matches = search.find_in_line(label);
-                if matches.is_empty() {
+                if matches.is_empty()
+                    && !matches!(entry, MenuEntry::Item(row)
+                    if row.extra.alias.is_some_and(|alias| !search.find_in_line(alias).is_empty()))
+                {
                     continue;
                 }
                 if let Some(head) = section.take() {
@@ -418,7 +422,7 @@ pub struct ContextMenu {
     max_width: Option<f32>,
     /// The frame's width whatever its rows (`with_width`, unzoomed).
     width: Option<f32>,
-    dropdown: Option<crate::list::Anchor>,
+    dropdown: Option<Dropdown>,
     /// The position is the menu's top-right corner (the toolbar gear's
     /// menu, its right edge on the gear's).
     from_right: bool,
@@ -429,6 +433,18 @@ pub struct ContextMenu {
     /// An options menu follows the live settings and stays open after a
     /// toggle. The model determines both the checks and the enabled rows.
     options: Option<Options>,
+}
+
+struct Dropdown {
+    trigger: crate::list::Anchor,
+    kind: DropdownKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropdownKind {
+    Options,
+    PanelTab,
+    OpenTool,
 }
 
 struct Options {
@@ -534,9 +550,46 @@ impl ContextMenu {
         trigger: crate::list::Anchor,
         index: Option<usize>,
     ) -> Self {
-        self.dropdown = Some(trigger);
+        self.dropdown = Some(Dropdown {
+            trigger,
+            kind: DropdownKind::Options,
+        });
         self.selected = index.filter(|i| self.entries.get(*i).is_some_and(MenuEntry::selectable));
         self
+    }
+
+    pub(crate) fn tools(
+        entries: Vec<MenuEntry>,
+        trigger: crate::list::Anchor,
+        button_focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kind = if button_focus.is_some() {
+            DropdownKind::OpenTool
+        } else {
+            DropdownKind::PanelTab
+        };
+        let mut menu = Self::new(entries, Point::default(), button_focus, cx);
+        menu.dropdown = Some(Dropdown { trigger, kind });
+        let menu = menu.with_filter("Search", window, cx);
+        cx.on_blur(&menu.focus_handle(cx), window, |_, _, cx| {
+            cx.emit(MenuEvent::Dismissed);
+        })
+        .detach();
+        menu
+    }
+
+    fn tools_dropdown(&self) -> Option<&Dropdown> {
+        self.dropdown
+            .as_ref()
+            .filter(|d| d.kind != DropdownKind::Options)
+    }
+
+    pub(crate) fn opened_from(&self, anchor: &crate::list::Anchor) -> bool {
+        self.dropdown
+            .as_ref()
+            .is_some_and(|d| d.trigger.same_as(anchor))
     }
 
     /// The position names the menu's top-right corner, not its top-left.
@@ -594,7 +647,7 @@ impl ContextMenu {
                 .entries
                 .iter()
                 .any(|e| matches!(e, MenuEntry::Section(_))),
-            search_row: self.parent.is_some(),
+            search_row: self.parent.is_some() || self.tools_dropdown().is_some(),
             _subscription: subscription,
         });
         self
@@ -650,6 +703,9 @@ impl ContextMenu {
         filter.search_task = None;
         let query = filter.input.read(cx).text().trim();
         let mut entries = filter_entries(&filter.all, query);
+        if entries.is_empty() && self.dropdown.is_some() {
+            entries.push(MenuEntry::disabled("Nothing found"));
+        }
         let Some(search) = filter.search.as_ref().filter(|_| !query.is_empty()) else {
             self.finish_loading(entries, cx);
             return;
@@ -1085,7 +1141,10 @@ impl ContextMenu {
     /// With the Windows and Linux skins a plain menu's pad starts at the
     /// outer edge. The border occupies part of it, not another two pixels.
     fn edge(&self) -> f32 {
-        if cfg!(target_os = "linux") || (cfg!(target_os = "windows") && self.filter.is_none()) {
+        if cfg!(target_os = "linux")
+            || (cfg!(target_os = "windows")
+                && (self.filter.is_none() || self.tools_dropdown().is_some()))
+        {
             0.
         } else {
             1.
@@ -1113,13 +1172,16 @@ impl ContextMenu {
     /// The menu's height at the current metrics, its frame included, to
     /// keep it inside the window.
     fn height(&self, m: &Metrics) -> Pixels {
-        let bottom = match self.filter_pads(m) {
+        self.row_inset(m) + self.offset_of(self.entries.len(), m) + self.bottom_inset(m)
+    }
+
+    fn bottom_inset(&self, m: &Metrics) -> Pixels {
+        px(match self.filter_pads(m) {
             // The boxed field's pads are taken from the frame's outer edges.
             Some((_, bottom)) if self.boxed_filter() => bottom,
             Some((_, bottom)) => bottom + self.edge(),
             None => m.popup_pad + self.edge(),
-        };
-        self.row_inset(m) + self.offset_of(self.entries.len(), m) + px(bottom)
+        })
     }
 
     /// The first row's offset from the frame's outer top edge.
@@ -1142,12 +1204,29 @@ impl ContextMenu {
         m: &Metrics,
         cx: &App,
     ) -> Bounds<Pixels> {
-        if let Some(trigger) = &self.dropdown {
-            return crate::menu_placement::dropdown(
-                trigger.bounds(),
+        if let Some(dropdown) = &self.dropdown {
+            let frame = crate::menu_placement::inside(viewport, px(m.island_margin));
+            let mut trigger = dropdown.trigger.bounds();
+            if dropdown.kind == DropdownKind::Options {
+                return crate::menu_placement::dropdown(
+                    trigger,
+                    desired,
+                    frame,
+                    px(m.settings_options_gap),
+                );
+            }
+            if dropdown.kind == DropdownKind::PanelTab {
+                trigger.origin.x += px(m.popup_offset_x);
+            }
+            let all = self.filter.as_ref().map_or(0, |f| f.all.len());
+            let full =
+                self.row_inset(m) + px(all as f32 * m.menu_row_height) + self.bottom_inset(m);
+            return crate::menu_placement::filtered_dropdown(
+                trigger,
                 desired,
-                crate::menu_placement::inside(viewport, px(m.island_margin)),
-                px(m.settings_options_gap),
+                full.min(px(m.popup_max_height)),
+                frame,
+                px(m.popup_offset_y + m.focus_outline),
             );
         }
         let parent = self.parent.as_ref().and_then(|(menu, ix)| {
@@ -1185,7 +1264,7 @@ impl ContextMenu {
             || self
                 .dropdown
                 .as_ref()
-                .is_some_and(|trigger| trigger.bounds().contains(&position))
+                .is_some_and(|dropdown| dropdown.trigger.bounds().contains(&position))
             || self
                 .child
                 .as_ref()
@@ -1306,15 +1385,24 @@ impl Render for ContextMenu {
         // the frame's outer edge (`edge`).
         let inner = self.edge() - self.border;
         let mut gap = 0.;
-        if let Some(trigger) = &self.dropdown {
+        let tools = self.tools_dropdown().is_some();
+        if let Some(dropdown) = &self.dropdown {
             let snap = |value: f32| (value * self.scale).round() / self.scale;
-            m.menu_min_width = f32::from(trigger.bounds().size.width);
             m.menu_row_pad_x = snap(m.popup_row_pad_x);
-            m.menu_row_height = snap(m.settings_option_wash);
-            m.popup_pad = snap(m.settings_options_pad) - inner;
-            gap = snap(m.settings_option_gap);
+            if tools {
+                m.popup_pad = snap(m.popup_pad);
+                m.menu_row_height = snap(m.icon_size) + 2. * m.popup_pad;
+                m.popup_field_height = snap(m.popup_field_height);
+            } else {
+                m.menu_min_width = f32::from(dropdown.trigger.bounds().size.width);
+                m.menu_row_height = snap(m.settings_option_wash);
+                m.popup_pad = snap(m.settings_options_pad) - inner;
+                gap = snap(m.settings_option_gap);
+            }
         }
-        let min_width = if self.boxed_filter() {
+        let min_width = if tools {
+            m.popup_width
+        } else if self.boxed_filter() {
             m.filter_menu_width
         } else if self.filter.is_some() {
             m.search_menu_min_width
@@ -1510,7 +1598,7 @@ impl Render for ContextMenu {
                     // The row's text colour, which the chevron takes too.
                     let text_color = if !enabled {
                         theme.text_disabled
-                    } else if selected {
+                    } else if selected && !tools {
                         theme.list_text_focused
                     } else {
                         theme.list_text
@@ -1528,7 +1616,13 @@ impl Render for ContextMenu {
                         .text_color(text_color)
                         .when(enabled, |d| {
                             d.cursor_pointer()
-                                .when(selected, |d| d.bg(theme.list_bg_focused))
+                                .when(selected, |d| {
+                                    d.bg(if tools {
+                                        theme.popup_border
+                                    } else {
+                                        theme.list_bg_focused
+                                    })
+                                })
                                 .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                                 .on_mouse_move({
                                     let entity = entity.clone();
@@ -1642,7 +1736,8 @@ impl Render for ContextMenu {
                         div()
                             .my(px(m.popup_pad))
                             .h(px(1.))
-                            .bg(theme.popup_separator),
+                            .mx(px(self.separator_inset(&m)))
+                            .bg(separator_color),
                     );
             }
             let focused = filter.input.read(cx).is_focused(window);
@@ -1685,7 +1780,7 @@ impl Render for ContextMenu {
                 .child(field)
         });
         let pads = self.filter_pads(&m);
-        let usable = f32::from(self.laid.size.height - self.row_inset(&m) * 2.);
+        let usable = f32::from(self.laid.size.height - self.row_inset(&m) - self.bottom_inset(&m));
         let page = ((usable + gap) / (row_height + gap)) as usize;
         let frame = self
             .frame(div(), page, cx)
@@ -1819,18 +1914,22 @@ impl ContextMenu {
         let cols = (inner + 2).min(max_cols);
         let rows = (self.entries.len() + head + 2).min(max_rows);
         let width = cell.cols(cols);
-        let (left, top, rows) = if let Some(trigger) = &self.dropdown {
-            let b = trigger.bounds();
+        let (left, top, rows) = if let Some(dropdown) = &self.dropdown {
+            let b = dropdown.trigger.bounds();
+            let full = self
+                .filter
+                .as_ref()
+                .map_or(rows, |f| f.all.len() + head + 2);
             let (col, row, count) = crate::menu_placement::dropdown_cells(
                 (
                     Cell::fit(b.left(), cell.w),
                     Cell::fit(b.top(), cell.h),
                     Cell::fit(b.bottom(), cell.h),
                 ),
-                (cols, rows),
+                (cols, full),
                 (max_cols, max_rows),
             );
-            (cell.cols(col), cell.rows(row), count.max(3))
+            (cell.cols(col), cell.rows(row), count.min(rows).max(3))
         } else {
             let x = if self.from_right && self.parent.is_none() {
                 self.position.x - width
@@ -2160,6 +2259,17 @@ mod tests {
         let rows: Vec<MenuEntry> = (0..9).map(|i| row(&format!("{i}"))).collect();
         let laid = offset_of(&rows, 9, z.menu_row_height, 0.5, 2., &z);
         assert!((laid - 279.).abs() < 1e-3, "{laid}");
+    }
+
+    #[test]
+    fn a_tool_matches_its_alias_without_highlighting_unrelated_letters() {
+        let mut history = MenuEntry::custom("History", |_, _| {});
+        history.extra_mut().unwrap().alias = Some("Git History");
+        let all = [MenuEntry::custom("Git", |_, _| {}), history];
+        let mut filtered = filter_entries(&all, "git");
+        assert_eq!(labels(&filtered), ["Git", "History"]);
+        assert!(filtered[1].extra_mut().unwrap().matches.is_empty());
+        assert_eq!(labels(&filter_entries(&all, "ist")), ["History"]);
     }
 
     #[test]

@@ -91,7 +91,7 @@ use crate::menu::ContextMenu;
 use crate::notifications::{Level, Notifications};
 use crate::run_popup::RunPopup;
 use crate::run_tool::RunView;
-use crate::scrollbar::{scrollbar, EmptyView};
+use crate::scrollbar::EmptyView;
 use crate::search_tool::SearchTool;
 use crate::settings::{self, AppSettings};
 use crate::settings_view::SettingsView;
@@ -102,8 +102,8 @@ use crate::tooltip::Tooltip;
 use gpui::AnyWindowHandle;
 use gpui::{
     canvas, deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, Div,
-    DragMoveEvent, ElementId, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
+    DragMoveEvent, ElementId, Entity, EntityId, FocusHandle, Focusable, FontWeight, MouseButton,
+    Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -438,9 +438,7 @@ struct Half {
     focus_handle: FocusHandle,
     /// The empty panel's "Open Tool" button, which takes focus when the panel opens.
     button_focus: FocusHandle,
-    /// Where the `+` and the "Open Tool" button were last laid out, for the chooser.
-    plus_anchor: Rc<Cell<Bounds<Pixels>>>,
-    button_anchor: Rc<Cell<Bounds<Pixels>>>,
+    tool_button: crate::list::Anchor,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<Cell<(usize, usize)>>,
     /// The island and its tab row as last laid out, for a dragged tab.
@@ -465,8 +463,7 @@ impl Half {
             active: 0,
             focus_handle: cx.focus_handle(),
             button_focus: cx.focus_handle(),
-            plus_anchor: Rc::new(Cell::new(Bounds::default())),
-            button_anchor: Rc::new(Cell::new(Bounds::default())),
+            tool_button: Default::default(),
             tui_grid: Rc::new(Cell::new((0, 0))),
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
@@ -607,27 +604,6 @@ impl Panel {
     }
 }
 
-/// The `+` chooser (or the empty panel's "Open Tool" list).
-struct Chooser {
-    side: Side,
-    /// The `+` or the "Open Tool" button it opened from; the box is placed
-    /// from it each frame (`menu_placement::dropdown`, and
-    /// `dropdown_cells` on the tui skin's grid).
-    anchor: Bounds<Pixels>,
-    /// The tui skin's list: its first row shown, and how many rows show.
-    tui_scroll: Cell<crate::skin::RowScroll>,
-    tui_visible: Cell<usize>,
-    query: String,
-    selected: usize,
-    focus_handle: FocusHandle,
-    scroll: ScrollHandle,
-    /// The tools offered in this workspace (`Workspace::offered_tools`).
-    tools: Vec<Tool>,
-    /// The tools called and shown otherwise here than by their own name
-    /// and icon (`Workspace::tool_titles`: the build tool's tool).
-    titles: ToolTitles,
-}
-
 impl CellRect {
     fn rect(self) -> crate::tiling::Rect {
         crate::tiling::Rect::new(self.x as f32, self.y as f32, self.w as f32, self.h as f32)
@@ -648,25 +624,6 @@ impl CellRect {
             point(origin.x + cell.cols(self.x), origin.y + cell.rows(self.y)),
             gpui::size(cell.cols(self.w), cell.rows(self.h)),
         )
-    }
-}
-
-impl Chooser {
-    fn matches(&self) -> Vec<Tool> {
-        let q = self.query.to_lowercase();
-        self.tools
-            .iter()
-            .copied()
-            .filter(|t| q.is_empty() || self.label(*t).to_lowercase().contains(&q))
-            .collect()
-    }
-
-    fn label(&self, tool: Tool) -> SharedString {
-        tool_title(&self.titles, tool).0
-    }
-
-    fn icon(&self, tool: Tool) -> &'static str {
-        tool_title(&self.titles, tool).1
     }
 }
 
@@ -723,9 +680,6 @@ struct TuiGeometry {
 
 /// The fewest columns the editor keeps between the side panels.
 const TUI_MIN_CENTRE: usize = 12;
-
-/// The tool chooser's width in the tui skin, frame included.
-const TUI_CHOOSER_COLS: usize = 24;
 
 /// Lays the islands on a `cols` x `rows` grid. `panels` are the left,
 /// bottom and right panels' wanted extents in cells, `None` when closed.
@@ -1298,7 +1252,6 @@ pub struct Workspace {
     /// The folders the disk poll looks at for files other programs create,
     /// delete or rename (`workspace/folders.rs`).
     folders: folders::Folders,
-    chooser: Option<Chooser>,
     /// The prompt popup under the toolbar, when one is open.
     prompt: Option<Entity<Prompt>>,
     /// The "Jump to" card (`goto/line`), when it is open.
@@ -1671,7 +1624,6 @@ impl Workspace {
             documents: Vec::new(),
             disk_poll: None,
             folders: Default::default(),
-            chooser: None,
             prompt: None,
             jump_to: None,
             clipboard_history: Vec::new(),
@@ -3710,37 +3662,61 @@ impl Workspace {
         cx.notify();
     }
 
-    // ---- the chooser ----------------------------------------------------------
-
-    fn open_chooser(
-        &mut self,
-        side: Side,
-        anchor: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let chooser = Chooser {
-            side,
-            anchor,
-            tui_scroll: Cell::default(),
-            tui_visible: Cell::new(0),
-            query: String::new(),
-            selected: 0,
-            focus_handle: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            tools: self.offered_tools(),
-            titles: self.tool_titles(),
-        };
-        chooser.focus_handle.focus(window, cx);
-        self.chooser = Some(chooser);
-        cx.notify();
+    fn tools_open(&self, half: &Half, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| menu.read(cx).opened_from(&half.tool_button))
     }
 
-    fn close_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chooser.take().is_some() {
-            self.focus_editor_now(window, cx);
-            cx.notify();
+    fn toggle_tools(&mut self, side: Side, h: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::menu::{MenuEntry, MenuIcon};
+        let half = &self.panel(side).halves[h];
+        if let Some(menu) = self
+            .menu
+            .as_ref()
+            .filter(|menu| menu.read(cx).opened_from(&half.tool_button))
+        {
+            menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+            return;
         }
+        let button_focus = half.tools.is_empty().then(|| half.button_focus.clone());
+        let trigger = half.tool_button.clone();
+        let id = half.id;
+        let titles = self.tool_titles();
+        let color = cx.global::<Theme>().icon_primary;
+        let tui = crate::skin::Skin::current(cx) == crate::skin::Skin::Tui;
+        let entries = self
+            .offered_tools()
+            .into_iter()
+            .map(|tool| {
+                let (label, path) = tool_title(&titles, tool);
+                let owner = cx.weak_entity();
+                let mut entry = MenuEntry::custom(label, move |window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        let panel = this.panel_mut(side);
+                        if let Some(h) = panel.half_index(id) {
+                            panel.current = h;
+                            this.choose_tool(side, tool, window, cx);
+                        }
+                    });
+                });
+                if let MenuEntry::Item(row) = &mut entry {
+                    if !tui {
+                        row.icon = Some(MenuIcon {
+                            path: path.into(),
+                            color,
+                            glyph: "",
+                        });
+                    }
+                    if tool == Tool::History {
+                        row.extra.alias = Some("Git History");
+                    }
+                }
+                entry
+            })
+            .collect();
+        let menu = cx.new(|cx| ContextMenu::tools(entries, trigger, button_focus, window, cx));
+        self.show_menu(menu, cx);
     }
 
     /// The tools the `+` chooser and Goto's Tools list: every one, but for
@@ -3771,13 +3747,11 @@ impl Workspace {
         }
         if let Some(language) = crate::workspace::repl::console_language(tool) {
             // The last console, or a new one.
-            self.chooser = None;
             self.repl_jump_to_tool(language, window, cx);
             return;
         }
         // A tool dragged among the editor's tabs is shown there.
         if let Some((p, ix)) = self.hosted_tool(|t| t.matches_jump(tool)) {
-            self.chooser = None;
             self.activate_tab(p, ix, window, cx);
             return;
         }
@@ -3793,7 +3767,6 @@ impl Workspace {
         };
         panel.active = ix;
         panel.open = true;
-        self.chooser = None;
         self.focus_tool_tab(side, ix, window, cx);
         self.save_layout();
         cx.notify();
@@ -3811,62 +3784,6 @@ impl Workspace {
     /// `workbench::tool_side`, when there is none), shown and focused.
     fn jump_to_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_tool(workbench::tool_side(tool), tool, window, cx);
-    }
-
-    fn popup_up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &mut self.chooser {
-            c.selected = c.selected.saturating_sub(1);
-            c.scroll.scroll_to_item(c.selected);
-            cx.notify();
-        }
-    }
-    fn popup_down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &mut self.chooser {
-            let n = c.matches().len();
-            if n > 0 {
-                c.selected = (c.selected + 1).min(n - 1);
-                c.scroll.scroll_to_item(c.selected);
-            }
-            cx.notify();
-        }
-    }
-    fn popup_confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &self.chooser {
-            let side = c.side;
-            if let Some(tool) = c.matches().get(c.selected).copied() {
-                self.choose_tool(side, tool, window, cx);
-            }
-        }
-    }
-    fn popup_cancel(&mut self, _: &PopupCancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_chooser(window, cx);
-    }
-    fn popup_backspace(&mut self, _: &PopupBackspace, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &mut self.chooser {
-            c.query.pop();
-            c.selected = 0;
-            c.tui_scroll.take();
-            cx.notify();
-        }
-    }
-    fn popup_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(c) = &mut self.chooser else { return };
-        let ks = &event.keystroke;
-        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
-            return;
-        }
-        let typed = ks
-            .key_char
-            .clone()
-            .or_else(|| (ks.key.chars().count() == 1).then(|| ks.key.clone()));
-        if let Some(t) = typed {
-            if t.chars().all(|ch| !ch.is_control()) {
-                c.query.push_str(&t);
-                c.selected = 0;
-                c.tui_scroll.take();
-                cx.notify();
-            }
-        }
     }
 
     // ---- rendering ------------------------------------------------------------
@@ -4947,9 +4864,7 @@ impl Workspace {
                 })
                 .into_any_element()
         });
-        let anchor = panel.plus_anchor.clone();
-        let anchor_read = panel.plus_anchor.clone();
-        let open = entity.clone();
+        let tools_open = self.tools_open(panel, cx);
         let tabs: Vec<gpui::AnyElement> = tabs.collect();
         // The tabs scroll when they do not fit, between the island's edge
         // and the `+`, which keeps its place (`tiling::RowScroll`; Fleet's
@@ -5061,19 +4976,13 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(m.panel_tab_radius))
                     .cursor_pointer()
+                    .when(tools_open, |d| d.bg(theme.ghost_hovered))
                     .hover(|s| s.bg(theme.ghost_hovered))
-                    .on_click(move |_, window, cx| {
-                        let bounds = anchor_read.get();
-                        open.update(cx, |this, cx| {
-                            this.panel_mut(side).current = h;
-                            this.open_chooser(side, bounds, window, cx)
-                        });
-                    })
-                    .child(
-                        canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    )
+                    .tooltip(Tooltip::text("Open Tool"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_tools(side, h, window, cx)
+                    }))
+                    .child(panel.tool_button.child())
                     .child(icon("expui/general/add", m.icon_size, theme.icon_secondary)),
             )
     }
@@ -5091,10 +5000,8 @@ impl Workspace {
         let panel = &self.panel(side).halves[h];
         let in_halves = self.panel(side).halves.len() == 2;
         let close_half = cx.entity();
-        let button_focused = panel.button_focus.is_focused(window);
-        let entity = cx.entity();
-        let anchor = panel.button_anchor.clone();
-        let anchor_read = panel.button_anchor.clone();
+        let tools_open = self.tools_open(panel, cx);
+        let button_focused = tools_open || panel.button_focus.is_focused(window);
         let ring = theme.focus_outline;
         let border_focused = theme.border_focused;
         let outline_width = m.focus_outline;
@@ -5186,18 +5093,10 @@ impl Workspace {
                                         ring,
                                     ))
                             })
-                            .on_click(move |_, window, cx| {
-                                let bounds = anchor_read.get();
-                                entity.update(cx, |this, cx| {
-                                    this.panel_mut(side).current = h;
-                                    this.open_chooser(side, bounds, window, cx)
-                                });
-                            })
-                            .child(
-                                canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                                    .absolute()
-                                    .size_full(),
-                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.toggle_tools(side, h, window, cx)
+                            }))
+                            .child(panel.tool_button.child())
                             .child("Open Tool")
                             .child(
                                 div()
@@ -5208,7 +5107,11 @@ impl Workspace {
                                     .justify_center()
                                     .overflow_hidden()
                                     .child(icon(
-                                        "expui/general/chevronDown",
+                                        if tools_open {
+                                            "expui/general/chevronUp"
+                                        } else {
+                                            "expui/general/chevronDown"
+                                        },
                                         m.icon_size,
                                         theme.icon_primary,
                                     )),
@@ -5747,9 +5650,6 @@ impl Workspace {
                 },
             ))
             .into_any_element()];
-        let anchor = panel.plus_anchor.clone();
-        let anchor_read = panel.plus_anchor.clone();
-        let open = cx.entity();
         strip.push(
             div()
                 .id(ElementId::NamedInteger(
@@ -5757,18 +5657,10 @@ impl Workspace {
                     panel.id as u64,
                 ))
                 .relative()
-                .on_click(move |_, window, cx| {
-                    let bounds = anchor_read.get();
-                    open.update(cx, |this, cx| {
-                        this.panel_mut(side).current = h;
-                        this.open_chooser(side, bounds, window, cx)
-                    });
-                })
-                .child(
-                    canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                        .absolute()
-                        .size_full(),
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.toggle_tools(side, h, window, cx)),
                 )
+                .child(panel.tool_button.child())
                 .child(label(" + ".into(), false, false))
                 .into_any_element(),
         );
@@ -5930,153 +5822,6 @@ impl Workspace {
                 .held(self.splitter_dragged == Some(side)),
             )
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
-    }
-
-    fn render_chooser(
-        &self,
-        theme: &Theme,
-        m: &Metrics,
-        viewport: gpui::Size<Pixels>,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement> {
-        let chooser = self.chooser.as_ref()?;
-        let side = chooser.side;
-        let matches = chooser.matches();
-        let entity = cx.entity();
-        let rows = matches.iter().enumerate().map(|(ix, tool)| {
-            let tool = *tool;
-            let selected = ix == chooser.selected;
-            let entity = entity.clone();
-            div()
-                .id(ElementId::NamedInteger("chooser-row".into(), ix as u64))
-                .h(px(m.popup_row_height))
-                .pl(px(m.popup_row_pad_x))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(m.popup_row_icon_gap))
-                .rounded(px(m.popup_row_radius))
-                .cursor_pointer()
-                .text_color(theme.popup_text)
-                .when(selected, |d| {
-                    d.bg(theme.list_bg_focused)
-                        .text_color(theme.list_text_focused)
-                })
-                .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                .on_click(move |_, window, cx| {
-                    entity.update(cx, |this, cx| this.choose_tool(side, tool, window, cx));
-                })
-                .child(icon(chooser.icon(tool), m.icon_size, theme.icon_primary))
-                .child(chooser.label(tool))
-        });
-        let close = entity.clone();
-        let query: SharedString = chooser.query.clone().into();
-        // Under the `+` when the list fits there, else above it, as Fleet
-        // opens the bottom panel's (M10 pass, `terminal-linux`): the frame,
-        // its pads, the field, the rule and the rows, up to the popup's cap.
-        let height = (2.
-            + 4. * m.popup_pad
-            + m.popup_field_height
-            + 1.
-            + matches.len() as f32 * m.popup_row_height)
-            .min(m.popup_max_height);
-        let window_box = crate::menu_placement::inside(viewport, px(m.island_margin));
-        let mut trigger = chooser.anchor;
-        trigger.origin.x += px(m.popup_offset_x);
-        let laid = crate::menu_placement::dropdown(
-            trigger,
-            gpui::size(px(m.popup_width), px(height)),
-            window_box,
-            px(m.popup_offset_y),
-        );
-        Some(deferred(
-            div()
-                .id("tool-chooser")
-                .key_context("Popup")
-                .track_focus(&chooser.focus_handle)
-                .on_action(cx.listener(Self::popup_up))
-                .on_action(cx.listener(Self::popup_down))
-                .on_action(cx.listener(Self::popup_confirm))
-                .on_action(cx.listener(Self::popup_cancel))
-                .on_action(cx.listener(Self::popup_backspace))
-                .on_key_down(cx.listener(Self::popup_key))
-                .on_mouse_down_out(move |_, window, cx| {
-                    close.update(cx, |this, cx| this.close_chooser(window, cx));
-                })
-                .absolute()
-                .left(laid.left())
-                .top(laid.top())
-                .w(laid.size.width)
-                .h(laid.size.height)
-                .flex()
-                .flex_col()
-                .p(px(m.popup_pad))
-                .rounded(px(m.popup_radius))
-                .border_1()
-                .border_color(theme.popup_border)
-                .bg(theme.popup_bg)
-                .shadow(vec![BoxShadow {
-                    color: theme.shadow_medium,
-                    offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                    blur_radius: px(m.popup_shadow_blur),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .child(
-                    div()
-                        .h(px(m.popup_field_height))
-                        .flex_shrink_0()
-                        .pl(px(m.popup_row_pad_x))
-                        .flex()
-                        .items_center()
-                        .gap(px(m.popup_row_icon_gap))
-                        .child(icon(
-                            "expui/general/search",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        ))
-                        .map(|d| {
-                            if query.is_empty() {
-                                d.child(div().text_color(theme.text_tertiary).child("Search"))
-                            } else {
-                                d.child(div().text_color(theme.popup_text).child(query.clone()))
-                            }
-                        })
-                        .child(div().w(px(1.)).h(px(m.icon_size)).bg(theme.editor_caret)),
-                )
-                .child(
-                    div()
-                        .my(px(m.popup_pad))
-                        .h(px(1.))
-                        .flex_shrink_0()
-                        .bg(theme.popup_separator),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .id("chooser-list")
-                                .w_full()
-                                // The box's height less the field, then scrolling.
-                                .h_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&chooser.scroll)
-                                .flex()
-                                .flex_col()
-                                .children(rows),
-                        )
-                        .child(scrollbar(
-                            "chooser-scrollbar",
-                            &chooser.scroll,
-                            m.popup_scrollbar_thumb,
-                            theme,
-                            m,
-                        )),
-                ),
-        ))
     }
 
     // ---- the tui skin's window --------------------------------------------------
@@ -6504,9 +6249,6 @@ impl Workspace {
         }
         let height = lines.len() + 2;
         let top = rows.saturating_sub(2).saturating_sub(height) / 2;
-        let entity = cx.entity();
-        let anchor = panel.button_anchor.clone();
-        let anchor_read = panel.button_anchor.clone();
         let button = crate::skin::button(
             ElementId::NamedInteger("open-tool".into(), panel.id as u64),
             "Open Tool ▾",
@@ -6520,20 +6262,8 @@ impl Workspace {
             s.bg(theme.list_bg_focused)
                 .text_color(theme.list_text_focused)
         })
-        .on_click(move |_, window, cx| {
-            let bounds = anchor_read.get();
-            entity.update(cx, |this, cx| {
-                this.panel_mut(side).current = h;
-                this.open_chooser(side, bounds, window, cx)
-            });
-        })
-        .child(
-            canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-        );
+        .on_click(cx.listener(move |this, _, window, cx| this.toggle_tools(side, h, window, cx)))
+        .child(panel.tool_button.child());
         // An empty half's `×`, set into the frame before the title, closes
         // the half.
         let mut strip = Vec::new();
@@ -6583,175 +6313,6 @@ impl Workspace {
             theme,
             *m,
             focused,
-        )
-    }
-
-    /// The tool chooser in the tui skin: a box on the grid under the `+`
-    /// (or the empty panel's button), or over it when the rows under it
-    /// do not hold the list and those over it hold more, as the Fleet
-    /// skin's (`menu_placement::dropdown_cells`): the query as an input
-    /// row, a rule, then the tools, the selected one filled. With more
-    /// tools than rows the list scrolls by rows (the wheel, the selection
-    /// followed), its scroll bar on the frame's right edge.
-    fn render_tui_chooser(
-        &self,
-        theme: &Theme,
-        m: &Metrics,
-        cx: &Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let chooser = self.chooser.as_ref()?;
-        let cell = crate::skin::Cell::current(cx);
-        let side = chooser.side;
-        let matches = chooser.matches();
-        let entity = cx.entity();
-        // On the grid: the corner on the cell under the anchor's first one,
-        // a column kept free at the window's right edge as before.
-        let (o, grid_cols, grid_rows) = self.tui_grid(cell);
-        let on_grid = |v: Pixels, pitch: f32| (f32::from(v) / pitch).round().max(0.) as usize;
-        let anchor = chooser.anchor;
-        let (col, top_row, rows) = crate::menu_placement::dropdown_cells(
-            (
-                on_grid(anchor.left() - o.x, cell.w),
-                on_grid(anchor.top() - o.y, cell.h),
-                on_grid(anchor.bottom() - o.y, cell.h),
-            ),
-            (TUI_CHOOSER_COLS, matches.len().max(1) + 4),
-            (grid_cols.saturating_sub(1), grid_rows),
-        );
-        // The frame's two rows, the query and the rule; the list has the rest.
-        let visible = rows.saturating_sub(4);
-        let total = matches.len();
-        let mut scroll = chooser.tui_scroll.get();
-        scroll.follow(chooser.selected, total, visible);
-        chooser.tui_scroll.set(scroll);
-        chooser.tui_visible.set(visible);
-        let first = scroll.top;
-        let row = |d: Div| d.h(px(cell.h)).flex().flex_shrink_0().whitespace_nowrap();
-        let mut body: Vec<gpui::AnyElement> = Vec::new();
-        let query: SharedString = chooser.query.clone().into();
-        body.push(
-            row(div())
-                .child(
-                    div()
-                        .w(cell.cols(2))
-                        .text_color(theme.input_focus_border)
-                        .child("›"),
-                )
-                .map(|d| {
-                    if query.is_empty() {
-                        d.child(div().text_color(theme.input_hint).child("Search"))
-                    } else {
-                        d.child(div().text_color(theme.popup_text).child(query.clone()))
-                    }
-                })
-                .into_any_element(),
-        );
-        body.push(div().h(px(cell.h)).into_any_element()); // the rule's row
-        if matches.is_empty() {
-            body.push(
-                row(div())
-                    .pl(cell.cols(1))
-                    .text_color(theme.text_tertiary)
-                    .child("Nothing found")
-                    .into_any_element(),
-            );
-        }
-        let listed = matches.iter().copied().enumerate();
-        for (ix, tool) in listed.skip(first).take(visible) {
-            let selected = ix == chooser.selected;
-            let entity = entity.clone();
-            body.push(
-                row(div())
-                    .id(ElementId::NamedInteger("chooser-row".into(), ix as u64))
-                    .w_full()
-                    .pl(cell.cols(1))
-                    .cursor_pointer()
-                    .text_color(theme.popup_text)
-                    .when(selected, |d| {
-                        d.bg(theme.list_bg_focused)
-                            .text_color(theme.list_text_focused)
-                    })
-                    .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                    .on_click(move |_, window, cx| {
-                        entity.update(cx, |this, cx| this.choose_tool(side, tool, window, cx));
-                    })
-                    .child(chooser.label(tool))
-                    .into_any_element(),
-            );
-        }
-        let close = entity.clone();
-        Some(
-            deferred(
-                div()
-                    .id("tool-chooser")
-                    .key_context("Popup")
-                    .track_focus(&chooser.focus_handle)
-                    .on_action(cx.listener(Self::popup_up))
-                    .on_action(cx.listener(Self::popup_down))
-                    .on_action(cx.listener(Self::popup_confirm))
-                    .on_action(cx.listener(Self::popup_cancel))
-                    .on_action(cx.listener(Self::popup_backspace))
-                    .on_key_down(cx.listener(Self::popup_key))
-                    .on_mouse_down_out(move |_, window, cx| {
-                        close.update(cx, |this, cx| this.close_chooser(window, cx));
-                    })
-                    .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
-                        let Some(c) = &this.chooser else { return };
-                        let mut scroll = c.tui_scroll.get();
-                        let total = c.matches().len();
-                        if scroll.wheel(event, cell, total, c.tui_visible.get()) {
-                            c.tui_scroll.set(scroll);
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .occlude()
-                    .absolute()
-                    .left(o.x + cell.cols(col))
-                    .top(o.y + cell.rows(top_row))
-                    .child(
-                        crate::skin::boxed(
-                            cell,
-                            TUI_CHOOSER_COLS,
-                            rows,
-                            Vec::new(),
-                            vec![2],
-                            div().flex().flex_col().children(body).into_any_element(),
-                            theme.popup_bg,
-                            theme.popup_border,
-                            theme,
-                            *m,
-                        )
-                        // The list's scroll bar on the frame, beside its rows.
-                        .when(total > visible && visible > 0, |d| {
-                            let (thumb, m) = (theme.scrollbar_thumb, *m);
-                            d.child(
-                                canvas(
-                                    |_, _, _| (),
-                                    move |bounds, _, window, _| {
-                                        crate::skin::paint_scrollbar(
-                                            window,
-                                            bounds,
-                                            cell,
-                                            first as f32,
-                                            visible as f32,
-                                            total as f32,
-                                            None,
-                                            thumb,
-                                            &m,
-                                        );
-                                    },
-                                )
-                                .absolute()
-                                .left(cell.cols(TUI_CHOOSER_COLS - 1))
-                                .top(cell.rows(3))
-                                .w(px(cell.w))
-                                .h(cell.rows(visible)),
-                            )
-                        }),
-                    ),
-            )
-            .into_any_element(),
         )
     }
 
@@ -7487,12 +7048,6 @@ impl Render for Workspace {
             let tabs = Metrics::for_window(window, cx);
             self.render_fleet_area(&theme, &tabs, window, cx)
         };
-        let chooser: Option<gpui::AnyElement> = if tui {
-            self.render_tui_chooser(&theme, &m, cx)
-        } else {
-            self.render_chooser(&theme, &m, window.viewport_size(), cx)
-                .map(|c| c.into_any_element())
-        };
         let prompt = self.prompt.clone();
         let jump_to = self.jump_to.clone();
         let drop_overlay = self.render_drop_overlay(&theme, &m, cx);
@@ -7846,7 +7401,6 @@ impl Render for Workspace {
             .when(!tui && Self::settings(cx).editor_show_status_bar(), |d| {
                 d.child(self.render_status_bar(&theme, &m, None, cx))
             })
-            .children(chooser)
             .children(prompt)
             .children(jump_to)
             .children(self.render_workbench_overlays(&theme, &m, cx.entity(), window, cx))

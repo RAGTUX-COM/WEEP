@@ -3366,7 +3366,6 @@ impl Workspace {
         );
         panel.active = ix;
         panel.open = true;
-        self.chooser = None;
         self.focus_tool_tab(side, ix, window, cx);
         self.save_layout();
         cx.notify();

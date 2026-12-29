@@ -59,6 +59,10 @@ gpui::actions!(
 pub struct Anchor(Rc<Cell<Bounds<Pixels>>>);
 
 impl Anchor {
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn bounds(&self) -> Bounds<Pixels> {
         self.0.get()
     }

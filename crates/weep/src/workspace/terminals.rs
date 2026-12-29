@@ -191,7 +191,6 @@ impl Workspace {
         });
         panel.active = panel.tools.len() - 1;
         panel.open = true;
-        self.chooser = None;
         if focus {
             if let Some(view) = self.terminal_view(id) {
                 let handle = view.read(cx).focus_handle(cx);
@@ -587,7 +586,6 @@ impl Workspace {
         let terminal = |t: &ToolTab| t.tool == Tool::Terminal;
         if !bottom.all_tools().any(terminal) {
             if let Some((p, ix)) = self.hosted_tool(terminal) {
-                self.chooser = None;
                 self.activate_tab(p, ix, window, cx);
                 return;
             }
@@ -603,7 +601,6 @@ impl Workspace {
                     .map(|h| (h.tools.as_slice(), h.active))
             });
         if let Some(id) = terminal_for_jump(rows) {
-            self.chooser = None;
             self.show_terminal(id, window, cx);
         } else {
             self.new_terminal(None, true, window, cx);
@@ -674,7 +671,7 @@ impl Workspace {
         let m = *cx.global::<Metrics>();
         let panel = self.panel(Side::Bottom);
         let position = if panel.open {
-            let anchor = panel.plus_anchor.get();
+            let anchor = panel.tool_button.bounds();
             point(anchor.origin.x, anchor.origin.y + anchor.size.height)
         } else {
             let viewport = window.viewport_size();
