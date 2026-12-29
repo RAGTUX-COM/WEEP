@@ -4607,8 +4607,6 @@ impl Workspace {
             )
     }
 
-    /// What a tab shows, in its split or (an editor tab dropped on a
-    /// panel) in a panel, where it has no find bar.
     fn render_tab_view(
         &self,
         tab: &Tab,

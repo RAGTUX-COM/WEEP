@@ -74,18 +74,11 @@ pub struct FindBar {
     editor_subscription: Option<Subscription>,
     pub find: Entity<TextInput>,
     pub replace: Entity<TextInput>,
-    pub open: bool,
-    pub replace_shown: bool,
+    window: Option<gpui::AnyWindowHandle>,
+    replace_shown: bool,
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
-    /// Search only in a range, with the buffer version it was taken at. Nothing
-    /// sets it since the M10 pass found that Fleet has no search in the
-    /// selection; kept for the search code that reads it.
-    in_selection: Option<(Range<usize>, u64)>,
-    /// The query the bar just put in from the selection (its change event is
-    /// not a typed query).
-    seeded: Option<String>,
     matches: SearchMatches,
     current: Option<usize>,
     error: Option<String>,
@@ -140,13 +133,11 @@ impl FindBar {
             editor_subscription: None,
             find,
             replace,
-            open: false,
+            window: None,
             replace_shown: false,
             case_sensitive: false,
             whole_word: false,
             regex: false,
-            in_selection: None,
-            seeded: None,
             matches: SearchMatches::default(),
             current: None,
             error: None,
@@ -181,12 +172,11 @@ impl FindBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open = true;
+        self.window = Some(window.window_handle());
         cx.emit(FindBarEvent::Changed);
         match seed.filter(|s| !s.is_empty()) {
             Some(seed) => {
                 self.find.update(cx, |f, cx| f.set_text(&seed, cx));
-                self.seeded = Some(seed);
             }
             None => self.find.update(cx, |f, cx| f.select_all(cx)),
         }
@@ -212,6 +202,10 @@ impl FindBar {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.window.is_some()
+    }
+
     pub fn query(&self, cx: &App) -> String {
         self.find.read(cx).text().to_string()
     }
@@ -233,17 +227,16 @@ impl FindBar {
         }
         self.editor_subscription = editor.map(|e| {
             cx.subscribe(e, |this, _, event: &EditorEvent, cx| {
-                if this.open && matches!(event, EditorEvent::Changed) {
+                if this.is_open() && matches!(event, EditorEvent::Changed) {
                     this.search(false, cx);
                 }
             })
         });
         self.editor = editor.cloned();
         self.sync_status_top(cx);
-        self.in_selection = None;
         self.current = None;
         self.matches = SearchMatches::default();
-        if self.open {
+        if self.is_open() {
             self.origin = self.selection(cx);
             self.search(true, cx);
         }
@@ -262,8 +255,8 @@ impl FindBar {
             editor.update(cx, |e, cx| (e.selected_text(cx), e.selection_range(cx)));
         // Fleet's find opens without the replace row even after replace
         // was used; an open bar keeps it.
-        self.replace_shown = with_replace || (self.open && self.replace_shown);
-        self.open = true;
+        self.replace_shown = with_replace || (self.is_open() && self.replace_shown);
+        self.window = Some(window.window_handle());
         cx.emit(FindBarEvent::Changed);
         self.origin = origin;
         let use_selection = cx
@@ -273,12 +266,8 @@ impl FindBar {
         // Fleet has no search in the selection: a multi-line selection gives
         // the query its first line and the whole file is searched (M10 pass,
         // `find-selection`: "impl Record {" 1/1, then "Record" 3/8).
-        self.in_selection = None;
         let first_line = selected.lines().next().unwrap_or_default();
         if use_selection && !first_line.is_empty() {
-            // The seeded text's change event must not reselect: Fleet keeps a
-            // multi-line selection while its first line is the query.
-            self.seeded = Some(first_line.to_string());
             self.find.update(cx, |f, cx| f.set_text(first_line, cx));
         } else {
             self.find.update(cx, |f, cx| f.select_all(cx));
@@ -303,7 +292,7 @@ impl FindBar {
             return;
         };
         let m = *cx.global::<Metrics>();
-        let top = if !self.open {
+        let top = if !self.is_open() {
             0.
         } else {
             let replace = if self.replace_shown {
@@ -326,10 +315,10 @@ impl FindBar {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if !self.open {
+        if !self.is_open() {
             return;
         }
-        self.open = false;
+        self.window = None;
         if self.host != Host::Editor {
             self.tally = (None, 0);
             self.error = None;
@@ -340,7 +329,6 @@ impl FindBar {
         }
         self.sync_status_top(cx);
         cx.emit(FindBarEvent::Changed);
-        self.in_selection = None;
         if let Some(editor) = &self.editor {
             editor.update(cx, |e, cx| e.set_search(None, cx));
         }
@@ -353,7 +341,7 @@ impl FindBar {
             case_sensitive: self.case_sensitive,
             whole_word: self.whole_word,
             regex: self.regex,
-            in_range: self.in_selection.as_ref().map(|(r, _)| r.clone()),
+            in_range: None,
         }
     }
 
@@ -389,14 +377,6 @@ impl FindBar {
             .current
             .and_then(|i| self.matches.get(i))
             .map(|m| m.start);
-        if let Some((range, version)) = &mut self.in_selection {
-            // The selection moves with edits inside it; keep it on the same text.
-            let (adjusted, now) = editor.update(cx, |e, cx| {
-                (e.adjust_range(range.clone(), *version, cx), e.version(cx))
-            });
-            *range = adjusted;
-            *version = now;
-        }
         (self.matches, self.error) = search_buffer(
             &editor.read(cx).document.read(cx).buffer,
             Query::new(&query_text, self.options()),
@@ -452,7 +432,7 @@ impl FindBar {
     }
 
     fn occurrence(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if !self.open && self.host == Host::Editor {
+        if !self.is_open() && self.host == Host::Editor {
             self.origin = self.selection(cx);
             self.search_on_open(cx);
         }
@@ -500,7 +480,7 @@ impl FindBar {
     fn replace_target(&self) -> Option<Entity<EditorView>> {
         self.editor
             .as_ref()
-            .filter(|_| self.open && self.replace_shown)
+            .filter(|_| self.is_open() && self.replace_shown)
             .cloned()
     }
 
@@ -556,9 +536,6 @@ impl FindBar {
 
     fn on_find_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
-            InputEvent::Changed if self.seeded.take().as_deref() == Some(&*self.query(cx)) => {
-                cx.notify();
-            }
             InputEvent::Changed => {
                 self.search(true, cx);
                 self.sync_status_top(cx);
@@ -566,7 +543,7 @@ impl FindBar {
             }
             InputEvent::Submit { shift } => self.step(!shift, cx),
             InputEvent::Cancel => self.close(cx),
-            InputEvent::Tab { shift } => cx.defer_move_focus(!shift),
+            InputEvent::Tab { shift } => self.tab_from_field(!shift, cx),
         }
     }
 
@@ -581,7 +558,7 @@ impl FindBar {
             InputEvent::Submit { shift: false } => self.replace_one(cx),
             InputEvent::Submit { shift: true } => self.replace_all(cx),
             InputEvent::Cancel => self.close(cx),
-            InputEvent::Tab { shift } => cx.defer_move_focus(!shift),
+            InputEvent::Tab { shift } => self.tab_from_field(!shift, cx),
         }
     }
 
@@ -651,6 +628,20 @@ impl FindBar {
             }
         }
         cx.notify();
+    }
+
+    fn tab_from_field(&self, forward: bool, cx: &mut Context<Self>) {
+        let Some(window) = self.window else { return };
+        let bar = cx.entity();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                bar.update(cx, |bar, cx| {
+                    if bar.is_focused(window, cx) {
+                        bar.move_focus(forward, window, cx);
+                    }
+                })
+            });
+        });
     }
 
     fn on_tab(&mut self, _: &FindBarTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -793,25 +784,6 @@ enum Stop {
     Chevron,
 }
 
-/// A Tab in a field moves the focus once the field's event is handled; the
-/// window is the active one, where the key was pressed.
-trait DeferFocus {
-    fn defer_move_focus(&mut self, forward: bool);
-}
-
-impl DeferFocus for Context<'_, FindBar> {
-    fn defer_move_focus(&mut self, forward: bool) {
-        let bar = self.entity();
-        self.defer(move |cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, cx| {
-                    bar.update(cx, |bar, cx| bar.move_focus(forward, window, cx))
-                });
-            }
-        });
-    }
-}
-
 /// A 16 px ghost icon button inside the field; `focused` draws the focus
 /// ring 2 outside it (`FIND_BAR_FOCUS_RING`).
 fn ghost_icon(
@@ -909,7 +881,7 @@ fn frame(focused: bool, width: f32, window: &Window, theme: &Theme, m: &Metrics)
 
 impl Render for FindBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.open {
+        if !self.is_open() {
             return div().into_any_element();
         }
         if Skin::current(cx) == Skin::Tui {
@@ -1201,15 +1173,11 @@ impl FindBar {
     /// The rule is the second of them counted up from the frame's bottom
     /// edge plus the replace row (`Edges::rules_from_bottom`).
     pub fn tui_rows(&self) -> usize {
-        if self.open {
+        if self.is_open() {
             2 + usize::from(self.replace_shown)
         } else {
             0
         }
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
     }
 
     /// The command line (`docs/tui-skin.md`, Find / replace bar): a rule
