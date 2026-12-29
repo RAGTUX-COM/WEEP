@@ -42,8 +42,8 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, uniform_list, AnyElement, App, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    SharedString, Subscription, UniformListScrollHandle, Window,
+    EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Render, SharedString,
+    Subscription, UniformListScrollHandle, Window,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -1555,7 +1555,7 @@ impl DatabaseTool {
     }
 
     /// A right click: the row's verbs as the actions' rows.
-    fn row_menu(&mut self, row: &Row, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn row_menu(&mut self, row: &Row, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         self.select(row.node.clone(), cx);
         let Some(info) = self.store.read(cx).info(&row.node.connection) else {
             return;
@@ -1638,7 +1638,7 @@ impl crate::list::ListKeys for DatabaseTool {
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         if let Some(ix) = self.selected_ix(&rows) {
-            let at = self.shell.anchor.at(window.mouse_position());
+            let at = self.shell.anchor.menu(window.mouse_position());
             self.row_menu(&rows[ix], at, cx);
         }
     }

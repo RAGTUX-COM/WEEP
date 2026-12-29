@@ -33,7 +33,7 @@ use crate::workspace::empty_pane::RecentList;
 use crate::workspace::empty_pane::{middle_truncated, tile};
 use gpui::{
     div, point, prelude::*, px, size, AnyWindowHandle, App, Bounds, ClipboardItem, Context,
-    ElementId, Entity, FocusHandle, Focusable, FontWeight, Global, Pixels, Point, SharedString,
+    ElementId, Entity, FocusHandle, Focusable, FontWeight, Global, Pixels, SharedString,
     Subscription, Window, WindowBounds, WindowId, WindowOptions,
 };
 use std::path::PathBuf;
@@ -435,16 +435,21 @@ impl StartPage {
     fn menu_at_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ix = self.recent.selected;
         let scroll = &self.recent.scroll;
-        if let (Some(row), Some(bounds)) = (self.rows(cx).get(ix), scroll.bounds_for_item(ix)) {
-            let at = point(bounds.left(), bounds.bottom() + scroll.offset().y);
-            self.show_menu(row.root.clone(), at, window, cx);
+        if let (Some(row), Some(mut bounds)) = (self.rows(cx).get(ix), scroll.bounds_for_item(ix)) {
+            bounds.origin.y += scroll.offset().y;
+            self.show_menu(
+                row.root.clone(),
+                crate::menu::Origin::Row(bounds),
+                window,
+                cx,
+            );
         }
     }
 
     fn show_menu(
         &mut self,
         root: PathBuf,
-        at: Point<Pixels>,
+        at: impl Into<crate::menu::Origin>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

@@ -111,6 +111,15 @@ impl Anchor {
         }
     }
 
+    pub fn menu(&self, fallback: Point<Pixels>) -> crate::menu::Origin {
+        let row = self.bounds();
+        if row.size.height > px(0.) {
+            crate::menu::Origin::Row(row)
+        } else {
+            fallback.into()
+        }
+    }
+
     pub fn beside(&self, fallback: Point<Pixels>) -> Point<Pixels> {
         let b = self.0.get();
         if b.size.height > px(0.) {

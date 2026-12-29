@@ -388,11 +388,30 @@ impl PendingSelection {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Origin {
+    Point(Point<Pixels>),
+    Row(Bounds<Pixels>),
+}
+
+impl From<Point<Pixels>> for Origin {
+    fn from(p: Point<Pixels>) -> Self {
+        Self::Point(p)
+    }
+}
+
+impl Origin {
+    fn point(self) -> Point<Pixels> {
+        match self {
+            Self::Point(p) => p,
+            Self::Row(bounds) => bounds.bottom_left(),
+        }
+    }
+}
+
 pub struct ContextMenu {
     entries: Vec<MenuEntry>,
-    /// Where the menu's top-left corner goes, in window coordinates; moved
-    /// inside the window when it would not fit.
-    position: Point<Pixels>,
+    origin: Origin,
     selected: Option<usize>,
     loading: Option<PendingSelection>,
     focus_handle: FocusHandle,
@@ -468,14 +487,14 @@ impl Focusable for ContextMenu {
 impl ContextMenu {
     pub fn new(
         entries: Vec<MenuEntry>,
-        position: Point<Pixels>,
+        position: impl Into<Origin>,
         return_focus: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Fleet's menus start with no row selected; the first arrow key selects.
         ContextMenu {
             entries,
-            position,
+            origin: position.into(),
             selected: None,
             loading: None,
             focus_handle: cx.focus_handle(),
@@ -499,7 +518,7 @@ impl ContextMenu {
 
     pub(crate) fn options<T: 'static>(
         model: &Entity<T>,
-        position: Point<Pixels>,
+        position: impl Into<Origin>,
         beside: Option<crate::list::Anchor>,
         rows: impl Fn(Entity<T>, &App) -> Vec<MenuEntry> + 'static,
         cx: &mut Context<Self>,
@@ -1233,6 +1252,10 @@ impl ContextMenu {
                 px(m.popup_offset_y + m.focus_outline),
             );
         }
+        if let Origin::Row(row) = self.origin {
+            let frame = crate::menu_placement::inside(viewport, px(m.island_margin));
+            return crate::menu_placement::row_menu(row, desired, frame);
+        }
         let parent = self.parent.as_ref().and_then(|(menu, ix)| {
             let menu = menu.upgrade()?;
             let menu = menu.read(cx);
@@ -1241,11 +1264,12 @@ impl ContextMenu {
             Some((menu.laid, offset))
         });
         // Amend changes both the field height and the Commit label width.
+        let origin = self.origin.point();
         let mut position = self
             .options
             .as_ref()
             .and_then(|options| options.beside.as_ref())
-            .map_or(self.position, |button| button.beside(self.position));
+            .map_or(origin, |button| button.beside(origin));
         if self.from_right && parent.is_none() {
             position.x -= desired.width;
         }
@@ -1937,12 +1961,13 @@ impl ContextMenu {
             );
             (cell.cols(col), cell.rows(row), count.min(rows).max(3))
         } else {
+            let position = self.origin.point();
             let x = if self.from_right && self.parent.is_none() {
-                self.position.x - width
+                position.x - width
             } else {
-                self.position.x
+                position.x
             };
-            let y = self.position.y.min(viewport.height - cell.rows(rows));
+            let y = position.y.min(viewport.height - cell.rows(rows));
             (
                 skin::floor_to(x.min(viewport.width - width).max(px(0.)), cell.w),
                 skin::floor_to(y.max(px(0.)), cell.h),

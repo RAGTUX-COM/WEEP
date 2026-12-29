@@ -50,8 +50,7 @@ use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, uniform_list, AnyElement, App, ClipboardItem, Context, ElementId, Entity,
     EntityId, EventEmitter, FocusHandle, Focusable, Global, Hsla, KeyBinding, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, UniformListScrollHandle,
-    Window,
+    MouseDownEvent, Render, SharedString, Subscription, UniformListScrollHandle, Window,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -542,7 +541,12 @@ impl QueryOutput {
         self.open(ix, cx);
     }
 
-    fn entry_menu(&mut self, ix: Option<usize>, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn entry_menu(
+        &mut self,
+        ix: Option<usize>,
+        at: impl Into<crate::menu::Origin>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ix) = ix {
             self.select(ix, cx);
         }
@@ -607,7 +611,7 @@ impl crate::list::ListKeys for QueryOutput {
         }
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.shell.anchor.at(window.mouse_position());
+        let at = self.shell.anchor.menu(window.mouse_position());
         self.entry_menu(self.selected, at, cx);
     }
 }

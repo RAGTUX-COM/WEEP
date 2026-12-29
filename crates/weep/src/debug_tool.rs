@@ -84,15 +84,18 @@ pub enum DebugViewEvent {
     /// Show a menu at `position` (window coordinates): the rows are taken
     /// out of the cell once (a `MenuEntry` is not `Clone`).
     Menu {
-        position: Point<Pixels>,
+        position: crate::menu::Origin,
         entries: Rc<RefCell<Vec<MenuEntry>>>,
     },
 }
 
 impl DebugViewEvent {
-    pub fn menu(position: Point<Pixels>, entries: Vec<MenuEntry>) -> DebugViewEvent {
+    pub fn menu(
+        position: impl Into<crate::menu::Origin>,
+        entries: Vec<MenuEntry>,
+    ) -> DebugViewEvent {
         DebugViewEvent::Menu {
-            position,
+            position: position.into(),
             entries: Rc::new(RefCell::new(entries)),
         }
     }

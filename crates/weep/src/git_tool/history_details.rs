@@ -5,7 +5,7 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 pub(super) enum DetailsEvent {
     Open { path: PathBuf, pin: bool },
     Edit(PathBuf, Arc<RevisionDiff>),
-    Group(gpui::Point<gpui::Pixels>),
+    Group(crate::menu::Origin),
 }
 
 pub(super) struct CommitDetails {
@@ -189,7 +189,9 @@ impl CommitDetails {
     }
 
     fn group_menu(&self, window: &Window, cx: &mut Context<Self>) {
-        cx.emit(DetailsEvent::Group(self.anchor.at(window.mouse_position())));
+        cx.emit(DetailsEvent::Group(
+            self.anchor.menu(window.mouse_position()),
+        ));
     }
 }
 
@@ -293,7 +295,7 @@ impl ListKeys for CommitDetails {
             cx.on_next_frame(window, move |this, window, cx| {
                 if this.cursor == Some(ix) && this.files.is_focused(window) {
                     cx.emit(DetailsEvent::Group(
-                        this.file_anchor.at(window.mouse_position()),
+                        this.file_anchor.menu(window.mouse_position()),
                     ));
                 }
             });

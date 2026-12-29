@@ -47,8 +47,8 @@ use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyBinding, MouseButton, Pixels, Point, Render, ScrollHandle,
-    SharedString, Subscription, Window,
+    Focusable, FontWeight, KeyBinding, MouseButton, Render, ScrollHandle, SharedString,
+    Subscription, Window,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -64,7 +64,7 @@ pub enum BookmarksToolEvent {
     Open { path: PathBuf, line: usize },
     /// A row's menu at a window position.
     Menu {
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         entries: Rc<RefCell<Vec<MenuEntry>>>,
     },
     /// Delete this list; the workspace asks first when it holds bookmarks.
@@ -687,7 +687,7 @@ impl BookmarksTool {
     /// Bookmark, Move to List (a submenu of the other lists, while lists
     /// show), New List, Delete Bookmark. On a list: Rename List, Set as
     /// Default List, New List, Delete List. On a file: New List.
-    fn menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn menu(&mut self, ix: usize, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         self.select(ix, cx);
         let Some(key) = self.selected.clone() else {
             return;
@@ -794,7 +794,7 @@ impl BookmarksTool {
             _ => vec![new_list],
         };
         cx.emit(BookmarksToolEvent::Menu {
-            at,
+            at: at.into(),
             entries: Rc::new(RefCell::new(entries)),
         });
     }
@@ -835,7 +835,7 @@ impl crate::list::ListKeys for BookmarksTool {
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         if let Some(ix) = self.selected_index(&rows) {
-            let at = self.shell.anchor.at(window.mouse_position());
+            let at = self.shell.anchor.menu(window.mouse_position());
             self.menu(ix, at, cx);
         }
     }

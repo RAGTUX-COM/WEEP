@@ -53,7 +53,7 @@ pub enum GitToolEvent {
     Revert(StatusEntry),
     FileMenu {
         path: PathBuf,
-        at: gpui::Point<gpui::Pixels>,
+        at: crate::menu::Origin,
     },
     /// The Push button.
     Push,

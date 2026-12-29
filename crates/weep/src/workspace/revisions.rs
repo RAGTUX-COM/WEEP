@@ -332,7 +332,7 @@ impl Workspace {
         .detach();
     }
 
-    fn commit_menu(&mut self, key: &CommitKey, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn commit_menu(&mut self, key: &CommitKey, at: crate::menu::Origin, cx: &mut Context<Self>) {
         let weak = cx.weak_entity();
         let checkout = key.clone();
         let mut rows = vec![MenuEntry::custom(

@@ -58,7 +58,7 @@ pub enum FileTreeEvent {
     ContextMenu {
         clicked: FileTarget,
         selected: Vec<FileTarget>,
-        position: Point<Pixels>,
+        position: crate::menu::Origin,
     },
     /// Ask the workspace to check open documents before moving anything.
     Move {
@@ -938,7 +938,12 @@ impl FileTree {
         cx.notify();
     }
 
-    fn right_click(&mut self, row_ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn right_click(
+        &mut self,
+        row_ix: usize,
+        position: impl Into<crate::menu::Origin>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_selected(row_ix) {
             self.set_single(row_ix);
         } else {
@@ -949,7 +954,7 @@ impl FileTree {
             cx.emit(FileTreeEvent::ContextMenu {
                 clicked: FileTarget::from(row),
                 selected: self.selected_targets(),
-                position,
+                position: position.into(),
             });
         }
         cx.notify();
@@ -960,7 +965,7 @@ impl FileTree {
     /// at `position` before the row was ever laid out.
     pub fn request_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(ix) = self.selection.highlight.or(self.selection.lead) {
-            let at = self.menu_anchor.at(position);
+            let at = self.menu_anchor.menu(position);
             self.right_click(ix, at, cx);
         }
     }

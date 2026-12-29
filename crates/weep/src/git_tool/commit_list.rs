@@ -60,9 +60,9 @@ pub(crate) enum CommitAction {
     },
     Menu {
         key: CommitKey,
-        at: gpui::Point<gpui::Pixels>,
+        at: crate::menu::Origin,
     },
-    Group(gpui::Point<gpui::Pixels>),
+    Group(crate::menu::Origin),
     Edit(GitEdit),
 }
 
@@ -150,9 +150,12 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
                     && this.selected_id() == Some(key.id.as_str())
                     && this.visible_commits(cx).iter().any(|c| c.id == key.id)
                 {
-                    let at = this.cursor(lane).anchor.at(Default::default());
-                    if at.y > px(0.) {
-                        cx.emit(CommitAction::Menu { key, at });
+                    let row = this.cursor(lane).anchor.bounds();
+                    if row.bottom() > px(0.) {
+                        cx.emit(CommitAction::Menu {
+                            key,
+                            at: crate::menu::Origin::Row(row),
+                        });
                     }
                 }
             });
@@ -187,7 +190,7 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
                     this.cursor(lane).focus.focus(window, cx);
                     cx.emit(CommitAction::Menu {
                         key: target.clone(),
-                        at: event.position,
+                        at: event.position.into(),
                     });
                 });
             })

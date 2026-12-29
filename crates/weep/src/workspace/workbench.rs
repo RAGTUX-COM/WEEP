@@ -520,7 +520,7 @@ impl Workspace {
     pub(super) fn open_menu(
         &mut self,
         entries: Vec<MenuEntry>,
-        position: Point<Pixels>,
+        position: impl Into<crate::menu::Origin>,
         return_focus: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {

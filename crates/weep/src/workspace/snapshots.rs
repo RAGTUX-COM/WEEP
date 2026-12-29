@@ -499,7 +499,7 @@ impl Workspace {
     }
 
     /// A row's menu (estimate: Fleet's rows have a menu, its rows unseen).
-    fn snapshot_menu(&mut self, id: String, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn snapshot_menu(&mut self, id: String, at: crate::menu::Origin, cx: &mut Context<Self>) {
         let ws = cx.weak_entity();
         let row = |label: &'static str,
                    run: fn(&mut Workspace, String, &mut Context<Workspace>)| {

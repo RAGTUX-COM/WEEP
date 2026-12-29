@@ -67,10 +67,9 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle,
-    SharedString, Subscription, Window,
+    Focusable, FontWeight, MouseButton, MouseDownEvent, Render, ScrollHandle, SharedString,
+    Subscription, Window,
 };
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -610,7 +609,7 @@ impl BreakpointsTool {
     fn row_menu(
         &mut self,
         ix: usize,
-        position: Point<Pixels>,
+        position: impl Into<crate::menu::Origin>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -624,10 +623,7 @@ impl BreakpointsTool {
         if entries.is_empty() {
             return;
         }
-        cx.emit(DebugViewEvent::Menu {
-            position,
-            entries: Rc::new(RefCell::new(entries)),
-        });
+        cx.emit(DebugViewEvent::menu(position, entries));
     }
 }
 
@@ -769,7 +765,7 @@ impl crate::list::ListKeys for BreakpointsTool {
         self.toggle_enabled(&DebugToggleEnabledBreakpoint, window, cx);
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.anchor.at(window.mouse_position());
+        let at = self.anchor.menu(window.mouse_position());
         self.row_menu(self.selected, at, window, cx);
     }
 }

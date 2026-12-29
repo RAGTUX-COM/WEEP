@@ -1,6 +1,5 @@
 use super::*;
 use crate::menu::MenuEntry;
-use gpui::{Pixels, Point};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +58,7 @@ impl GitTool {
                 tool.update(cx, |_, cx| {
                     cx.emit(GitToolEvent::FileMenu {
                         path: path.clone(),
-                        at: event.position,
+                        at: event.position.into(),
                     });
                 });
             })
@@ -71,7 +70,7 @@ impl GitTool {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let at: Point<Pixels> = self.file_anchor.at(window.mouse_position());
+        let at = self.file_anchor.menu(window.mouse_position());
         cx.emit(GitToolEvent::FileMenu { path, at });
     }
 

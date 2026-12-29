@@ -216,7 +216,7 @@ impl ConfirmDialog {
             })
             .collect();
         let menu = cx.new(|cx| {
-            ContextMenu::new(entries, Default::default(), restore, cx)
+            ContextMenu::new(entries, gpui::Point::default(), restore, cx)
                 .with_dropdown(choice.anchor.clone(), choice.selected)
         });
         cx.subscribe(&menu, |this, menu, _: &MenuEvent, cx| {

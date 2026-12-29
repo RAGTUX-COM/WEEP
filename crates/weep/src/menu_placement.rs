@@ -119,6 +119,27 @@ pub(crate) fn dropdown_cells(
     }
 }
 
+pub(crate) fn row_menu(
+    row: Bounds<Pixels>,
+    desired: Size<Pixels>,
+    frame: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    let aligned = dropdown(row, desired, frame, Pixels::default());
+    if aligned.size.height == desired.height {
+        return aligned;
+    }
+    let x = if row.right() + desired.width <= frame.right() {
+        row.right()
+    } else if row.left() - desired.width >= frame.left() {
+        row.left() - desired.width
+    } else {
+        return aligned;
+    };
+    let height = desired.height.min(frame.size.height);
+    let y = row.top().min(frame.bottom() - height).max(frame.top());
+    Bounds::new(point(x, y), size(desired.width, height))
+}
+
 /// A context menu's box inside a window of `viewport`, `margin` clear of
 /// its sides (`width`) and of its top and bottom (`height`; Fleet keeps
 /// none there), no taller than the window allows (the rows scroll). A root
@@ -253,6 +274,22 @@ mod tests {
         assert_eq!(fits.origin, point(px(10.), px(122.)));
         let cut = dropdown(trigger, size(px(100.), px(250.)), viewport, px(2.));
         assert_eq!((cut.top(), cut.bottom()), (px(122.), px(296.)));
+    }
+
+    #[test]
+    fn a_keyboard_menu_leaves_the_selected_row_visible() {
+        let frame = Bounds::from_corners(point(px(10.), px(0.)), point(px(890.), px(600.)));
+        let row = Bounds::new(point(px(610.), px(525.)), size(px(260.), px(40.)));
+        let menu = row_menu(row, size(px(400.), px(120.)), frame);
+        assert_eq!((menu.right(), menu.bottom()), (frame.right(), row.top()));
+        let full = row_menu(row, size(px(400.), px(700.)), frame);
+        assert_eq!(full.right(), row.left());
+        assert_eq!(full.size.height, frame.size.height);
+        let row = Bounds::new(point(px(10.), px(170.)), size(px(880.), px(40.)));
+        let menu = row_menu(row, size(px(240.), px(110.)), frame);
+        assert_eq!(menu.origin, row.bottom_left());
+        let full = row_menu(row, size(px(880.), px(700.)), frame);
+        assert_eq!((full.top(), full.bottom()), (row.bottom(), frame.bottom()));
     }
 
     #[test]

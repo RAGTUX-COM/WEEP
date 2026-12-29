@@ -29,7 +29,7 @@ use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable,
-    KeyBinding, MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Window,
+    KeyBinding, MouseButton, Render, ScrollHandle, SharedString, Window,
 };
 use std::rc::Rc;
 use weep_history::Snapshot;
@@ -44,7 +44,7 @@ pub enum SnapshotsEvent {
     Restore(String),
     Delete(String),
     /// The row's menu at this window position.
-    Menu(String, Point<Pixels>),
+    Menu(String, crate::menu::Origin),
     /// The empty state's button: take a snapshot now.
     Make,
 }
@@ -199,10 +199,10 @@ impl SnapshotsTool {
         cx.notify();
     }
 
-    fn menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn menu(&mut self, ix: usize, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         self.selected = ix;
         if let Some(id) = self.selected_id() {
-            cx.emit(SnapshotsEvent::Menu(id, at));
+            cx.emit(SnapshotsEvent::Menu(id, at.into()));
         }
         cx.notify();
     }
@@ -234,7 +234,7 @@ impl crate::list::ListKeys for SnapshotsTool {
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected < self.snapshots.len() {
-            let at = self.shell.anchor.at(window.mouse_position());
+            let at = self.shell.anchor.menu(window.mouse_position());
             self.menu(self.selected, at, cx);
         }
     }

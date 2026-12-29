@@ -55,7 +55,7 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle,
-    Focusable, Hsla, MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Task, Window,
+    Focusable, Hsla, MouseButton, Render, ScrollHandle, SharedString, Task, Window,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -1138,7 +1138,7 @@ impl TestTool {
     }
 
     /// The tree's menu, `at` a right click or the menu key's row.
-    fn menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn menu(&mut self, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         let entries = [("Expand All", true), ("Collapse All", false)]
             .into_iter()
             .map(|(label, open)| {
@@ -1540,7 +1540,7 @@ impl crate::list::ListKeys for TestTool {
         }
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.shell.anchor.at(window.mouse_position());
+        let at = self.shell.anchor.menu(window.mouse_position());
         self.menu(at, cx);
     }
 }

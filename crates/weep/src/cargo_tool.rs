@@ -513,7 +513,7 @@ impl CargoTool {
 
     /// A right click on a node that starts something or has a file: its
     /// actions, its source.
-    fn row_menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn row_menu(&mut self, ix: usize, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         self.select(ix, cx);
         let rows = self.rows();
         let Some(row) = rows.get(ix).cloned() else {
@@ -644,7 +644,7 @@ impl crate::list::ListKeys for CargoTool {
         self.confirm(cx);
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.shell.anchor.at(window.mouse_position());
+        let at = self.shell.anchor.menu(window.mouse_position());
         self.row_menu(self.selected, at, cx);
     }
 }
