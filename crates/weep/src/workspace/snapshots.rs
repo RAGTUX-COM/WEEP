@@ -31,6 +31,8 @@ use crate::snapshots_tool::{SnapshotsEvent, SnapshotsTool};
 use std::collections::HashMap;
 use weep_history::{Difference, Made, Options, Store};
 
+mod restore;
+
 /// The two tools' views.
 pub(super) struct HistoryState {
     pub(super) snapshots: Entity<SnapshotsTool>,
@@ -73,13 +75,31 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The restore dialog's list: a path per line, ten at most.
-fn file_list(diffs: &[Difference]) -> String {
-    let mut lines: Vec<String> = diffs.iter().take(10).map(|d| d.path.clone()).collect();
-    if diffs.len() > 10 {
-        lines.push(format!("and {} more", diffs.len() - 10));
+fn restore_question(diffs: &[Difference], time: &str, limit: usize) -> (String, String) {
+    let title = match diffs {
+        [one] => format!(
+            "Restore {}?",
+            one.path.rsplit('/').next().unwrap_or(&one.path)
+        ),
+        _ => format!("Restore {} files?", diffs.len()),
+    };
+    let mut message = format!("Snapshot from {time}");
+    if !matches!(diffs, [d] if !d.path.contains('/')) {
+        message.push('\n');
+        for d in diffs.iter().take(limit) {
+            message.push('\n');
+            message.push_str(&d.path);
+        }
+        if diffs.len() > limit {
+            message.push_str(&format!("\nand {} more", diffs.len() - limit));
+        }
     }
-    lines.join("\n")
+    message.push_str(if matches!(diffs, [d] if d.now.is_none()) {
+        "\n\nThe deleted file will be recreated."
+    } else {
+        "\n\nCurrent changes will be backed up first."
+    });
+    (title, message)
 }
 
 impl Workspace {
@@ -128,18 +148,26 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.take_snapshot(None, cx, |this, made, cx| match made {
-            Ok(Made::Snapshot(s)) => this.notify(
-                Level::Info,
-                "Snapshot saved",
-                Some(weep_history::summary(&s)),
-                cx,
-            ),
-            Ok(Made::NoChanges) => {
-                this.notify(Level::Info, "No changes since the last snapshot", None, cx)
-            }
-            Err(e) => this.notify_error("Cannot save snapshot", format!("{e:#}"), cx),
-        });
+        let task = self.take_snapshot(None, cx);
+        cx.spawn(async move |this, cx| {
+            let made = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_snapshots(cx);
+                match made {
+                    Ok((_, Made::Snapshot(s))) => this.notify(
+                        Level::Info,
+                        "Snapshot saved",
+                        Some(weep_history::summary(&s)),
+                        cx,
+                    ),
+                    Ok((_, Made::NoChanges)) => {
+                        this.notify(Level::Info, "No changes since the last snapshot", None, cx)
+                    }
+                    Err(e) => this.notify_error("Cannot save snapshot", format!("{e:#}"), cx),
+                }
+            });
+        })
+        .detach();
     }
 
     /// The open documents' unsaved text, by path.
@@ -154,50 +182,34 @@ impl Workspace {
             .collect()
     }
 
-    /// Takes a snapshot on the background executor, then runs `then` with
-    /// the answer and refreshes the tool.
     fn take_snapshot(
-        &mut self,
+        &self,
         label: Option<String>,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Workspace, anyhow::Result<Made>, &mut Context<Workspace>) + 'static,
-    ) {
-        let Some(store) = self.snapshot_store() else {
-            then(
-                self,
-                Err(anyhow::anyhow!("WEEP has no config folder on this machine")),
-                cx,
-            );
-            return;
-        };
+    ) -> gpui::Task<anyhow::Result<(Store, Made)>> {
+        let store = self.snapshot_store();
         let documents = self.unsaved_texts(cx);
         let settings = Self::settings(cx);
         let exclude = settings.files_exclude();
         let max_bytes = (settings.local_big_file_minimum_threshold_mb() * 1024. * 1024.) as u64;
         let now = unix_now();
         let offset = weep_history::local_offset(now);
-        cx.spawn(async move |this, cx| {
-            let made = cx
-                .background_spawn(async move {
-                    store.make(
-                        &documents,
-                        &Options {
-                            exclude: &exclude,
-                            max_bytes,
-                            label,
-                            now,
-                            offset,
-                            keep: weep_history::KEEP,
-                        },
-                    )
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.refresh_snapshots(cx);
-                then(this, made, cx);
-            });
+        cx.background_spawn(async move {
+            let store = store
+                .ok_or_else(|| anyhow::anyhow!("WEEP has no config folder on this machine"))?;
+            let made = store.make(
+                &documents,
+                &Options {
+                    exclude: &exclude,
+                    max_bytes,
+                    label,
+                    now,
+                    offset,
+                    keep: weep_history::KEEP,
+                },
+            )?;
+            Ok((store, made))
         })
-        .detach();
     }
 
     /// The files of snapshot `id` that differ from the workspace now (the
@@ -386,16 +398,15 @@ impl Workspace {
                 );
                 return;
             }
-            let title = match diffs.as_slice() {
-                [one] => format!(
-                    "Restore {} from the snapshot of {time}?",
-                    one.path.rsplit('/').next().unwrap_or(&one.path)
-                ),
-                _ => format!("Restore {} files from the snapshot of {time}?", diffs.len()),
+            let limit = if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+                10
+            } else {
+                200
             };
+            let (title, message) = restore_question(&diffs, &time, limit);
             this.confirm(
                 title,
-                Some(file_list(&diffs).into()),
+                Some(message.into()),
                 vec![
                     DialogButton::primary("Restore"),
                     DialogButton::secondary("Cancel"),
@@ -408,62 +419,6 @@ impl Workspace {
                 },
             );
         });
-    }
-
-    /// The workspace as it is goes into a "Before restore" snapshot first;
-    /// a failure there stops the restore.
-    fn do_restore(&mut self, diffs: Vec<Difference>, cx: &mut Context<Self>) {
-        self.take_snapshot(Some("Before restore".into()), cx, move |this, made, cx| {
-            if let Err(e) = made {
-                this.notify_error("Cannot restore", format!("{e:#}"), cx);
-                return;
-            }
-            this.apply_restore(diffs, cx);
-        });
-    }
-
-    fn apply_restore(&mut self, diffs: Vec<Difference>, cx: &mut Context<Self>) {
-        let mut restored = 0;
-        for d in diffs {
-            let path = self.root.join(&d.path);
-            let editor = self
-                .every_tab()
-                .filter_map(|t| t.editor().cloned())
-                .find(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()));
-            if let Some(editor) = editor {
-                let now = editor.read(cx).document.read(cx).buffer.text();
-                if let Some((range, text)) = weep_history::restore_edit(&now, &d.old) {
-                    editor.update(cx, |e, cx| e.replace_ranges(vec![(range, text)], cx));
-                }
-                restored += 1;
-                continue;
-            }
-            let written = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|_| std::fs::write(&path, &d.old));
-            match written {
-                Ok(()) => restored += 1,
-                Err(e) => {
-                    self.notify_error("Cannot restore", format!("{}: {e}", path.display()), cx)
-                }
-            }
-        }
-        self.files_changed(cx);
-        // M10: the snapshots' open tabs follow the restored files.
-        let shown: Vec<String> = self.history.tabs.iter().map(|(id, _)| id.clone()).collect();
-        for id in shown {
-            self.load_snapshot_tab(id, false, cx);
-        }
-        self.notify(
-            Level::Info,
-            "Snapshot restored",
-            Some(format!(
-                "{restored} file{} restored",
-                if restored == 1 { "" } else { "s" }
-            )),
-            cx,
-        );
     }
 
     /// Asks, then deletes the snapshot.
