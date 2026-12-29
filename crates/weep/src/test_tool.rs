@@ -203,6 +203,16 @@ pub fn all_folds(tree: &TestTree) -> HashSet<NodeId> {
     folds
 }
 
+fn visible_selection(tree: &TestTree, rows: &[Row], mut selected: Option<NodeId>) -> NodeId {
+    while let Some(id) = selected {
+        if rows.iter().any(|row| row.id == id) {
+            return id;
+        }
+        selected = tree.node(id).parent;
+    }
+    tree.root()
+}
+
 /// A time as a row shows it: `0 ms`, `12 ms`, `1.25 s`, `2 m 05 s`.
 pub fn format_duration(time: Duration) -> String {
     let ms = time.as_millis();
@@ -897,6 +907,7 @@ impl TestTool {
         self.announced = 0;
         self.elapsed = None;
         self.started = Some(Instant::now());
+        self.out_scroll = ScrollHandle::new();
         self.tui_out_scroll.reset();
         let Some(plan) = self.session.as_ref().map(|s| s.plan.boxed()) else {
             return;
@@ -1071,8 +1082,8 @@ impl TestTool {
             .selected
             .is_some_and(|id| id != root && self.tree.find(&self.tree.key(id)).is_none());
         if self.selected.is_none() || self.selected == Some(root) || gone {
-            self.selected = next_failed(&self.test_states(), None, true).or(Some(root));
-            self.reveal = true;
+            let first = next_failed(&self.test_states(), None, true).unwrap_or(root);
+            self.show(first, cx);
         }
     }
 
@@ -1115,10 +1126,12 @@ impl TestTool {
     }
 
     fn toggle(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&id) {
+        if self.collapsed.remove(&id) {
+            cx.notify();
+        } else {
             self.collapsed.insert(id);
+            self.select_visible(cx);
         }
-        cx.notify();
     }
 
     /// "Expand All" and "Collapse All" (the build tool's tool has the two
@@ -1129,12 +1142,12 @@ impl TestTool {
             true => HashSet::new(),
             false => all_folds(&self.tree),
         };
-        let rows = self.rows();
-        let mut at = self.selected;
-        while let Some(id) = at.filter(|id| !rows.iter().any(|r| r.id == *id)) {
-            at = self.tree.node(id).parent;
-        }
-        self.select(at.unwrap_or(self.tree.root()), cx);
+        self.select_visible(cx);
+    }
+
+    fn select_visible(&mut self, cx: &mut Context<Self>) {
+        let visible = visible_selection(&self.tree, &self.rows(), self.selected);
+        self.select(visible, cx);
     }
 
     /// The tree's menu, `at` a right click or the menu key's row.
@@ -1761,9 +1774,12 @@ impl TestTool {
                             m.icon_size,
                             theme.icon_primary,
                         ))
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            fold.update(cx, |this, cx| this.toggle(id, cx));
+                            fold.update(cx, |this, cx| {
+                                this.shell.focus_handle().focus(window, cx);
+                                this.toggle(id, cx);
+                            });
                         })
                     });
                 let (path, color) = state_icon(row.state, &theme);
@@ -2547,6 +2563,26 @@ mod tests {
             .collect();
         assert_eq!(next_failed(&passed, None, true), None);
         assert_eq!(next_failed(&[], None, true), None);
+    }
+
+    #[test]
+    fn folding_selects_the_visible_parent_and_preserves_other_tests() {
+        let tree = tree();
+        let rows = tree_rows(&tree, "run", &HashSet::new());
+        let suite = rows[1].id;
+        let module = rows[2].id;
+        let leaf = rows[3].id;
+        let other = rows[5].id;
+        let collapsed = tree_rows(&tree, "run", &HashSet::from([module]));
+        assert_eq!(visible_selection(&tree, &collapsed, Some(leaf)), module);
+        assert_eq!(visible_selection(&tree, &collapsed, Some(other)), other);
+        let collapsed = tree_rows(&tree, "run", &all_folds(&tree));
+        assert_eq!(visible_selection(&tree, &collapsed, Some(leaf)), suite);
+        let collapsed = tree_rows(&tree, "run", &HashSet::from([tree.root()]));
+        assert_eq!(
+            visible_selection(&tree, &collapsed, Some(leaf)),
+            tree.root()
+        );
     }
 
     #[test]
