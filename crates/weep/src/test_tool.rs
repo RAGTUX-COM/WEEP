@@ -328,6 +328,15 @@ pub enum OutKind {
     Error,
 }
 
+fn result_lines(output: &str, state: State) -> impl Iterator<Item = (String, OutKind)> + '_ {
+    let text = if state == State::Failed {
+        output.trim_start_matches(['\r', '\n'])
+    } else {
+        output
+    };
+    text.lines().map(|line| (line.to_owned(), OutKind::Plain))
+}
+
 /// What the output pane shows for a node: a test's state in words where
 /// it has no result, its output, the runner's note; for a group the outputs
 /// of the tests under it, each under its name.
@@ -341,7 +350,7 @@ pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
             match &node.test {
                 Some(test) if node.state != State::Running && !test.output.is_empty() => {
                     out.push((test.full_name.clone(), OutKind::Dim));
-                    out.extend(test.output.lines().map(|l| (l.to_string(), OutKind::Plain)));
+                    out.extend(result_lines(&test.output, node.state));
                     out.push((String::new(), OutKind::Plain));
                 }
                 Some(_) => {}
@@ -376,7 +385,7 @@ pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
             OutKind::Plain,
         ));
     }
-    out.extend(test.output.lines().map(|l| (l.to_string(), OutKind::Plain)));
+    out.extend(result_lines(&test.output, node.state));
     if node.state != State::Ignored {
         out.extend(test.message.iter().map(|m| (m.clone(), OutKind::Dim)));
     }
@@ -2586,6 +2595,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_skips_the_blank_preamble_but_preserves_the_body() {
+        let output = "\r\n\n  wanted\r\n\r\n    got\n";
+        let lines = |state| {
+            result_lines(output, state)
+                .map(|(s, _)| s)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(State::Failed), ["  wanted", "", "    got"]);
+        assert_eq!(lines(State::Passed), ["", "", "  wanted", "", "    got"]);
+    }
+
+    #[test]
     fn the_output_is_the_tests_or_the_groups() {
         let mut tree = tree();
         let rows = tree_rows(&tree, "t", &HashSet::new());
@@ -2593,10 +2614,12 @@ mod tests {
             node_output(tree, id).into_iter().map(|(t, _)| t).collect()
         };
         assert_eq!(texts(&tree, rows[4].id), ["hello"]);
+        assert!(texts(&tree, rows[3].id)[0].starts_with("thread 'tests::fails'"));
         assert_eq!(texts(&tree, rows[7].id), ["No output"]);
         // A module: its tests' outputs under their names.
         let module = node_output(&tree, rows[2].id);
         assert_eq!(module[0], ("tests::fails".to_string(), OutKind::Dim));
+        assert!(module[1].0.starts_with("thread 'tests::fails'"));
         assert!(module.contains(&("tests::passes".to_string(), OutKind::Dim)));
         assert!(module.contains(&("hello".to_string(), OutKind::Plain)));
         assert_eq!(texts(&tree, rows[6].id), ["No output"]);
