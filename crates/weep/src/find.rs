@@ -446,14 +446,19 @@ impl FindBar {
             return;
         }
         editor.update(cx, |e, cx| {
-            let text = e.document.read(cx).buffer.text();
+            let buffer = &e.document.read(cx).buffer;
+            let text = query.options.regex.then(|| buffer.text());
             let edits: Vec<(Range<usize>, String)> = matches
                 .iter()
                 .map(|m| {
-                    (
-                        m.clone(),
-                        query.replacement_for(&text, m.clone(), &replacement),
-                    )
+                    let with = match &text {
+                        None => replacement.clone(),
+                        Some(text) => {
+                            let bytes = buffer.char_to_byte(m.start)..buffer.char_to_byte(m.end);
+                            query.replacement_for_bytes(text, bytes, &replacement)
+                        }
+                    };
+                    (m.clone(), with)
                 })
                 .collect();
             e.replace_ranges(edits, cx);

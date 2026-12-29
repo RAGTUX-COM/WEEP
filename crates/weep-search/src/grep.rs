@@ -4,10 +4,10 @@
 
 use crate::files::sorted_files;
 use crate::mask::FileMask;
-use regex::{Regex, RegexBuilder};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weep_text::search::{Query, SearchOptions};
 
 mod refresh;
 mod replace;
@@ -38,7 +38,7 @@ pub struct GrepOptions {
 
 #[derive(Clone, Debug)]
 pub struct GrepQuery {
-    re: Regex,
+    query: Query,
     mask: FileMask,
     pub options: GrepOptions,
 }
@@ -290,35 +290,21 @@ impl GrepQuery {
     /// Compiles `pattern` with the options; an empty pattern or a bad regex
     /// is an error with the message the tool shows (empty for an empty pattern).
     pub fn new(pattern: &str, options: GrepOptions) -> Result<GrepQuery, String> {
-        if pattern.is_empty() {
-            return Err(String::new());
-        }
-        let mut source = if options.regex {
-            pattern.to_string()
-        } else {
-            regex::escape(pattern)
-        };
-        let compile = |source: &str| {
-            RegexBuilder::new(source)
-                .case_insensitive(!options.case_sensitive)
-                .build()
-                .map_err(|e| {
-                    e.to_string()
-                        .lines()
-                        .last()
-                        .unwrap_or("bad pattern")
-                        .trim()
-                        .to_string()
-                })
-        };
-        // On its own first, as the find bar does.
-        let mut re = compile(&source)?;
-        if options.whole_word {
-            source = format!("(?:^|[^\\w])({source})(?:[^\\w]|$)");
-            re = compile(&source)?;
-        }
+        let query = Query::new(
+            pattern,
+            SearchOptions {
+                case_sensitive: options.case_sensitive,
+                whole_word: options.whole_word,
+                regex: options.regex,
+                in_range: None,
+            },
+        )?;
         let mask = FileMask::new(&options.mask)?;
-        Ok(GrepQuery { re, mask, options })
+        Ok(GrepQuery {
+            query,
+            mask,
+            options,
+        })
     }
 
     /// The matched byte ranges in one line (the capture for whole words).
@@ -331,7 +317,7 @@ impl GrepQuery {
         if self.options.whole_word {
             let mut start = 0;
             while start <= line.len() && out.len() < limit {
-                let Some(caps) = self.re.captures_at(line, start) else {
+                let Some(caps) = self.query.regex().captures_at(line, start) else {
                     break;
                 };
                 // A match without a word in it counts as an empty word.
@@ -348,7 +334,8 @@ impl GrepQuery {
             }
         } else {
             out.extend(
-                self.re
+                self.query
+                    .regex()
                     .find_iter(line)
                     .filter(|m| !m.is_empty())
                     .take(limit)
@@ -368,67 +355,9 @@ impl GrepQuery {
     /// those of the match where it stands: its neighbours count (`\b`, `^`,
     /// whole words).
     pub fn replacement_for(&self, line: &str, range: Range<usize>, replacement: &str) -> String {
-        if !self.options.regex {
-            return replacement.to_string();
-        }
-        // A whole word's match starts at the neighbour before it, and the
-        // word is its first group: the pattern's own come after.
-        let (from, shift) = if self.options.whole_word {
-            let before = line[..range.start].char_indices().next_back();
-            (before.map_or(0, |(at, _)| at), 1)
-        } else {
-            (range.start, 0)
-        };
-        let caps = self.re.captures_at(line, from);
-        match caps.filter(|c| c.get(shift).is_some_and(|m| m.range() == range)) {
-            Some(caps) => {
-                let mut out = String::new();
-                caps.expand(&number_groups(replacement, shift), &mut out);
-                out
-            }
-            None => replacement.to_string(),
-        }
+        self.query.replacement_for_bytes(line, range, replacement)
     }
-}
 
-/// `$1y` → `${1}y`: the regex crate reads `$1y` as a group named `1y`, while
-/// Fleet's replacement field means group 1 followed by a `y`. Each number
-/// (`${1}` too) goes up by `shift`; `$$` stays (it is a `$`).
-fn number_groups(replacement: &str, shift: usize) -> String {
-    let mut out = String::with_capacity(replacement.len() + 4);
-    let mut rest = replacement;
-    while let Some(at) = rest.find('$') {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 1..];
-        if let Some(next) = after.strip_prefix('$') {
-            out.push_str("$$");
-            rest = next;
-            continue;
-        }
-        let braced = after.strip_prefix('{');
-        let name = braced.unwrap_or(after);
-        let digits = name.len() - name.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let (number, next) = name.split_at(digits);
-        let next = match braced {
-            Some(_) => next.strip_prefix('}'),
-            None => Some(next),
-        };
-        match (number.parse::<usize>(), next) {
-            (Ok(number), Some(next)) => {
-                out.push_str(&format!("${{{}}}", number.saturating_add(shift)));
-                rest = next;
-            }
-            _ => {
-                out.push('$');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-impl GrepQuery {
     /// Searches `text` (one file's contents); rows are 0-based.
     pub fn search_text(&self, text: &str) -> Vec<LineMatch> {
         let mut unlimited = usize::MAX;
@@ -814,7 +743,12 @@ mod tests {
         let mut out = Vec::new();
         let mut start = 0;
         while start <= line.len() {
-            let Some(g) = q.re.captures_at(line, start).and_then(|c| c.get(1)) else {
+            let Some(g) = q
+                .query
+                .regex()
+                .captures_at(line, start)
+                .and_then(|c| c.get(1))
+            else {
                 break;
             };
             if g.is_empty() {

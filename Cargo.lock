@@ -8267,6 +8267,7 @@ dependencies = [
  "ignore",
  "regex",
  "tempfile",
+ "weep-text",
  "windows-sys 0.61.2",
 ]
 
