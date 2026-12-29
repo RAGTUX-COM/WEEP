@@ -20,7 +20,7 @@
 use crate::actions::{OpenPath, PopupCancel, PopupConfirm, PopupDown, PopupUp, Quit};
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
-use crate::layout::Layout;
+use crate::layout::{Layout, Recent};
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent};
 use crate::popup::{Prompt, PromptEvent, PromptKind};
 use crate::skin::{Cell, Skin};
@@ -124,13 +124,15 @@ pub fn session_after(
     })
 }
 
-/// The rows the search field leaves: those whose name or path holds the
-/// query, any case.
-pub fn filter_rows(rows: &[PathBuf], query: &str) -> Vec<PathBuf> {
+fn filter_rows<'a>(rows: &'a [Recent], query: &str) -> Vec<&'a Recent> {
     let query = query.trim().to_lowercase();
     rows.iter()
-        .filter(|p| query.is_empty() || p.display().to_string().to_lowercase().contains(&query))
-        .cloned()
+        .filter(|row| {
+            query.is_empty()
+                || row.name.to_lowercase().contains(&query)
+                || row.path.to_lowercase().contains(&query)
+                || row.root.to_string_lossy().to_lowercase().contains(&query)
+        })
         .collect()
 }
 
@@ -231,7 +233,7 @@ enum FieldMode {
 pub struct StartPage {
     focus: FocusHandle,
     window: AnyWindowHandle,
-    workspaces: Vec<PathBuf>,
+    workspaces: Vec<Recent>,
     selected: usize,
     field: Option<(FieldMode, Entity<TextInput>, Subscription)>,
     /// "Open...": the path prompt under the bar.
@@ -250,7 +252,7 @@ impl StartPage {
         StartPage {
             focus: cx.focus_handle(),
             window: window.window_handle(),
-            workspaces: Layout::recent_workspaces(),
+            workspaces: Layout::recent_workspaces(None),
             selected: 0,
             field: None,
             prompt: None,
@@ -258,12 +260,12 @@ impl StartPage {
         }
     }
 
-    fn rows(&self, cx: &App) -> Vec<PathBuf> {
+    fn rows(&self, cx: &App) -> Vec<&Recent> {
         match &self.field {
             Some((FieldMode::Filter, input, _)) => {
                 filter_rows(&self.workspaces, input.read(cx).text())
             }
-            _ => self.workspaces.clone(),
+            _ => self.workspaces.iter().collect(),
         }
     }
 
@@ -305,8 +307,8 @@ impl StartPage {
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(root) = self.rows(cx).get(self.selected).cloned() {
-            self.open_root(root, Vec::new(), false, cx);
+        if let Some(row) = self.rows(cx).get(self.selected) {
+            self.open_root(row.root.clone(), Vec::new(), false, cx);
         }
     }
 
@@ -437,7 +439,7 @@ impl StartPage {
                     let root = root.clone();
                     page.update(cx, |this, cx| {
                         Layout::remove_recent(&root);
-                        this.workspaces.retain(|w| *w != root);
+                        this.workspaces.retain(|w| w.root != root);
                         this.selected = 0;
                         cx.notify();
                     })
@@ -591,14 +593,11 @@ impl StartPage {
             .flex()
             .flex_col()
             .gap(px(m.start_ws_row_gap))
-            .children(rows.into_iter().enumerate().map(|(ix, root)| {
-                let name = root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| root.display().to_string());
-                let path = root.display().to_string();
+            .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                let name = row.name.clone();
+                let path = row.path.clone();
                 let (click, hover, more) = (page.clone(), page.clone(), page.clone());
-                let more_root = root.clone();
+                let more_root = row.root.clone();
                 div()
                     .id(ElementId::NamedInteger("start-ws".into(), ix as u64))
                     .group("start-ws")
@@ -750,14 +749,11 @@ impl StartPage {
                     rows.into_iter()
                         .enumerate()
                         .take(list_rows)
-                        .map(|(ix, root)| {
-                            let name = root
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
+                        .map(|(ix, row)| {
+                            let name = row.name.clone();
                             let name_cols = Cell::text_cols(&name);
                             let path = crate::skin::fit_text(
-                                &root.display().to_string(),
+                                &row.path,
                                 inner.saturating_sub(name_cols + 3),
                             );
                             let click = page.clone();
@@ -948,12 +944,22 @@ mod tests {
 
     #[test]
     fn the_filter_matches_name_or_path_in_any_case() {
-        let rows = vec![PathBuf::from("/home/u/Weep"), PathBuf::from("/srv/fleet")];
-        assert_eq!(
-            filter_rows(&rows, "weep"),
-            vec![PathBuf::from("/home/u/Weep")]
-        );
-        assert_eq!(filter_rows(&rows, "SRV"), vec![PathBuf::from("/srv/fleet")]);
+        let rows = vec![
+            Recent {
+                name: "Работа".into(),
+                path: "~/Weep".into(),
+                root: "/home/u/Weep".into(),
+            },
+            Recent {
+                name: "fleet".into(),
+                path: "/srv/fleet".into(),
+                root: "/srv/fleet".into(),
+            },
+        ];
+        for query in ["weep", " РАБОТА ", "/Home", "~/we"] {
+            assert_eq!(filter_rows(&rows, query), [&rows[0]]);
+        }
+        assert_eq!(filter_rows(&rows, "SRV"), [&rows[1]]);
         assert_eq!(filter_rows(&rows, "  ").len(), 2);
         assert!(filter_rows(&rows, "nothing").is_empty());
     }

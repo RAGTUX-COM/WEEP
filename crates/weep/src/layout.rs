@@ -696,14 +696,6 @@ impl Layout {
         workspace_name_of(Self::read_all().get(&root.display().to_string()))
     }
 
-    /// Every named workspace's name, by root, for the recent rows.
-    pub fn workspace_names() -> std::collections::HashMap<PathBuf, String> {
-        Self::read_all()
-            .iter()
-            .filter_map(|(root, v)| Some((PathBuf::from(root), workspace_name_of(Some(v))?)))
-            .collect()
-    }
-
     /// None (or an empty name) goes back to the folder's name.
     pub fn save_workspace_name(root: &Path, name: Option<&str>) {
         let name = name.map(str::trim).filter(|n| !n.is_empty());
@@ -779,13 +771,9 @@ impl Layout {
             .collect()
     }
 
-    /// Every workspace root the file knows as opened, most recently opened
-    /// first, those still on disk.
-    pub fn recent_workspaces() -> Vec<PathBuf> {
-        recent_roots(&Self::read_all())
-            .into_iter()
-            .filter(|p| p.is_dir())
-            .collect()
+    pub fn recent_workspaces(except: Option<&Path>) -> Vec<Recent> {
+        let home = crate::open_path::home();
+        recent_rows(&Self::read_all(), except, home.as_deref(), Path::is_dir)
     }
 
     /// `clear-recents` (Open Recent's "Clear Menu"): no workspace is a
@@ -798,6 +786,51 @@ impl Layout {
             Self::write_all(&path, all);
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recent {
+    pub name: String,
+    pub path: String,
+    pub root: PathBuf,
+}
+
+fn recent_rows(
+    all: &Map<String, Value>,
+    except: Option<&Path>,
+    home: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<Recent> {
+    recent_roots(all)
+        .into_iter()
+        .filter(|root| Some(root.as_path()) != except && exists(root))
+        .map(|root| {
+            let name =
+                workspace_name_of(all.get(&root.display().to_string())).unwrap_or_else(|| {
+                    root.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| root.display().to_string())
+                });
+            Recent {
+                name,
+                path: tilde_path(&root, home),
+                root,
+            }
+        })
+        .collect()
+}
+
+/// `path` with the home folder written `~`, as Fleet's rows print it.
+fn tilde_path(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
+        if path == home {
+            return "~".into();
+        }
+        if let Ok(rest) = path.strip_prefix(home) {
+            return format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display());
+        }
+    }
+    path.display().to_string()
 }
 
 /// The roots of `all` with an `opened` stamp, the latest first.
@@ -867,6 +900,57 @@ mod tests {
         assert!(recent_roots(&all).is_empty());
         assert_eq!(all["/a"], json!({"smartMode": true}));
         assert!(!forget_opened(&mut all));
+    }
+
+    #[test]
+    fn paths_under_the_home_start_with_a_tilde() {
+        let home = PathBuf::from("/home/u");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            tilde_path(&home.join("Downloads").join("paper-01"), Some(&home)),
+            format!("~{sep}Downloads{sep}paper-01")
+        );
+        assert_eq!(tilde_path(&home, Some(&home)), "~");
+        // A sibling whose name starts like the home is not under it.
+        let other = PathBuf::from("/home/user2/x");
+        assert_eq!(tilde_path(&other, Some(&home)), other.display().to_string());
+        assert_eq!(tilde_path(&other, None), other.display().to_string());
+    }
+
+    #[test]
+    fn recent_projects_keep_custom_names_and_only_omit_the_current_one_in_menus() {
+        let home = PathBuf::from("/home/u");
+        let a = home.join("a");
+        let b = home.join("repos").join("b");
+        let c = PathBuf::from("/tmp/c");
+        let mut all = Map::new();
+        all.insert(a.display().to_string(), json!({"opened":3}));
+        all.insert(b.display().to_string(), json!({"opened":2}));
+        all.insert(
+            c.display().to_string(),
+            json!({"opened":1,"workspaceName":"scratch"}),
+        );
+        all.insert("/gone".into(), json!({"opened":4}));
+        let exists = |root: &Path| root != Path::new("/gone");
+        let rows = recent_rows(&all, Some(&a), Some(&home), exists);
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            rows,
+            vec![
+                Recent {
+                    name: "b".into(),
+                    path: format!("~{sep}repos{sep}b"),
+                    root: b,
+                },
+                Recent {
+                    name: "scratch".into(),
+                    path: c.display().to_string(),
+                    root: c,
+                },
+            ]
+        );
+        assert_eq!(recent_rows(&all, None, None, exists)[0].root, a);
+        assert!(recent_rows(&all, None, None, |_| false).is_empty());
     }
 
     #[test]

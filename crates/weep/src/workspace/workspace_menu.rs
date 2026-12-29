@@ -26,7 +26,6 @@ use crate::input::{InputEvent, TextInput};
 use crate::menu::{MenuEntry, MenuIcon, MenuItem, RowExtra};
 use gpui::Subscription;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// What the workspace keeps for its name and its menu.
@@ -50,50 +49,6 @@ impl NameState {
             rename: None,
         }
     }
-}
-
-/// A recent workspace's row: its name, its path as the menu prints it.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct RecentRow {
-    pub name: String,
-    pub path: String,
-    pub root: PathBuf,
-}
-
-/// The recent rows: every root but the current one, most recent first,
-/// each under the name it was given or its folder's.
-pub(super) fn recent_rows(
-    recent: &[PathBuf],
-    current: &Path,
-    names: &HashMap<PathBuf, String>,
-    home: Option<&Path>,
-) -> Vec<RecentRow> {
-    recent
-        .iter()
-        .filter(|root| root.as_path() != current)
-        .map(|root| RecentRow {
-            name: names.get(root).cloned().unwrap_or_else(|| {
-                root.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| root.display().to_string())
-            }),
-            path: tilde_path(root, home),
-            root: root.clone(),
-        })
-        .collect()
-}
-
-/// `path` with the home folder written `~`, as Fleet's rows print it.
-pub(super) fn tilde_path(path: &Path, home: Option<&Path>) -> String {
-    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
-        if path == home {
-            return "~".into();
-        }
-        if let Ok(rest) = path.strip_prefix(home) {
-            return format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display());
-        }
-    }
-    path.display().to_string()
 }
 
 /// The title row over the recent ones (never selected; its chord shown).
@@ -161,13 +116,7 @@ impl Workspace {
             cx,
         ));
         entries.push(MenuEntry::Separator);
-        let home = crate::open_path::home();
-        let rows = recent_rows(
-            &Layout::recent_workspaces(),
-            &self.root,
-            &Layout::workspace_names(),
-            home.as_deref(),
-        );
+        let rows = Layout::recent_workspaces(Some(&self.root));
         if rows.is_empty() {
             entries.push(title_row("No recent workspaces", None));
         } else {
@@ -253,53 +202,5 @@ impl Workspace {
         }
         self.focus_editor_now(window, cx);
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paths_under_the_home_start_with_a_tilde() {
-        let home = PathBuf::from("/home/u");
-        let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(
-            tilde_path(&home.join("Downloads").join("paper-01"), Some(&home)),
-            format!("~{sep}Downloads{sep}paper-01")
-        );
-        assert_eq!(tilde_path(&home, Some(&home)), "~");
-        // A sibling whose name starts like the home is not under it.
-        let other = PathBuf::from("/home/user2/x");
-        assert_eq!(tilde_path(&other, Some(&home)), other.display().to_string());
-        assert_eq!(tilde_path(&other, None), other.display().to_string());
-    }
-
-    #[test]
-    fn the_recent_rows_leave_out_the_current_workspace() {
-        let home = PathBuf::from("/home/u");
-        let a = home.join("a");
-        let b = home.join("repos").join("b");
-        let c = PathBuf::from("/tmp/c");
-        let mut names = HashMap::new();
-        names.insert(c.clone(), "scratch".to_string());
-        let rows = recent_rows(&[a.clone(), b.clone(), c.clone()], &a, &names, Some(&home));
-        let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(
-            rows,
-            vec![
-                RecentRow {
-                    name: "b".into(),
-                    path: format!("~{sep}repos{sep}b"),
-                    root: b,
-                },
-                RecentRow {
-                    name: "scratch".into(),
-                    path: c.display().to_string(),
-                    root: c,
-                },
-            ]
-        );
-        assert!(recent_rows(std::slice::from_ref(&a), &a, &HashMap::new(), None).is_empty());
     }
 }

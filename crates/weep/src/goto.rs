@@ -399,6 +399,14 @@ impl GotoItem {
     fn right_label(&self, ix: usize, root: &Path) -> Option<gpui::AnyElement> {
         let label = crate::label::fitted(self.right.clone()?);
         let name = div().min_w_0().overflow_hidden();
+        if let GotoTarget::Workspace(path) = &self.target {
+            return Some(
+                name.id(("workspace-path", ix))
+                    .child(label.middle())
+                    .tooltip(Tooltip::text(path.display().to_string()))
+                    .into_any_element(),
+            );
+        }
         let GotoTarget::TextMatch { path, row, .. } = &self.target else {
             return Some(name.child(label).into_any_element());
         };
@@ -436,7 +444,6 @@ pub struct GotoSources {
     pub action_titles: Vec<(&'static str, String)>,
     /// The tools in a panel right now, in panel order (the Tools tab's "Active").
     pub active_tools: Vec<Tool>,
-    pub workspaces: Vec<PathBuf>,
     /// M10: the active file's snippets (`weep/insert-live-template`).
     pub snippets: Vec<weep_settings::SnippetDef>,
     /// M12: whether an editor is active (the snippet rows need one).
@@ -607,6 +614,7 @@ pub struct GotoPanel {
     mode: GotoMode,
     input: Entity<TextInput>,
     sources: GotoSources,
+    workspaces: std::cell::OnceCell<Vec<crate::layout::Recent>>,
     rows: Vec<Row>,
     selected: usize,
     scroll: ScrollHandle,
@@ -721,6 +729,7 @@ impl GotoPanel {
             mode,
             input,
             sources,
+            workspaces: Default::default(),
             rows: Vec::new(),
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -1199,17 +1208,26 @@ impl GotoPanel {
     }
 
     fn workspace_items(&self, query: &str) -> Vec<GotoItem> {
-        self.sources
-            .workspaces
+        self.workspaces
+            .get_or_init(|| crate::layout::Layout::recent_workspaces(None))
             .iter()
-            .filter_map(|path| {
-                let name = file_name(path);
-                let m = fuzzy_match(query, &name)?;
-                let mut item = Self::item(name, &m, GotoTarget::Workspace(path.clone()));
-                item.right = Some(path.display().to_string().into());
-                Some(item)
-            })
+            .filter_map(|row| Self::workspace_item(row, query))
             .collect()
+    }
+
+    fn workspace_item(row: &crate::layout::Recent, query: &str) -> Option<GotoItem> {
+        let matched = fuzzy_match(query, &row.name).or_else(|| {
+            let mut path = fuzzy_match(query, &row.path)?;
+            path.positions.clear();
+            Some(path)
+        })?;
+        let mut item = Self::item(
+            row.name.clone(),
+            &matched,
+            GotoTarget::Workspace(row.root.clone()),
+        );
+        item.right = Some(row.path.clone().into());
+        Some(item)
     }
 
     /// M10: the snippets by their name (the first prefix), else by their
@@ -3490,6 +3508,22 @@ impl GotoPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recent_workspace_keeps_its_label_when_matching_its_path() {
+        let row = crate::layout::Recent {
+            name: "Season".into(),
+            path: "~/garden/orchard".into(),
+            root: "/home/u/garden/orchard".into(),
+        };
+        let title = GotoPanel::workspace_item(&row, "sea").unwrap();
+        assert!(!title.highlights.is_empty());
+        let path = GotoPanel::workspace_item(&row, "orchard").unwrap();
+        assert_eq!(path.title, "Season");
+        assert!(path.highlights.is_empty());
+        assert!(matches!(path.target, GotoTarget::Workspace(root) if root==row.root));
+        assert!(GotoPanel::workspace_item(&row, "rain").is_none());
+    }
 
     #[test]
     fn find_actions_from_the_keymap_or_command_name() {

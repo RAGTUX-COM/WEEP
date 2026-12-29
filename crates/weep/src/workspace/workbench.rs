@@ -2340,7 +2340,7 @@ impl Workspace {
     pub(super) fn set_native_menus(&self, cx: &mut App) {
         let mut menus = vec![crate::app_menu()];
         let mut state = self.main_menu_state(None, cx);
-        state.recents = self.main_menu_recents();
+        state.recents = Layout::recent_workspaces(Some(&self.root));
         let rows = crate::main_menu::rows(&state);
         for entry in Self::menu_rows(rows, &state, None, cx) {
             if let MenuEntry::Submenu { label, entries, .. } = entry {
@@ -2454,26 +2454,6 @@ impl Workspace {
             recents: Vec::new(),
             windows: Vec::new(),
         }
-    }
-
-    /// Open Recent's rows: Recent Workspaces' list, each under its name,
-    /// less this window's workspace (Fleet's menu leaves it out, the
-    /// 2026-12-18 verification pass).
-    fn main_menu_recents(&self) -> Vec<crate::main_menu::Recent> {
-        let home = crate::open_path::home();
-        super::workspace_menu::recent_rows(
-            &Layout::recent_workspaces(),
-            &self.root,
-            &Layout::workspace_names(),
-            home.as_deref(),
-        )
-        .into_iter()
-        .map(|row| crate::main_menu::Recent {
-            name: row.name,
-            path: row.path,
-            root: row.root,
-        })
-        .collect()
     }
 
     /// The Window menu's row for this window (`main_menu::window_label`):
@@ -2879,7 +2859,6 @@ impl Workspace {
             tool_titles: self.tool_titles(),
             action_titles: self.tool_action_titles(),
             active_tools,
-            workspaces: Layout::recent_workspaces(),
             snippets: self.snippet_sources(cx),
             has_editor: self.active_editor().is_some(),
             runs: self.goto_run_rows(cx),
@@ -3606,7 +3585,7 @@ impl Workspace {
         };
         let focus = window.focused(cx);
         let mut state = self.main_menu_state(Some(window), cx);
-        state.recents = self.main_menu_recents();
+        state.recents = Layout::recent_workspaces(Some(&self.root));
         let (labels, handles) = self.window_menu_rows(window, cx);
         state.windows = labels;
         let entries = self.main_menu(&state, &handles, cx);

@@ -31,9 +31,8 @@
 //! Settings... and Quit WEEP (`app_menu` in `main.rs`).
 
 use crate::actions::*;
-use crate::layout::Layout;
+use crate::layout::{Layout, Recent};
 use gpui::{App, Window};
-use std::path::PathBuf;
 
 /// Where Help › Documentation and Report Issue... go.
 pub const DOCUMENTATION_URL: &str = "https://weep.cc";
@@ -89,14 +88,6 @@ pub struct GitState {
     pub can_push: bool,
     /// The repository has a remote.
     pub remote: bool,
-}
-
-/// A recent workspace: its name, its path as shown, its folder.
-#[derive(Clone, Debug)]
-pub struct Recent {
-    pub name: String,
-    pub path: String,
-    pub root: PathBuf,
 }
 
 impl MenuState {
