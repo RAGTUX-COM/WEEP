@@ -2496,7 +2496,7 @@ impl Render for GotoPanel {
         let empty_text: SharedString = match self.mode {
             GotoMode::TextSearch => "".into(),
             // M12: the Git rows are still being read (WEEP's words).
-            _ if self.git_reading() => "Reading branches and commits…".into(),
+            _ if self.git_reading(cx) => "Reading branches and commits…".into(),
             _ => "Nothing found".into(),
         };
         let nothing_lines: Vec<gpui::AnyElement> = if nothing {
@@ -3208,7 +3208,7 @@ impl GotoPanel {
                     d.items_center()
                         .justify_center()
                         .text_color(theme.text_tertiary)
-                        .child(if self.git_reading() {
+                        .child(if self.git_reading(cx) {
                             "Reading branches and commits…"
                         } else {
                             "Nothing found"
