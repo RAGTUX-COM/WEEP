@@ -82,7 +82,6 @@ impl Layout {
         if narrow {
             m.git_count_gap = m.history_chip_gap;
             m.git_sync_chip_x = m.icon_size;
-            m.git_sync_button_width = 2. * m.button_height;
             m.git_chip_pad_x = m.git_rows_gap;
             m.git_chip_x = m.git_header_pad_x;
             m.git_publish_inset = 0.;
@@ -159,8 +158,10 @@ impl Layout {
     }
 
     pub fn message_height(&self, lines: usize, m: &Metrics) -> f32 {
-        let height = crate::input::multiline_line_height(m) * lines as f32 + 2. * m.control_border;
-        height.clamp(m.git_field_height, self.field_max)
+        let row = crate::input::multiline_line_height(m);
+        let edges = 2. * m.control_border;
+        let capacity = ((self.field_max - edges) / row).floor();
+        (row * capacity.min(lines as f32) + edges).max(m.git_field_height)
     }
 }
 
@@ -243,6 +244,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_scrolled_message_keeps_the_first_visible_line_intact() {
+        let mut m = Metrics::at(2.);
+        let layout = Layout::fit(
+            size(px(258.), px(352.)),
+            SyncForm::Upstream,
+            &[],
+            false,
+            false,
+            &mut m,
+        );
+        let text = layout.message_height(7, &m) - 2. * m.control_border;
+        let line = crate::input::multiline_line_height(&m);
+        assert_eq!(text, 4. * line);
     }
 
     #[test]

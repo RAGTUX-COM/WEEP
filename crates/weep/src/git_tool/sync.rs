@@ -552,6 +552,12 @@ impl GitTool {
                 )
                 .child(
                     branch_chip(m, window)
+                        .id(if remote {
+                            "git-remote-name"
+                        } else {
+                            "git-local-name"
+                        })
+                        .tooltip(crate::tooltip::Tooltip::text(name.clone()))
                         .mt(px(row_margin(m.git_chip_height)))
                         .min_w_0()
                         .overflow_hidden()
@@ -597,7 +603,7 @@ impl GitTool {
                         action
                             .mt(px(row_margin(m.button_height)))
                             .when(layout.narrow, |a| a.px(px(m.git_rows_gap)))
-                            .w(px(m.git_sync_button_width)),
+                            .when(!layout.narrow, |a| a.w(px(m.git_sync_button_width))),
                     )
                 });
             if !expandable {
