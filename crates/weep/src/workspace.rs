@@ -34,6 +34,7 @@ mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/
 mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd), JSON as C# types
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
+mod file_rename;
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
 mod git_compare;
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
@@ -2910,6 +2911,12 @@ impl Workspace {
                         cx.notify();
                         return;
                     }
+                    if let PromptKind::Rename { path } = &kind {
+                        if let Err(error) = this.rename_path(path, text, cx) {
+                            prompt.update(cx, |p, cx| p.set_error(error, cx));
+                            return;
+                        }
+                    }
                     this.prompt = None;
                     this.confirm_prompt(kind, text.clone(), *index, cx);
                 }
@@ -2975,22 +2982,6 @@ impl Workspace {
                     }
                 }
             }
-            PromptKind::Rename { path } => {
-                let name = text.trim();
-                if !name.is_empty() {
-                    let to = path.with_file_name(name);
-                    if to != path {
-                        match std::fs::rename(&path, &to) {
-                            Ok(()) => self.path_renamed(&path, to, cx),
-                            Err(e) => self.notify_error(
-                                "Cannot rename",
-                                format!("{}: {e}", path.display()),
-                                cx,
-                            ),
-                        }
-                    }
-                }
-            }
             PromptKind::Dotnet(asked) => self.dotnet_prompt_confirmed(asked, text, index, cx),
             PromptKind::LineEndings => {
                 if let Some(editor) = self.active_editor().cloned() {
@@ -3002,8 +2993,9 @@ impl Workspace {
             }
             // M10: "Add Rust Toolchain..." (`workspace/toolchains.rs`).
             PromptKind::ToolchainFolder { kind } => self.add_toolchain_folder(kind, &text, cx),
-            // Handled as it is entered (`open_entered_path`).
-            PromptKind::OpenPath { .. }
+            // These are handled before the prompt closes so a failed entry can be corrected.
+            PromptKind::Rename { .. }
+            | PromptKind::OpenPath { .. }
             | PromptKind::ExportPath { .. }
             | PromptKind::InstallPack { .. }
             | PromptKind::ImportPath { .. }
@@ -3018,6 +3010,25 @@ impl Workspace {
             }
         }
         self.focus_active_editor(cx);
+    }
+
+    fn rename_path(
+        &mut self,
+        path: &Path,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<PathBuf, String> {
+        let local = self
+            .documents
+            .iter()
+            .filter_map(|d| d.read(cx).path.as_deref());
+        let elsewhere =
+            closing::documents_elsewhere(cx.entity_id(), cx).filter_map(|doc| doc.path.as_deref());
+        let to = file_rename::rename(path, name, local, elsewhere)?;
+        if to != path {
+            self.path_renamed(path, to.clone(), cx);
+        }
+        Ok(to)
     }
 
     /// After a file or a folder was renamed or moved on disk: whatever was
@@ -3145,9 +3156,14 @@ impl Workspace {
         let Some(path) = path else {
             return;
         };
-        if self
-            .file_tree
-            .update(cx, |tree, cx| tree.start_rename(&path, window, cx))
+        if path == self.root {
+            self.notify_error("Cannot rename", "The workspace folder is open".into(), cx);
+            return;
+        }
+        if self.panel_showing(ToolTab::single(Tool::Files)).is_some()
+            && self
+                .file_tree
+                .update(cx, |tree, cx| tree.start_rename(&path, window, cx))
         {
             return;
         }

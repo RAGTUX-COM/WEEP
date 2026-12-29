@@ -61,8 +61,8 @@ pub enum FileTreeEvent {
     },
     /// A row was dropped on a folder and moved on disk.
     Moved { from: PathBuf, to: PathBuf },
-    /// The inline rename (`files/rename`) finished on disk.
-    Renamed { from: PathBuf, to: PathBuf },
+    /// The field stays open until the workspace accepts the name.
+    Rename { path: PathBuf, name: String },
 }
 
 /// A row being renamed in place (Fleet turns the row into a text field with
@@ -1402,11 +1402,25 @@ impl FileTree {
             input.select_range(0..stem, cx);
             input
         });
-        let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::Submit { .. } => this.finish_rename(cx),
-            InputEvent::Cancel => this.cancel_rename(cx),
-            _ => {}
-        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Submit { .. } => {
+                    if let Some(rename) = &this.renaming {
+                        cx.emit(FileTreeEvent::Rename {
+                            path: rename.path.clone(),
+                            name: input.read(cx).text().to_string(),
+                        });
+                    }
+                }
+                InputEvent::Cancel => {
+                    this.cancel_rename(cx);
+                    this.focus_handle.focus(window, cx);
+                }
+                _ => {}
+            },
+        );
         input.read(cx).focus_handle(cx).focus(window, cx);
         self.renaming = Some(Renaming {
             path: path.to_path_buf(),
@@ -1424,32 +1438,13 @@ impl FileTree {
         }
     }
 
-    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+    pub fn finish_rename(&mut self, to: &Path, cx: &mut Context<Self>) {
         let Some(renaming) = self.renaming.take() else {
             return;
         };
-        let name = renaming.input.read(cx).text().trim().to_string();
-        let from = renaming.path;
-        if name.is_empty() || name.contains(['/', '\\']) {
-            cx.notify();
-            return;
-        }
-        let to = from.with_file_name(&name);
         // A compact chain's row is its innermost folder, under the new name.
-        let row = match renaming.row.strip_prefix(&from) {
-            Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
-            _ => to.clone(),
-        };
-        if to != from {
-            match std::fs::rename(&from, &to) {
-                Ok(()) => {
-                    self.reload(cx);
-                    self.reveal_path(&row);
-                    self.rebuild_rows();
-                    cx.emit(FileTreeEvent::Renamed { from, to });
-                }
-                Err(e) => eprintln!("weep: cannot rename {}: {e}", from.display()),
-            }
+        if let Some(row) = crate::breakpoints::moved_path(&renaming.row, &renaming.path, to) {
+            self.reveal_path(&row);
         }
         cx.notify();
     }

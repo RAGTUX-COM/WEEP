@@ -2610,11 +2610,14 @@ impl Workspace {
                 self.open_menu(entries, *position, Some(focus), cx);
             }
             FileTreeEvent::Moved { from, to } => self.path_renamed(from, to.clone(), cx),
-            FileTreeEvent::Renamed { from, to } => {
-                self.path_renamed(from, to.clone(), cx);
-                let handle = self.file_tree.read(cx).focus_handle(cx);
-                self.focus_later(handle, cx);
-            }
+            FileTreeEvent::Rename { path, name } => match self.rename_path(path, name, cx) {
+                Ok(to) => {
+                    self.file_tree
+                        .update(cx, |tree, cx| tree.finish_rename(&to, cx));
+                    self.focus_later(self.file_tree.read(cx).focus_handle(cx), cx);
+                }
+                Err(error) => self.notify_error("Cannot rename", error, cx),
+            },
             FileTreeEvent::Open { .. } => {}
         }
     }

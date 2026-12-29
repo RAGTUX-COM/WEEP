@@ -326,6 +326,10 @@ impl Prompt {
                 self.refresh_completions(cx);
                 cx.notify();
             }
+            InputEvent::Changed if matches!(self.kind, PromptKind::Rename { .. }) => {
+                self.error = None;
+                cx.notify();
+            }
             InputEvent::Tab { .. } if self.kind.path_base().is_some() => {
                 self.take_row(self.selected, false, cx)
             }
