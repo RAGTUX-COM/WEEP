@@ -19,10 +19,12 @@
 //! cells wide (less on a narrow grid), centred on the tool's grid.
 
 use crate::assets::icon;
+use crate::label::wrapped;
 use crate::skin::Cell;
-use crate::theme::{Metrics, Theme};
+use crate::theme::{metrics::EMPTY_PANEL_INSET, Metrics, Theme};
 use gpui::{
-    div, prelude::*, px, relative, AnyElement, App, ElementId, FontWeight, SharedString, Window,
+    container_query, div, prelude::*, px, size, AnyElement, App, AvailableSpace, ElementId,
+    FontWeight, SharedString, Window,
 };
 use std::rc::Rc;
 
@@ -87,7 +89,8 @@ fn tui_button_cols(label: &str, chord: Option<&str>) -> usize {
 }
 
 fn tool_width(width: f32, m: &Metrics) -> f32 {
-    width.min(m.empty_tool_width)
+    let inset = m.panel_pad_x.min(width * EMPTY_PANEL_INSET);
+    (width - 2. * inset).min(m.empty_tool_width)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -97,38 +100,52 @@ enum Arrangement {
     ActionFirst,
 }
 
-fn arrangement(_height: f32, _content: f32, _m: &Metrics) -> Arrangement {
-    Arrangement::WithIcon
+fn arrangement(height: f32, content: f32, m: &Metrics) -> Arrangement {
+    let room = height - m.empty_tool_drop;
+    if room < content {
+        Arrangement::ActionFirst
+    } else if room < content + m.empty_panel_icon + m.empty_panel_gap_icon {
+        Arrangement::TextFirst
+    } else {
+        Arrangement::WithIcon
+    }
 }
 
 /// The Debug tool's "Add Watch" form: a 24 px `button.secondary`, 8 in
 /// each side; the chord one Inter space after the label.
-fn fleet_button(b: EmptyButton, theme: &Theme, m: &Metrics) -> gpui::Stateful<gpui::Div> {
-    let on_click = b.on_click.clone();
+fn button_frame(b: &EmptyButton, theme: &Theme, m: &Metrics) -> gpui::Div {
     div()
-        .id(ElementId::Name(b.id.into()))
-        .h(px(m.button_height))
+        .min_w_0()
+        .max_w_full()
+        .min_h(px(m.button_height))
         .px(px(m.debug_add_watch_pad_x))
+        .py(px((m.button_height - m.empty_panel_text_line) / 2.))
+        .line_height(px(m.empty_panel_text_line))
         .flex()
+        .flex_wrap()
         .items_center()
         .flex_shrink_0()
         .gap(px(m.run_popup_button_chord_gap))
-        .whitespace_nowrap()
         .rounded(px(m.button_radius))
         .bg(theme.button_secondary_bg)
         .text_color(theme.button_secondary_text)
         .cursor_pointer()
         .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-        .active(|s| s.bg(theme.button_secondary_bg_pressed))
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(b.label)
-        .when_some(b.chord, |d, chord| {
+        .child(wrapped(b.label, None).max_w_full())
+        .when_some(b.chord.clone(), |d, chord| {
             d.child(
-                div()
-                    .text_color(theme.button_secondary_text_hint)
-                    .child(SharedString::from(chord)),
+                wrapped(SharedString::from(chord), None)
+                    .max_w_full()
+                    .text_color(theme.button_secondary_text_hint),
             )
         })
+}
+
+fn fleet_button(b: EmptyButton, theme: &Theme, m: &Metrics) -> gpui::Stateful<gpui::Div> {
+    button_frame(&b, theme, m)
+        .id(b.id)
+        .active(|s| s.bg(theme.button_secondary_bg_pressed))
+        .on_click(move |_, window, cx| (b.on_click)(window, cx))
 }
 
 impl<D: Into<SharedString>> EmptyState<D> {
@@ -140,6 +157,15 @@ impl<D: Into<SharedString>> EmptyState<D> {
     /// `fleet`, with `more` buttons in rows under the first (the Database
     /// tool's quick adds), the button's gap between them.
     pub fn fleet_with(self, more: Vec<EmptyButton>, theme: &Theme, m: &Metrics) -> AnyElement {
+        let title = self.title;
+        let description = self.description.into();
+        let symbol = icon(self.icon, m.empty_panel_icon, theme.icon_primary);
+        let primary = theme.text_primary;
+        let tertiary = theme.text_tertiary;
+        let (measure_button, button) = self
+            .button
+            .map(|b| (button_frame(&b, theme, m), fleet_button(b, theme, m)))
+            .unzip();
         let more = (!more.is_empty()).then(|| {
             div()
                 .mt(px(m.empty_tool_gap_text))
@@ -148,52 +174,71 @@ impl<D: Into<SharedString>> EmptyState<D> {
                 .gap(px(m.empty_tool_gap_text))
                 .children(more.into_iter().map(|b| fleet_button(b, theme, m)))
         });
-        let button = self
-            .button
-            .map(|b| fleet_button(b, theme, m).mt(px(m.empty_tool_gap_text)));
-        // The auto margins centre the block where it fits; in a lower tool
-        // they are nothing, the block starts at the top and scrolls.
-        div()
-            .id(ElementId::Name(format!("empty-{}", self.title).into()))
-            .size_full()
-            .pt(px(m.empty_tool_drop))
-            .flex()
-            .flex_col()
-            .items_center()
-            .overflow_y_scroll()
-            .child(
+        let m = *m;
+        container_query(move |bounds, window, cx| {
+            let width = px(tool_width(bounds.width.into(), &m));
+            let message = || {
                 div()
-                    .my_auto()
-                    .flex_shrink_0()
-                    .w(px(m.empty_tool_width))
-                    .max_w(relative(1.))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        wrapped(title, None)
+                            .text_size(px(m.empty_tool_title_size))
+                            .line_height(px(m.empty_panel_title_line))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(primary),
+                    )
+                    .child(
+                        wrapped(description.clone(), None)
+                            .mt(px(m.empty_tool_gap_title))
+                            .line_height(px(m.empty_panel_text_line))
+                            .text_color(tertiary),
+                    )
+            };
+            let block = || {
+                div()
+                    .w(width)
                     .flex()
                     .flex_col()
                     .items_start()
                     .text_size(gpui::rems(1.))
-                    .child(icon(self.icon, m.empty_panel_icon, theme.icon_primary))
-                    .child(
-                        div()
-                            .mt(px(m.empty_panel_gap_icon))
-                            .text_size(px(m.empty_tool_title_size))
-                            .line_height(px(m.empty_panel_title_line))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .whitespace_nowrap()
-                            .text_color(theme.text_primary)
-                            .child(self.title),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .mt(px(m.empty_tool_gap_title))
-                            .line_height(px(m.empty_panel_text_line))
-                            .text_color(theme.text_tertiary)
-                            .child(self.description.into()),
-                    )
-                    .children(button)
-                    .children(more),
-            )
-            .into_any_element()
+                    .gap(px(m.empty_tool_gap_text))
+                    .child(message())
+            };
+            let mut content = block().children(measure_button).into_any_element();
+            let natural = content.layout_as_root(
+                size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
+                window,
+                cx,
+            );
+            let layout = arrangement(bounds.height.into(), natural.height.into(), &m);
+            let main = block()
+                .when(layout == Arrangement::ActionFirst, |d| d.flex_col_reverse())
+                .children(button);
+            let column = div()
+                .my_auto()
+                .w(width)
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .text_size(gpui::rems(1.))
+                .when(layout == Arrangement::WithIcon, |d| {
+                    d.child(div().mb(px(m.empty_panel_gap_icon)).child(symbol))
+                })
+                .child(main)
+                .children(more);
+            div()
+                .id(ElementId::Name(format!("empty-{title}").into()))
+                .size_full()
+                .pt(px(m.empty_tool_drop))
+                .flex()
+                .flex_col()
+                .items_center()
+                .overflow_y_scroll()
+                .child(column)
+        })
+        .into_any_element()
     }
 
     /// The tui skin on a grid of `cols` x `rows` cells (the caller sets the
@@ -319,8 +364,14 @@ mod tests {
                 + 3. * m.empty_panel_text_line
                 + m.empty_tool_gap_text
                 + m.button_height;
-            assert_eq!(arrangement(40. * zoom, content, &m), Arrangement::ActionFirst);
-            assert_eq!(arrangement(120. * zoom, content, &m), Arrangement::TextFirst);
+            assert_eq!(
+                arrangement(40. * zoom, content, &m),
+                Arrangement::ActionFirst
+            );
+            assert_eq!(
+                arrangement(120. * zoom, content, &m),
+                Arrangement::TextFirst
+            );
             assert_eq!(arrangement(220. * zoom, content, &m), Arrangement::WithIcon);
         }
     }
