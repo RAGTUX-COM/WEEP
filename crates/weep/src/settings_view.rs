@@ -260,6 +260,41 @@ fn list_fits(pane: f32, inset: f32, least: f32) -> bool {
     pane <= 0. || pane - 2. * inset >= least - 0.5
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PageLayout {
+    tree: bool,
+    stacked: bool,
+    short: bool,
+}
+
+impl PageLayout {
+    fn fit(size: gpui::Size<Pixels>, m: &Metrics) -> Self {
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let tree = list_fits(width, m.settings_column_inset, m.settings_list_min_column);
+        let column = (width - 2. * m.settings_column_inset).min(m.settings_column_width);
+        let page = if tree {
+            (column - m.settings_tree_width - m.settings_content_gap)
+                .max(m.settings_page_min_width())
+        } else {
+            column
+        };
+        let row = m.settings_card_pad_x + 2. * m.settings_label_width - m.settings_label_gap
+            + m.settings_card_pad_right;
+        let header = m.settings_field_top
+            + m.settings_field_height
+            + m.settings_scope_gap
+            + m.settings_scope_height
+            + m.settings_separator_gap
+            + m.control_border;
+        Self {
+            tree,
+            stacked: width > 0. && page < row,
+            short: height > 0. && height < header + 4. * m.settings_row,
+        }
+    }
+}
+
 /// A row of an open dropdown's list.
 #[derive(Clone, Debug, PartialEq)]
 enum Choice {
@@ -506,12 +541,8 @@ pub struct SettingsView {
     /// The sections of the scope shown whose groups the page list hides
     /// (the chevron's click; the page itself keeps them).
     collapsed: HashSet<usize>,
-    /// Whether the page list shows: only while the pane has room for the
-    /// whole column, so the list never narrows the page (WEEP's own; Fleet
-    /// keeps the list in a narrow pane). Set at each frame.
     list_shown: bool,
-    /// The pane's width as last laid out (the Fleet skin), 0 before.
-    pane_width: Rc<std::cell::Cell<f32>>,
+    pane_size: Rc<std::cell::Cell<gpui::Size<Pixels>>>,
     /// The text fields, one per key, made when first shown, and the row
     /// each is for.
     fields: HashMap<&'static str, Entity<TextInput>>,
@@ -662,7 +693,7 @@ impl SettingsView {
             selected: TreeRow::Section(0),
             collapsed: HashSet::new(),
             list_shown: true,
-            pane_width: Rc::new(std::cell::Cell::new(0.)),
+            pane_size: Default::default(),
             fields: HashMap::new(),
             field_items: HashMap::new(),
             pending: HashMap::new(),
@@ -969,14 +1000,21 @@ impl SettingsView {
             .when(self.reset_shown(key), |d| {
                 d.child(icon("weep/reset", m.icon_size, theme.icon_primary))
             });
-        let button = crate::focus_cycle::stop(button, &handle, move |window, cx| {
-            press.update(cx, |this, cx| this.reset_by_key(item, window, cx))
-        });
+        let button = crate::focus_cycle::stop_with_margin(
+            button,
+            &handle,
+            px(m.focus_outline + m.settings_check_wrap_pad),
+            move |window, cx| press.update(cx, |this, cx| this.reset_by_key(item, window, cx)),
+        );
         // Placed by a wrapper: the ring makes the button itself relative.
         Some(
             div()
                 .absolute()
-                .left(px(-(m.settings_reset_gap + m.settings_reset_box)))
+                .left(px(if self.list_shown {
+                    -(m.settings_reset_gap + m.settings_reset_box)
+                } else {
+                    (m.settings_card_pad_x - m.settings_reset_box) / 2.
+                }))
                 .top(px((line - m.settings_reset_box) / 2.))
                 .size(px(m.settings_reset_box))
                 .child(crate::focus_cycle::ring(
@@ -1832,6 +1870,7 @@ impl SettingsView {
     fn render_item(
         &mut self,
         item: &'static Item,
+        stacked: bool,
         theme: &Theme,
         m: &Metrics,
         cx: &mut Context<Self>,
@@ -1842,7 +1881,16 @@ impl SettingsView {
         if !enabled && self.dropdown == Some(item.key) {
             self.dropdown = None;
         }
-        let indent = if item.indent { m.settings_indent } else { 0. };
+        let indent = if item.indent && !stacked {
+            m.settings_indent
+        } else {
+            0.
+        };
+        let end = if stacked && item.key != "keymap" {
+            m.settings_card_pad_x
+        } else {
+            m.settings_card_pad_right
+        };
         // The modified bar and the reset button: on the sub-heading's line
         // when the row has one (Fleet's "ESLint"), else on the row's.
         let mark_line = if item.heading.is_some() {
@@ -1895,7 +1943,7 @@ impl SettingsView {
             .children(mark)
             .children(reset)
             .pl(px(m.settings_card_pad_x + indent))
-            .pr(px(m.settings_card_pad_right))
+            .pr(px(end))
             .into_any_element()
         } else {
             let control = self.render_control(item, &value, enabled, theme, m, cx);
@@ -1911,9 +1959,10 @@ impl SettingsView {
                 0.
             };
             let row = div()
-                .h(px(m.settings_row))
+                .when(stacked, |d| d.py(px(m.settings_check_wrap_pad)))
+                .when(!stacked, |d| d.h(px(m.settings_row)))
                 .pl(px(m.settings_card_pad_x + indent))
-                .pr(px(m.settings_card_pad_right))
+                .pr(px(end))
                 .flex_shrink_0()
                 .relative()
                 .children(mark)
@@ -1921,33 +1970,33 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .child(
-                    // The reset button's hover zone: the label and the
-                    // control at the control's height, as Fleet's (not the
-                    // card's padding at either side).
                     div()
                         .id(ElementId::Name(format!("settings-zone-{key}").into()))
                         .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
                         .flex_1()
                         .min_w_0()
-                        .h(px(m.settings_control_height))
                         .flex()
-                        .items_center()
+                        .when(stacked, |d| d.flex_col().gap(px(m.settings_control_pad_x)))
+                        .when(!stacked, |d| d.items_center())
                         .child(
                             div()
-                                .relative()
-                                .top(px(-raise))
-                                .min_w(px(m.settings_label_width - indent))
-                                .pr(px(m.settings_label_gap))
-                                .truncate()
+                                .when(!stacked, |d| {
+                                    d.relative()
+                                        .top(px(-raise))
+                                        .min_w(px(m.settings_label_width - indent))
+                                        .pr(px(m.settings_label_gap))
+                                        .truncate()
+                                })
                                 .line_height(px(m.settings_label_line))
                                 .text_color(theme.text_primary)
                                 .child(label),
                         )
                         .child(
                             div()
-                                .flex_1()
-                                .min_w(px(m.settings_control_min_width()))
-                                .h_full()
+                                .when(!stacked, |d| {
+                                    d.flex_1().min_w(px(m.settings_control_min_width()))
+                                })
+                                .h(px(m.settings_control_height))
                                 .flex()
                                 .items_center()
                                 .child(control),
@@ -1983,7 +2032,7 @@ impl SettingsView {
                     d.mt(px(m.settings_row_description_top))
                         .mb(px(m.settings_row_description_bottom))
                         .pl(px(m.settings_card_pad_x + indent))
-                        .pr(px(m.settings_card_pad_right))
+                        .pr(px(end))
                 }))
                 .into_any_element()
         };
@@ -2017,9 +2066,15 @@ impl SettingsView {
         let on = value.as_bool().unwrap_or(false);
         let key = item.key;
         let pad = (m.settings_row - m.settings_label_line) / 2.;
-        let check = crate::checkbox::square(on.into(), enabled, theme, m)
-            .relative()
-            .top(px(-m.settings_checkbox_lift));
+        let check = crate::focus_cycle::check_ring(
+            crate::checkbox::square(on.into(), enabled, theme, m),
+            enabled && self.focused_control == Some(key),
+            on,
+            theme,
+            m,
+        )
+        .relative()
+        .top(px(-m.settings_checkbox_lift));
         let line = div()
             .flex()
             .items_start()
@@ -2046,7 +2101,7 @@ impl SettingsView {
         let line: gpui::AnyElement = if enabled {
             let handle = self.control_stop(key, cx);
             let (toggle, press) = (cx.entity(), cx.entity());
-            crate::focus_cycle::stop(
+            crate::focus_cycle::stop_with_margin(
                 line.id(ElementId::Name(format!("settings-check-{key}").into()))
                     .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
                     .cursor_pointer()
@@ -2054,6 +2109,7 @@ impl SettingsView {
                         toggle.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx))
                     }),
                 &handle,
+                px(m.focus_outline + m.settings_check_wrap_pad),
                 move |_, cx| press.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx)),
             )
             .into_any_element()
@@ -2088,6 +2144,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let key = item.key;
+        let margin = px(m.control_border + m.focus_outline + m.settings_control_pad_x);
         match item.kind {
             Kind::Dropdown(_) | Kind::Font { .. } | Kind::TerminalProfile => {
                 let text = self.choice_content(item, value, theme, m, cx);
@@ -2133,7 +2190,7 @@ impl SettingsView {
                 // Enter and Space open the list and write its highlighted
                 // row; Up and Down move the highlight; Escape shuts it and
                 // the control keeps the focus (lane D).
-                crate::focus_cycle::stop(control, &handle, move |window, cx| {
+                crate::focus_cycle::stop_with_margin(control, &handle, margin, move |window, cx| {
                     press.update(cx, |this, cx| this.press_dropdown(item, window, cx))
                 })
                 .key_context(crate::list::context(crate::focus_cycle::STOP))
@@ -2207,7 +2264,7 @@ impl SettingsView {
                     .when(!focused && error.is_none(), |d| {
                         d.hover(move |s| s.border_color(hovered))
                     })
-                    .child(crate::focus_cycle::reveal(&handle))
+                    .child(crate::focus_cycle::reveal_with_margin(&handle, margin))
                     .child(div().flex_1().min_w_0().h_full().child(input))
                     .when(focused, |d| {
                         d.child(crate::dialog::focus_ring(
@@ -2276,6 +2333,7 @@ impl SettingsView {
 
     fn render_content(
         &mut self,
+        stacked: bool,
         theme: &Theme,
         m: &Metrics,
         cx: &mut Context<Self>,
@@ -2342,7 +2400,7 @@ impl SettingsView {
                 }
                 for item in group.items.iter() {
                     if self.matches(section, group, item) {
-                        card.push(self.render_item(item, theme, m, cx));
+                        card.push(self.render_item(item, stacked, theme, m, cx));
                     }
                 }
             }
@@ -2496,9 +2554,10 @@ impl SettingsView {
             })
             .h(px(m.settings_scope_height))
             .min_w_0()
-            // M10: in a narrow pane the workspace's name is cut, "Global"
-            // and "Plugins" stay whole (`fixes/f02.png`).
             .when(scope == Scope::Global, |d| d.flex_shrink_0())
+            .when(scope == Scope::Workspace, |d| {
+                d.tooltip(crate::tooltip::Tooltip::text(label.clone()))
+            })
             .pl(px(m.settings_scope_pad_x))
             .pr(px(m.settings_scope_pad_end))
             .flex()
@@ -2982,28 +3041,19 @@ impl Render for SettingsView {
                 .into_any_element();
         }
         let empty = count == Some(0);
-        let shown = list_fits(
-            self.pane_width.get(),
-            m.settings_column_inset,
-            m.settings_list_min_column,
-        );
-        if self.list_shown != shown {
+        let layout = PageLayout::fit(self.pane_size.get(), &m);
+        if self.list_shown != layout.tree {
             self.anchors.borrow_mut().clear();
-            self.list_shown = shown;
+            self.list_shown = layout.tree;
         }
         self.follow_scroll(&m);
-        // The pane's width for the next frame; drawn again at once when it
-        // changes whether the list fits.
         let measure = {
-            let seen = self.pane_width.clone();
-            let shown = self.list_shown;
-            let (inset, column) = (m.settings_column_inset, m.settings_list_min_column);
+            let seen = self.pane_size.clone();
             let id = cx.entity_id();
             gpui::canvas(
                 move |bounds, _, cx| {
-                    let width = f32::from(bounds.size.width);
-                    seen.set(width);
-                    if list_fits(width, inset, column) != shown {
+                    seen.set(bounds.size);
+                    if PageLayout::fit(bounds.size, &m) != layout {
                         cx.notify(id);
                     }
                 },
@@ -3012,6 +3062,12 @@ impl Render for SettingsView {
             .absolute()
             .size_full()
         };
+        let mut m = m;
+        if layout.short {
+            m.settings_field_top = m.settings_separator_gap;
+            m.settings_scope_gap = m.settings_separator_gap;
+            m.settings_empty_top = m.settings_separator_gap;
+        }
         div()
             .relative()
             .child(measure)
@@ -3052,7 +3108,6 @@ impl Render for SettingsView {
                     .h_full()
                     .flex()
                     .flex_col()
-                    // The search field, 32 under the tab row, with the focus ring.
                     .child(
                         div()
                             .mt(px(m.settings_field_top))
@@ -3113,7 +3168,23 @@ impl Render for SettingsView {
                                         .text_color(theme.link)
                                         .cursor_pointer()
                                         .on_click(|_, window, cx| open_plugins(window, cx))
-                                        .child("Plugins"),
+                                        .map(|d| {
+                                            if layout.tree || !layout.stacked {
+                                                return d.child("Plugins");
+                                            }
+                                            d.size(px(m.goto_icon_button))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(m.button_radius))
+                                                .hover(|s| s.bg(theme.ghost_hovered))
+                                                .tooltip(crate::tooltip::Tooltip::text("Plugins"))
+                                                .child(icon(
+                                                    "expui/nodes/plugin",
+                                                    m.icon_size,
+                                                    theme.link,
+                                                ))
+                                        }),
                                     &self.plugins_focus,
                                     open_plugins,
                                 ),
@@ -3162,7 +3233,10 @@ impl Render for SettingsView {
                                 if empty {
                                     d.child(self.render_empty(&theme, &m).into_any_element())
                                 } else {
-                                    d.child(self.render_content(&theme, &m, cx).into_any_element())
+                                    d.child(
+                                        self.render_content(layout.stacked, &theme, &m, cx)
+                                            .into_any_element(),
+                                    )
                                 }
                             })
                             // The separator, after the page: at a zoom that
@@ -4495,6 +4569,24 @@ mod tests {
         // Above the first (a search hid the page's start): the first.
         assert_eq!(row_at(&starts[1..], 0.), Some(TreeRow::Group(0, 1)));
         assert_eq!(row_at(&[], 0.), None);
+    }
+
+    #[test]
+    fn narrow_settings_put_controls_below_labels_without_losing_the_section_list() {
+        for zoom in [0.8, 1., 1.2, 1.55, 2.] {
+            let m = Metrics::at(zoom);
+            let layout =
+                |w: f32, h: f32| PageLayout::fit(gpui::size(px(w * zoom), px(h * zoom)), &m);
+            let mut windows = m;
+            windows.settings_list_min_column =
+                m.settings_label_width + m.settings_content_gap + m.settings_page_min_width();
+            let pane = PageLayout::fit(gpui::size(px(360. * zoom), px(555. * zoom)), &windows);
+            assert!(pane.tree && pane.stacked && !pane.short);
+            let narrow = layout(210., 191.);
+            assert!(!narrow.tree && narrow.stacked && narrow.short);
+            let full = layout(516., 410.);
+            assert!(full.tree && !full.stacked && !full.short);
+        }
     }
 
     #[test]

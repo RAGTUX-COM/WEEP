@@ -79,8 +79,17 @@ pub fn stop<E: InteractiveElement + ParentElement>(
     handle: &FocusHandle,
     press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> E {
+    stop_with_margin(element, handle, px(0.), press)
+}
+
+pub(crate) fn stop_with_margin<E: InteractiveElement + ParentElement>(
+    element: E,
+    handle: &FocusHandle,
+    margin: Pixels,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> E {
     element
-        .child(reveal(handle))
+        .child(reveal_with_margin(handle, margin))
         .track_focus(handle)
         .key_context(STOP)
         .on_action(move |_: &Press, window, cx| press(window, cx))
