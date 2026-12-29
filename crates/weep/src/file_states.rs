@@ -7,7 +7,7 @@
 //!   `workspace.rs`).
 //! - **Read-only**: typing shows a popup-coloured card under the caret's
 //!   line, from the text column's start: a lock and "Read-only file.
-//!   Changes cannot be made." It stays until the caret moves
+//!   Changes cannot be made." It stays until dismissed or the caret moves
 //!   (`editor/read_only.rs` draws it with [`read_only_card`]).
 //! - **Too big** (past `localBigFileMinimumThreshold`): the file is not
 //!   read; the editor area is an empty state, a red error circle, "The file
@@ -23,8 +23,8 @@ use crate::assets::icon;
 use crate::skin::Cell;
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    div, point, prelude::*, px, AnyElement, App, BoxShadow, FontWeight, Pixels, Point,
-    SharedString, Window,
+    div, point, prelude::*, px, size, AnyElement, App, Bounds, BoxShadow, FontWeight, Pixels,
+    Point, SharedString, Size, Window,
 };
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -150,20 +150,45 @@ pub fn is_file_manager(text: &str) -> bool {
     false
 }
 
-/// The read-only card in Fleet's skin, its top-left at `at` (relative to
-/// the editor element).
-pub fn read_only_card(at: Point<Pixels>, theme: &Theme, m: &Metrics) -> AnyElement {
+/// Prefer the text column and the row below the caret.
+pub fn read_only_card(
+    view: Size<Pixels>,
+    anchor: Bounds<Pixels>,
+    theme: &Theme,
+    m: &Metrics,
+    window: &Window,
+) -> AnyElement {
+    let frame = px(m.read_only_hint_pad_left
+        + m.icon_size
+        + m.read_only_hint_gap
+        + m.read_only_hint_pad_right
+        + 2.);
+    let (label, width) = [READ_ONLY_TEXT, "Read-only file", "Read-only"]
+        .into_iter()
+        .map(|s| (s, frame + px(theme.ui_text_width(s, window).ceil())))
+        .find(|(_, w)| *w <= view.width)
+        .unwrap_or(("", view.width));
+    let min_height = theme.search_line_height(window).max(px(m.icon_size)) + px(2.);
+    let room = anchor.top().max(view.height - anchor.bottom());
+    let height = room
+        .max(min_height)
+        .min(px(m.read_only_hint_height))
+        .min(view.height);
+    let at = hint_origin(view, anchor, size(width, height));
     div()
+        .id("read-only-hint")
         .absolute()
         .left(at.x)
         .top(at.y)
         .occlude()
-        .h(px(m.read_only_hint_height))
-        .pl(px(m.read_only_hint_pad_left))
-        .pr(px(m.read_only_hint_pad_right))
+        .w(width)
+        .h(height)
         .flex()
         .items_center()
-        .gap(px(m.read_only_hint_gap))
+        .when(label.is_empty(), |d| d.justify_center())
+        .when(label != READ_ONLY_TEXT, |d| {
+            d.tooltip(crate::tooltip::Tooltip::text(READ_ONLY_TEXT))
+        })
         .whitespace_nowrap()
         .map(|d| theme.ui_text(d))
         .text_color(theme.text_primary)
@@ -183,8 +208,26 @@ pub fn read_only_card(at: Point<Pixels>, theme: &Theme, m: &Metrics) -> AnyEleme
             m.icon_size,
             theme.icon_primary,
         ))
-        .child(READ_ONLY_TEXT)
+        .when(!label.is_empty(), |d| {
+            d.pl(px(m.read_only_hint_pad_left))
+                .gap(px(m.read_only_hint_gap))
+                .child(label)
+        })
         .into_any_element()
+}
+
+fn hint_origin(view: Size<Pixels>, anchor: Bounds<Pixels>, hint: Size<Pixels>) -> Point<Pixels> {
+    let above = anchor.top();
+    let below = view.height - anchor.bottom();
+    let y = if hint.height <= below || below >= above {
+        anchor.bottom()
+    } else {
+        above - hint.height
+    };
+    point(
+        anchor.left().min(view.width - hint.width).max(px(0.)),
+        y.min(view.height - hint.height).max(px(0.)),
+    )
 }
 
 /// The read-only card in the tui skin: a box of three rows, the words one
@@ -321,6 +364,24 @@ pub fn big_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_hint_stays_next_to_the_line_inside_the_pane() {
+        let height = px(25.);
+        let pane = size(px(300.), px(125.));
+        let hint = size(px(270.), px(40.));
+        let at = |x, y| {
+            hint_origin(
+                pane,
+                Bounds::new(point(px(x), px(y)), size(px(1.), height)),
+                hint,
+            )
+        };
+        assert_eq!(at(55., 0.), point(px(30.), px(25.)));
+        assert_eq!(at(20., 60.), point(px(20.), px(85.)));
+        assert_eq!(at(55., 100.), point(px(30.), px(60.)));
+        assert_eq!(at(-50., 110.), point(px(0.), px(70.)));
+    }
 
     #[test]
     fn sizes_read_as_fleet_prints_them() {

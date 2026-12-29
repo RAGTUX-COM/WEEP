@@ -1,7 +1,5 @@
-//! M10: the editor's side of Fleet's file states (`file_states.rs`): edits
-//! to a read-only file are refused and bring up the card under the caret's
-//! line until the caret moves; a file too big to read shows the empty state
-//! in place of the editor.
+//! Unloaded documents show file actions. A locked document keeps its
+//! text, with a hint next to the caret on edit.
 
 use super::*;
 use gpui::AnyElement;
@@ -36,16 +34,15 @@ impl EditorView {
             self.read_only_hint = None;
             return None;
         }
-        let caret = self.char_bounds(head, true, window, cx);
-        let x = self.text_offset() + px(self.tm.gutter_width) - self.scroll_x;
-        let lh = self.line_height();
+        let mut anchor = self.char_bounds(head, true, window, cx);
+        anchor.origin.x = self.text_offset() + px(self.tm.gutter_width) - self.scroll_x;
         let theme = cx.global::<Theme>();
         let m = *cx.global::<Metrics>();
-        let at = point(x.max(px(0.)), caret.origin.y + lh);
         Some(if Skin::current(cx) == Skin::Tui {
+            let at = point(anchor.left().max(px(0.)), anchor.bottom());
             crate::file_states::read_only_card_tui(at, theme, m, Cell::current(cx))
         } else {
-            crate::file_states::read_only_card(at, theme, &m)
+            crate::file_states::read_only_card(self.last_bounds.size, anchor, theme, &m, window)
         })
     }
 

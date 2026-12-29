@@ -953,6 +953,9 @@ impl EditorView {
             this.close_status(cx);
             this.close_quick_fixes(cx);
             this.hide_problem_hover();
+            if this.read_only_hint.take().is_some() {
+                cx.notify();
+            }
             this.smart.away = true;
             this.smart.auto_epoch += 1;
             if this.smart.completion.is_some() || this.smart.signature.is_some() {
@@ -1039,6 +1042,10 @@ impl EditorView {
     /// Escape closes the completion popup first, then the others, then
     /// does what it always did.
     pub(super) fn smart_cancel(&mut self, a: &Cancel, w: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only_hint.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.close_status(cx) || self.close_macro_expansion(cx) {
             return;
         }
