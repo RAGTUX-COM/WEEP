@@ -305,16 +305,13 @@ pub mod metrics {
     pub const PANEL_TAB_ICON_PAD: f32 = 6.;
     pub const PANEL_TAB_ICON_GAP: f32 = 4.;
     pub const PANEL_TAB_CLOSE_MARGIN: f32 = 8. / 3.;
-    /// An empty panel: a 24 px icon, 20, the 16 px title on a 20 line, 6, the
-    /// 13 px description on a 16 line, 10, a 24 px button; left-aligned in a box
-    /// inset 15 % of the island's width, vertically centred (batch 2).
     pub const EMPTY_PANEL_ICON: f32 = 24.;
     pub const EMPTY_PANEL_GAP_ICON: f32 = 20.;
-    pub const EMPTY_PANEL_TITLE_SIZE: f32 = 16.;
+    pub const EMPTY_PANEL_TITLE_SIZE: f32 = 15.;
     pub const EMPTY_PANEL_TITLE_LINE: f32 = 20.;
-    pub const EMPTY_PANEL_GAP_TITLE: f32 = 6.;
+    pub const EMPTY_PANEL_GAP_TITLE: f32 = 4.;
     pub const EMPTY_PANEL_TEXT_LINE: f32 = 16.;
-    pub const EMPTY_PANEL_GAP_TEXT: f32 = 10.;
+    pub const EMPTY_PANEL_GAP_TEXT: f32 = 12.;
     pub const EMPTY_PANEL_INSET: f32 = 0.15;
     /// M10 (start-forms): the shortcut tiles of the editor's empty pane
     /// (`editor-empty-tiles.png`, `f-start.png`, Linux, scale 2): 200 x 76,

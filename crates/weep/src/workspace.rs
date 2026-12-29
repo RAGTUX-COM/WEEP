@@ -50,6 +50,7 @@ mod packs; // packs with code: their instances, actions, outcomes and processes
 mod packs_live; // packs taking effect while WEEP runs: what went taken away, languages detected again
 pub(crate) use packs::packs_gone_globally;
 mod dotnet_tools; // the C# and F# pack's rung 6: NuGet packages checked, EF Core's commands
+mod empty_panel;
 mod kept_tools; // the panels' tools over a restart
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
@@ -96,7 +97,7 @@ use crate::search_tool::SearchTool;
 use crate::settings::{self, AppSettings};
 use crate::settings_view::SettingsView;
 use crate::terminal::TerminalView;
-use crate::theme::{metrics::EMPTY_PANEL_INSET, Metrics, Theme};
+use crate::theme::{Metrics, Theme};
 use crate::toolbar;
 use crate::tooltip::Tooltip;
 use gpui::AnyWindowHandle;
@@ -146,9 +147,9 @@ impl Side {
 
     fn icon(self) -> &'static str {
         match self {
-            Side::Left => "weep/panel-left-24",
-            Side::Bottom => "weep/panel-bottom-24",
-            Side::Right => "weep/panel-right-24",
+            Side::Left => "weep/panel-left-open",
+            Side::Bottom => "weep/panel-bottom-open",
+            Side::Right => "weep/panel-right-open",
         }
     }
 }
@@ -456,6 +457,24 @@ struct Half {
 }
 
 impl Half {
+    fn track_bounds(&self) -> impl IntoElement {
+        let cell = self.bounds.clone();
+        let empty = self.tools.is_empty();
+        canvas(
+            move |bounds, window, _| {
+                let previous = cell.replace(bounds);
+                if empty && previous.size != bounds.size {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     fn new(tools: Vec<ToolTab>, cx: &mut App) -> Half {
         Half {
             id: next_island_id(),
@@ -5060,140 +5079,7 @@ impl Workspace {
                         this.toggle_tools(side, h, window, cx)
                     }))
                     .child(panel.tool_button.child())
-                    .child(icon("expui/general/add", m.icon_size, theme.icon_secondary)),
-            )
-    }
-
-    /// Fleet's empty panel: icon, title, hint and the "Open Tool" button (batch 2).
-    fn render_empty_panel(
-        &self,
-        side: Side,
-        h: usize,
-        theme: &Theme,
-        m: &Metrics,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let panel = &self.panel(side).halves[h];
-        let in_halves = self.panel(side).halves.len() == 2;
-        let close_half = cx.entity();
-        let tools_open = self.tools_open(panel, cx);
-        let button_focused = tools_open || panel.button_focus.is_focused(window);
-        let ring = theme.focus_outline;
-        let border_focused = theme.border_focused;
-        let outline_width = m.focus_outline;
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .relative()
-            // An empty half has a cross at its top-left that closes the
-            // half (Fleet's; its place is an estimate: the row's padding in).
-            .when(in_halves, |d| {
-                d.child(
-                    div()
-                        .id(ElementId::NamedInteger(
-                            "close-half".into(),
-                            panel.id as u64,
-                        ))
-                        .absolute()
-                        .top(px(m.panel_header_pad_top))
-                        .left(px(m.panel_pad_x))
-                        .size(px(m.panel_tab_height))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(m.panel_tab_radius))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.ghost_hovered))
-                        .on_click(move |_, window, cx| {
-                            close_half.update(cx, |this, cx| this.close_half(side, h, window, cx));
-                        })
-                        .child(icon(
-                            "expui/general/closeSmall",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        )),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    // The content box is inset 15 % of the island's width on each side.
-                    .mx(gpui::relative(EMPTY_PANEL_INSET))
-                    .child(icon(side.icon(), m.empty_panel_icon, theme.icon_primary))
-                    .child(
-                        div()
-                            .mt(px(m.empty_panel_gap_icon))
-                            .text_size(px(m.empty_panel_title_size))
-                            .line_height(px(m.empty_panel_title_line))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_primary)
-                            .child(side.title()),
-                    )
-                    .child(
-                        div()
-                            .mt(px(m.empty_panel_gap_title))
-                            .line_height(px(m.empty_panel_text_line))
-                            .text_color(theme.text_secondary)
-                            .child("Open new tool or drag-n-drop tool from other panels"),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::NamedInteger("open-tool".into(), panel.id as u64))
-                            .track_focus(&panel.button_focus)
-                            .mt(px(m.empty_panel_gap_text))
-                            .h(px(m.button_height))
-                            .px(px(m.button_pad_x))
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap(px(m.button_icon_gap))
-                            .rounded(px(m.button_radius))
-                            .border_1()
-                            .border_color(theme.button_secondary_border)
-                            .bg(theme.button_secondary_bg)
-                            .text_color(theme.button_secondary_text)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-                            .active(|s| s.bg(theme.button_secondary_bg_pressed))
-                            .when(button_focused, |d| {
-                                d.border_color(border_focused)
-                                    .child(crate::dialog::focus_ring(
-                                        px(1.),
-                                        outline_width,
-                                        m.button_radius,
-                                        ring,
-                                    ))
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.toggle_tools(side, h, window, cx)
-                            }))
-                            .child(panel.tool_button.child())
-                            .child("Open Tool")
-                            .child(
-                                div()
-                                    .w(px(m.button_chevron_box))
-                                    .h(px(m.icon_size))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .overflow_hidden()
-                                    .child(icon(
-                                        if tools_open {
-                                            "expui/general/chevronUp"
-                                        } else {
-                                            "expui/general/chevronDown"
-                                        },
-                                        m.icon_size,
-                                        theme.icon_primary,
-                                    )),
-                            ),
-                    ),
+                    .child(icon("weep/open-tool", m.icon_size, theme.text_tertiary)),
             )
     }
 
@@ -5357,7 +5243,7 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .flex_basis(px(0.))
-            .child(drag::bounds_canvas(&panel.bounds))
+            .child(panel.track_bounds())
             .child(content);
         island.style().flex_grow = Some(share);
         island.into_any_element()
