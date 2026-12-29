@@ -3012,10 +3012,8 @@ impl Workspace {
             }
         }
         self.open_goto(GotoMode::TextSearch, window, cx);
-        if replace {
-            if let Some(goto) = self.goto.clone() {
-                goto.update(cx, |g, cx| g.set_replace_mode(true, cx));
-            }
+        if let Some(goto) = &self.goto {
+            goto.update(cx, |g, cx| g.set_replace_mode(replace, cx));
         }
     }
 
