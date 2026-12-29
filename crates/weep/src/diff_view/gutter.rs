@@ -8,6 +8,7 @@ use weep_git::{Change, IndexDiff, PatchHunk, Staging};
 /// only the right column has to make room for a staging checkbox.
 #[derive(Clone, Copy)]
 pub(super) struct Columns {
+    pub numbers: bool,
     pub old_width: f32,
     pub old_gap: f32,
     pub arrow_centre: f32,
@@ -39,7 +40,44 @@ pub(super) fn digits(rows: &[DiffRow]) -> usize {
 }
 
 impl Columns {
-    pub fn new(m: &Metrics, digits: usize, advance: f32, staging: bool) -> Self {
+    pub fn fit(half: f32, digits: usize, advance: f32, staging: bool, m: &mut Metrics) -> Self {
+        let normal = Self::new(m, digits, advance, staging);
+        let edge = (m.diff_old_text_x + normal.old_width + normal.old_gap + m.diff_number_gap)
+            .max(m.diff_wash_edge + normal.text_start);
+        let text = 8. * advance;
+        if half >= edge + text {
+            return normal;
+        }
+        let pad = m.diff_separator;
+        let inset = if staging { m.diff_wash_inset } else { pad };
+        let digits = (advance * digits as f32).ceil();
+        let numbers = half >= inset + digits + 2. * pad + text;
+        let controls = if staging {
+            m.diff_revert_arrow_width.max(m.checkbox)
+        } else {
+            0.
+        };
+        let width = if numbers {
+            digits.max(controls)
+        } else {
+            controls
+        };
+        m.diff_old_text_x = pad;
+        m.diff_wash_edge = pad;
+        m.diff_wash_inset = inset;
+        m.diff_number_gap = if width > 0. { pad } else { 0. };
+        Self {
+            numbers,
+            old_width: width,
+            old_gap: inset,
+            arrow_centre: inset + width / 2.,
+            new_width: width,
+            new_end: inset + width,
+            text_start: inset + width + m.diff_number_gap,
+        }
+    }
+
+    fn new(m: &Metrics, digits: usize, advance: f32, staging: bool) -> Self {
         let number = (advance * digits as f32).ceil();
         if cfg!(target_os = "windows") {
             let extra = (number - m.diff_number_width).max(0.);
@@ -48,6 +86,7 @@ impl Columns {
             let insets = if staging { 4. } else { 3. };
             let new_end = insets * m.diff_wash_inset + m.checkbox + extra;
             Self {
+                numbers: true,
                 old_width,
                 old_gap: old_start - old_width,
                 arrow_centre: old_start - m.checkbox / 2.,
@@ -59,6 +98,7 @@ impl Columns {
             let width = m.diff_number_width.max(number);
             let extra = width - m.diff_number_width;
             Self {
+                numbers: true,
                 old_width: width,
                 old_gap: m.diff_old_number_right,
                 arrow_centre: m.diff_old_number_right,
@@ -232,6 +272,42 @@ impl<'a> Marks<'a> {
 mod tests {
     use super::*;
     use weep_git::parse_patches;
+
+    #[test]
+    fn a_tight_comparison_gives_the_text_both_sides_of_the_separator() {
+        for zoom in [0.8, 1., 1.15, 1.55, 2.] {
+            let advance = 9. * zoom;
+            let half = 6. * advance;
+            let mut m = Metrics::at(zoom);
+            let c = Columns::fit(half, 3, advance, false, &mut m);
+            let left = half - m.diff_old_text_x - m.diff_number_gap - c.old_gap - c.old_width;
+            let right = half - m.diff_wash_edge - c.text_start;
+            assert!(left >= 5. * advance && right >= 5. * advance);
+            assert!((left - right).abs() <= 1.);
+            assert!(!c.numbers);
+            let mut m = Metrics::at(zoom);
+            let c = Columns::fit(half, 6, advance, true, &mut m);
+            assert!(!c.numbers);
+            assert!(c.old_width + c.old_gap >= m.diff_revert_arrow_width);
+            assert!(c.new_width >= m.checkbox);
+            assert!(c.new_end - c.new_width + 0.01 >= m.diff_wash_inset);
+            assert!(half - m.diff_wash_edge - c.text_start >= 2. * advance);
+        }
+    }
+
+    #[test]
+    fn a_wider_view_recovers_the_original_gutters_and_line_numbers() {
+        let mut m = Metrics::at(1.2);
+        let full = Columns::new(&m, 4, 11., true);
+        let c = Columns::fit(520., 4, 11., true, &mut m);
+        assert!(c.numbers);
+        assert_eq!(c.old_gap, full.old_gap);
+        assert_eq!(c.new_end, full.new_end);
+        assert_eq!(c.text_start, full.text_start);
+        let slim = Columns::fit(115., 2, 9., false, &mut m);
+        assert!(slim.numbers);
+        assert!(slim.text_start < full.text_start);
+    }
 
     #[test]
     fn a_wide_file_or_large_font_never_overlaps_the_code() {

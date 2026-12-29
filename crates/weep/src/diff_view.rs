@@ -1799,8 +1799,26 @@ impl Render for DiffView {
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(cx);
         }
+        let view = cx.entity();
+        gpui::container_query(move |size, window, cx| {
+            view.update(cx, |this, cx| this.render_fleet(size, find, window, cx))
+        })
+        .size_full()
+        .into_any_element()
+    }
+}
+
+impl DiffView {
+    fn render_fleet(
+        &mut self,
+        size: gpui::Size<Pixels>,
+        find: Option<gpui::Entity<crate::find::FindBar>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let theme = cx.global::<Theme>().clone();
         let mut m = Metrics::for_window(window, cx);
+        let width = f32::from(size.width) - 2. * m.diff_card_inset;
         if self.zoom != m.zoom {
             self.zoom = m.zoom;
             self.keep_card_at_top(self.cursor);
@@ -1887,7 +1905,9 @@ impl Render for DiffView {
             .iter()
             .enumerate()
             .map(|(ix, source)| {
-                self.render_card(ix, source, merging, font_size, &theme, &m, window, cx)
+                self.render_card(
+                    ix, source, merging, width, font_size, &theme, &m, window, cx,
+                )
             })
             .collect();
 
@@ -1967,6 +1987,7 @@ impl DiffView {
         ix: usize,
         source: &DiffSource,
         merging: bool,
+        width: f32,
         font_size: f32,
         theme: &Theme,
         m: &Metrics,
@@ -1997,22 +2018,30 @@ impl DiffView {
         let name_color = display
             .map(|e| status_text_color(e.status, theme, Skin::Fleet))
             .unwrap_or(theme.text_primary);
-        let old_name: Option<SharedString> = display.and_then(|e| e.old_path.as_ref()).map(|p| {
-            format!(
-                "({})",
-                p.file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            )
-            .into()
-        });
-        let folder: Option<SharedString> = source.folder.clone().map(Into::into);
-        // A conflict in three panes: what is left of it after the name.
         let merge_card = self.merges.get(&source.key).filter(|_| open);
         let key = source.key.clone();
         let toggle = entity.clone();
         let selected = self.cursor == Some(ix);
         let search = if selected { self.search_hint(cx) } else { None };
+        let conflict = Self::is_conflict(source);
+        let has_status_column = !conflict
+            && match revision {
+                Some(_) => self.amend.is_none(),
+                None => source.entry.is_some() && !merging,
+            };
+        let revert_entry = source.revert_entry();
+        let action = if conflict {
+            Some(m.merge_mark_width)
+        } else {
+            revert_entry.map(|_| m.diff_revert_width)
+        };
+        let layout = header::Layout::fit(
+            width,
+            has_status_column,
+            source.edit_path().is_some(),
+            action,
+            m,
+        );
         let mut header = div()
             .id(ElementId::NamedInteger(
                 "diff-card-header".into(),
@@ -2020,7 +2049,7 @@ impl DiffView {
             ))
             .h(px(m.diff_card_header))
             .flex_shrink_0()
-            .pl(px(m.diff_card_check_x))
+            .pl(px(layout.left))
             .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .flex()
             .items_center()
@@ -2044,12 +2073,10 @@ impl DiffView {
             });
         // A conflicted file has no checkbox and its icon stands where the
         // box would; while a conflict is left no file has one (merge-03).
-        let conflict = Self::is_conflict(source);
-        let has_status_column = !conflict && (revision.is_none() || self.amend.is_none());
         if has_status_column {
             if let Some(entry) = revision {
                 header = header.child(status_mark(entry.status, theme, m).w(px(m.checkbox)));
-            } else if let Some(entry) = source.entry.as_ref().filter(|_| !merging).cloned() {
+            } else if let Some(entry) = source.entry.clone() {
                 let stage = entity.clone();
                 let state = CheckState::of([&entry]);
                 header = header.child(
@@ -2066,12 +2093,10 @@ impl DiffView {
                         stage.update(cx, |this, cx| this.stage_toggle(entry, cx));
                     }),
                 );
-            } else {
-                header = header.child(div().size(px(m.checkbox)));
             }
         }
-        header = header
-            .child(
+        if layout.icon {
+            header = header.child(
                 div()
                     .ml(px(if has_status_column {
                         m.diff_card_icon_x - m.diff_card_check_x - m.checkbox
@@ -2081,66 +2106,70 @@ impl DiffView {
                     .size(px(m.icon_size))
                     .flex_shrink_0()
                     .child(icon(file_icon(&name), m.icon_size, theme.icon_primary)),
-            )
-            .child(
-                div()
-                    .ml(px(m.diff_card_name_x - m.diff_card_icon_x - m.icon_size))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(m.git_old_name_gap))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(div().flex_shrink_0().text_color(name_color).child(name))
-                    .when(
-                        display.is_some_and(|e| e.status == Status::Recreated),
-                        |d| {
-                            d.child(
-                                div()
-                                    .text_color(theme.git_deleted_text)
-                                    .child("Deletion staged"),
-                            )
-                        },
-                    )
-                    .children(old_name.map(|o| {
-                        div()
-                            .text_color(theme.text_secondary)
-                            .line_through()
-                            .child(o)
-                    }))
-                    .children(folder.map(|f| div().text_color(theme.text_secondary).child(f)))
-                    .when(ring || inside || search.is_some(), |d| {
-                        let hint = if let Some(side) = search {
-                            Some(side.to_owned())
-                        } else if ring {
-                            hint_for(cx, "confirm").map(|key| format!("{key} to read"))
-                        } else {
-                            let next = rows.and_then(|rows| self.pane_hint(rows, cx));
-                            let exit = hint_for(cx, "cancel").map(|key| format!("{key} to exit"));
-                            match (next, exit) {
-                                (Some(a), Some(b)) => Some(format!("{a} · {b}")),
-                                (a, b) => a.or(b),
-                            }
-                        };
-                        d.when_some(hint, |d, text| {
-                            d.child(
-                                div()
-                                    .ml_auto()
-                                    .mr(px(m.popup_row_pad_x))
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_color(if ring || !inside {
-                                        theme.text_secondary
-                                    } else {
-                                        theme.list_text_focused
-                                    })
-                                    .child(crate::label::fitted(text).hide_if_cut()),
-                            )
-                        })
-                    }),
             );
-        let revert_entry = source.revert_entry();
+        }
+        let hint = if let Some(side) = search {
+            Some(side.to_owned())
+        } else if ring {
+            hint_for(cx, "confirm").map(|key| format!("{key} to read"))
+        } else if inside {
+            let next = rows.and_then(|rows| self.pane_hint(rows, cx));
+            let exit = hint_for(cx, "cancel").map(|key| format!("{key} to exit"));
+            match (next, exit) {
+                (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+                (a, b) => a.or(b),
+            }
+        } else {
+            None
+        };
+        let hint_color = if inside && !ring {
+            theme.list_text_focused
+        } else {
+            theme.text_secondary
+        };
+        let detail = header::details(source, display, theme, m).when_some(hint, |d, text| {
+            d.child(
+                div()
+                    .ml_auto()
+                    .mr(px(m.popup_row_pad_x))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(hint_color)
+                    .child(crate::label::fitted(text).hide_if_cut()),
+            )
+        });
+        let caption = match &source.folder {
+            Some(dir) => format!("{dir}/{name}"),
+            None => name.to_string(),
+        };
+        let caption = match display.and_then(|e| e.old_path.as_ref()) {
+            Some(old) => format!("{} → {caption}", old.display()),
+            None => caption,
+        };
+        let name = crate::label::fitted(name);
+        header = header.child(
+            div()
+                .id(ElementId::NamedInteger("diff-caption".into(), ix as u64))
+                .tooltip(Tooltip::text(caption))
+                .when(layout.icon || has_status_column, |d| {
+                    d.ml(px(m.diff_card_name_x - m.diff_card_icon_x - m.icon_size))
+                })
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(m.git_old_name_gap))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_color(name_color)
+                        .child(if layout.icon { name.middle() } else { name }),
+                )
+                .child(detail),
+        );
         if let Some(path) = source.edit_path().cloned() {
             let open_entity = entity.clone();
             let press_path = path.clone();
@@ -2149,9 +2178,10 @@ impl DiffView {
                 DiffStop::Edit,
                 div()
                     .id(ElementId::NamedInteger("diff-edit".into(), ix as u64))
+                    .tooltip(Tooltip::text("Open in Editor"))
                     .size(px(m.button_height))
                     .mr(px(if conflict || revert_entry.is_some() {
-                        m.diff_pencil_gap
+                        layout.gap
                     } else {
                         m.diff_card_inset
                     }))
@@ -2185,22 +2215,20 @@ impl DiffView {
                 self.card_stop(
                     ix,
                     DiffStop::Revert,
-                    crate::dialog::button(
-                        ElementId::NamedInteger("diff-mark-resolved".into(), ix as u64),
-                        "Mark Resolved".into(),
-                        crate::dialog::ButtonKind::Secondary,
-                        self.rings(ix, DiffStop::Revert),
-                        theme,
-                        m,
-                    )
-                    .w(px(m.merge_mark_width))
-                    .mr(px((m.diff_card_header - m.button_height) / 2.))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        resolve.update(cx, |this, cx| {
-                            this.merge_act(ix, MergeAct::MarkResolved, cx)
-                        });
-                    }),
+                    layout
+                        .button(
+                            ElementId::NamedInteger("diff-mark-resolved".into(), ix as u64),
+                            true,
+                            self.rings(ix, DiffStop::Revert),
+                            theme,
+                            m,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            resolve.update(cx, |this, cx| {
+                                this.merge_act(ix, MergeAct::MarkResolved, cx)
+                            });
+                        }),
                     move |this, cx| this.merge_act(ix, MergeAct::MarkResolved, cx),
                     cx,
                 ),
@@ -2212,21 +2240,19 @@ impl DiffView {
                 self.card_stop(
                     ix,
                     DiffStop::Revert,
-                    crate::dialog::button(
-                        ElementId::NamedInteger("diff-revert".into(), ix as u64),
-                        "Revert".into(),
-                        crate::dialog::ButtonKind::Secondary,
-                        self.rings(ix, DiffStop::Revert),
-                        theme,
-                        m,
-                    )
-                    .w(px(m.diff_revert_width))
-                    .mr(px((m.diff_card_header - m.button_height) / 2.))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        let entry = entry.clone();
-                        revert.update(cx, |_, cx| cx.emit(DiffViewEvent::Revert(entry)));
-                    }),
+                    layout
+                        .button(
+                            ElementId::NamedInteger("diff-revert".into(), ix as u64),
+                            false,
+                            self.rings(ix, DiffStop::Revert),
+                            theme,
+                            m,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let entry = entry.clone();
+                            revert.update(cx, |_, cx| cx.emit(DiffViewEvent::Revert(entry)));
+                        }),
                     move |_, cx| cx.emit(DiffViewEvent::Revert(press_entry.clone())),
                     cx,
                 ),
@@ -2258,7 +2284,15 @@ impl DiffView {
             Some(CardRows::Split(rows)) => {
                 let mut m = *m;
                 m.diff_row = window.pixel_snap(px(m.diff_row)).into();
-                self.render_lines(ix, rows, source.entry.is_some() && !merging, theme, &m, cx)
+                let half = (width - 2. * m.diff_card_padding - m.diff_separator) / 2.;
+                let gutter = gutter::Columns::fit(
+                    half,
+                    rows.digits(),
+                    self.advance,
+                    source.entry.is_some() && !merging,
+                    &mut m,
+                );
+                self.render_lines(ix, rows, gutter, theme, &m, cx)
                     .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .line_height(px(m.diff_row))
@@ -2311,7 +2345,7 @@ impl DiffView {
         &self,
         card: usize,
         rows: &SplitRows,
-        staging: bool,
+        gutter: gutter::Columns,
         theme: &Theme,
         m: &Metrics,
         cx: &Context<Self>,
@@ -2323,7 +2357,7 @@ impl DiffView {
         rows.viewport.set_font(self.advance);
         let columns = CardColumns {
             viewport: rows.viewport.clone(),
-            gutter: gutter::Columns::new(m, rows.digits(), self.advance, staging),
+            gutter,
             old: Default::default(),
             new: Default::default(),
         };
@@ -2448,7 +2482,9 @@ impl DiffView {
                         .font(gpui::font(theme.mono_font.clone()))
                         .flex()
                         .when(!cfg!(target_os = "windows"), |d| d.justify_end())
-                        .child(SharedString::from(side.number.to_string()))
+                        .when(columns.numbers, |d| {
+                            d.child(SharedString::from(side.number.to_string()))
+                        })
                 };
                 // The change's wash, a rect inset from the card's edge and
                 // the separator and rounded at the change's ends, and its
@@ -2636,7 +2672,9 @@ impl DiffView {
                             .child(
                                 column()
                                     .text_color(theme.line_number)
-                                    .child(SharedString::from(side.number.to_string())),
+                                    .when(columns.numbers, |d| {
+                                        d.child(SharedString::from(side.number.to_string()))
+                                    }),
                             )
                             .child(new_text(side)),
                         (None, Some(b)) => d.child(column().child(b)),

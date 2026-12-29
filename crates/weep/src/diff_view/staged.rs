@@ -295,7 +295,9 @@ impl DiffView {
                                     .flex()
                                     .justify_end()
                                     .text_color(theme.line_number)
-                                    .child(SharedString::from(side.number.to_string())),
+                                    .when(columns.numbers, |d| {
+                                        d.child(SharedString::from(side.number.to_string()))
+                                    }),
                             )
                             .child(text.ml(px(columns.text_start - columns.new_end)))
                             .child(this.index_bar(card, r, mark, theme, &m, cx));
