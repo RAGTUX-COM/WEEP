@@ -32,14 +32,17 @@ impl EditorView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let ix = self.status_popup?;
+        let ix = self.status_index()?;
         let doc = self.document.read(cx);
         let hunk = doc.hunks.get(ix)?;
         let count = doc.hunks.len();
         let m = *cx.global::<Metrics>();
         let theme = cx.global::<Theme>().clone();
         let row = self.map.display_row(hunk.row, 0);
-        let anchor = self.map.top(row) - self.scroll_y;
+        let anchor = self
+            .preview()
+            .map_or(self.map.top(row), |p| p.anchor(&self.map))
+            - self.scroll_y;
         let inset = self.top_inset + self.line_height() * self.sticky_rows.len() as f32;
         let top = (anchor - px(m.line_status_popup_above)).max(inset);
         let height = self.last_bounds.size.height;
@@ -132,6 +135,7 @@ impl EditorView {
                         inset: false,
                     }])
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .child(
                         button(
                             "status-next",

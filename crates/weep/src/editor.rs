@@ -1393,7 +1393,7 @@ pub struct EditorView {
     hinted_rows: Vec<inlay::HintedRow>,
     status_bars: Vec<status::Bar>,
     status_hovered: Option<usize>,
-    status_popup: Option<usize>,
+    status_popup: Option<status::Popup>,
     /// `git/toggle-blame`: one entry per line of the file on disk, shown in
     /// a column at the island's left while set.
     blame: Option<Vec<weep_git::BlameLine>>,
@@ -1596,7 +1596,7 @@ impl EditorView {
         cx.subscribe(&document, |this, _doc, event: &DocumentEvent, cx| {
             if matches!(event, DocumentEvent::Changed | DocumentEvent::StatusChanged) {
                 this.status_hovered = None;
-                this.status_popup = None;
+                this.close_status(cx);
                 this.status_bars.clear();
             }
             match event {
@@ -2766,7 +2766,7 @@ impl EditorView {
     fn sync_map(&mut self, cx: &App) {
         // An interline block takes the whole display rows nearest its height,
         // so a zoom or a skin (the tui grid's rows) resizes it.
-        let blocks: Vec<(usize, usize)> = match &self.interline {
+        let mut blocks: Vec<(usize, usize)> = match &self.interline {
             Some((row, height, _)) => {
                 let lh = f32::from(self.line_height());
                 let want = height(cx.global::<Metrics>());
@@ -2779,11 +2779,13 @@ impl EditorView {
             }
             None => Vec::new(),
         };
+        let leading = self.reserve_status_space(&mut blocks, cx);
         let blocks = match &self.embed {
             Some(embed) => embed::with_fillers(blocks, &embed.fillers),
             None => blocks,
         };
-        if self.map.blocks != blocks {
+        if self.map.leading != leading || self.map.blocks != blocks {
+            self.map.leading = leading;
             self.map.blocks = blocks;
             self.map.version = None;
         }
@@ -2906,7 +2908,7 @@ impl EditorView {
     /// Whether the view scrolls sideways: without soft wrap, or with it
     /// while a row left whole (a Markdown table's) is wider than the view.
     pub(super) fn scrolls_sideways(&self) -> bool {
-        !self.options.soft_wrap || self.map.wide_cols > 0
+        !self.options.soft_wrap || self.map.wide_cols > 0 || self.status_columns() > 0
     }
 
     /// `editor.softWrapEnabled`: the columns a row wraps at, from the view's
@@ -3224,6 +3226,7 @@ impl EditorView {
     }
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
+        self.close_status(cx);
         // Fleet hides the hovered row's breakpoint hint once the caret moves,
         // until the pointer moves again (M10 editor forms, `fold`, `folded-caret`).
         self.hovered_row = None;
@@ -4144,6 +4147,9 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         let row = at.as_ref().map(|(row, _, _)| *row);
+        if at.is_some() {
+            self.close_status(cx);
+        }
         self.interline = at;
         // Fleet scrolls the block into view with two rows of text under it.
         self.sync_map(cx);
@@ -4442,6 +4448,7 @@ impl EditorView {
                 chars
             }
         };
+        let chars = chars.max(self.status_columns());
         let text = self.space_width() * (chars as f32 + EDITOR_SCROLL_MARGIN_COLUMNS);
         text.max(self.scroll_x + self.text_area().1)
     }
@@ -4555,7 +4562,7 @@ impl EditorView {
         }
         match hit {
             Hit::LineStatus(ix) => {
-                if self.status_popup == Some(ix) {
+                if self.status_index() == Some(ix) {
                     self.close_status(cx);
                 } else {
                     self.show_status(ix, cx);
@@ -5407,7 +5414,7 @@ impl EditorView {
         cell: Cell,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let ix = self.status_popup?;
+        let ix = self.status_index()?;
         let (row, count) = {
             let doc = self.document.read(cx);
             (doc.hunks.get(ix)?.row, doc.hunks.len())
@@ -6816,6 +6823,7 @@ struct IndentGuide {
 
 struct LaidOutRow {
     row: usize,
+    byte_start: usize,
     /// The display row it is painted on (an interline block's rows have none).
     display: usize,
     /// The chars of the row this display row shows.
@@ -7982,6 +7990,7 @@ impl Element for EditorElement {
                     });
                 }
                 rows.push(LaidOutRow {
+                    byte_start: seg_byte_start,
                     display: d,
                     row,
                     cols: seg_cols,
@@ -8390,6 +8399,7 @@ impl Element for EditorElement {
                 });
             }
             self.editor.read(cx).paint_status_bars(window, &theme);
+            let preview = status::paint_preview(&self.editor, prepaint, bounds, &theme, window, cx);
             let end_x = origin_x + px(tm.gutter_number_left);
             paint_end_marks(prepaint, bounds, end_x, lh, window, cx);
             for (ix, laid) in prepaint.rows.iter().enumerate() {
@@ -8417,6 +8427,9 @@ impl Element for EditorElement {
                 // wash (`line_wash`) stays the whole line's.
                 let row_only = options.active_row && prepaint.line_wash.is_none();
                 if (options.active_line || prepaint.line_wash.is_some())
+                    && !preview
+                        .as_ref()
+                        .is_some_and(|rows| rows.contains(&laid.row))
                     && caret_rows.contains(&laid.row)
                     && (!row_only || caret_on_display_row(prepaint, laid))
                 {
@@ -9511,7 +9524,7 @@ fn paint_tui(
             .collect();
         (
             e.document.read(cx).hunks.clone(),
-            e.status_popup,
+            e.status_index(),
             e.status_hovered,
             commit_rows,
         )

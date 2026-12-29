@@ -1,7 +1,16 @@
+mod preview;
 mod toolbar;
+pub(super) use preview::paint as paint_preview;
+
+use preview::Preview;
 
 use super::*;
 use weep_git::{Hunk, HunkKind};
+
+pub(super) struct Popup {
+    index: usize,
+    preview: Option<Preview>,
+}
 
 pub(super) struct Bar {
     index: usize,
@@ -59,40 +68,89 @@ fn bars(
 }
 
 impl EditorView {
+    pub(super) fn status_index(&self) -> Option<usize> {
+        self.status_popup.as_ref().map(|p| p.index)
+    }
+
+    fn preview(&self) -> Option<&Preview> {
+        self.status_popup.as_ref()?.preview.as_ref()
+    }
+
+    pub(super) fn status_columns(&self) -> usize {
+        self.preview().map_or(0, |p| p.columns)
+    }
+
+    pub(super) fn reserve_status_space(&self, blocks: &mut Vec<(usize, usize)>, cx: &App) -> usize {
+        let Some(preview) = self.preview() else {
+            return 0;
+        };
+        let above = cx.global::<Metrics>().line_status_popup_above;
+        let toolbar = (above / self.tm.line_height.max(1.)).ceil() as usize;
+        preview.reserve(blocks, toolbar)
+    }
+
     pub(super) fn close_status(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.status_popup.take().is_none() {
+        let Some(popup) = self.status_popup.take() else {
             return false;
+        };
+        if let Some(preview) = popup.preview {
+            self.scroll_y = preview
+                .remove_space(&self.map, self.scroll_y)
+                .max(self.min_scroll_y());
+            self.wheel = None;
+            self.status_bars.clear();
+            self.status_hovered = None;
         }
         cx.notify();
         true
     }
 
     pub(super) fn step_status_popup(&mut self, by: isize, cx: &mut Context<Self>) {
-        if let Some(ix) = self.status_popup.and_then(|i| i.checked_add_signed(by)) {
+        if let Some(ix) = self.status_index().and_then(|i| i.checked_add_signed(by)) {
             self.show_status(ix, cx);
         }
     }
 
-    pub(super) fn show_status(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn show_status(&mut self, index: usize, cx: &mut Context<Self>) {
         let doc = self.document.read(cx);
-        let Some(hunk) = doc.hunks.get(ix) else {
+        let Some(h) = doc.current_hunk(index) else {
             return;
         };
-        let row = hunk.row;
-        let offset = doc.buffer.line_to_char(row);
-        self.reveal(offset, cx);
-        self.status_popup = Some(ix);
+        let row = h.row;
+        let end = row + h.rows;
+        if end > doc.buffer.line_count() || row >= doc.buffer.line_count() {
+            return;
+        }
+        let preview = (self.tm.cell.is_none() && self.embed.is_none())
+            .then(|| Preview::new(&doc.hunks, index, &doc.buffer));
+        self.close_status(cx);
+        if self.interline.take().is_some() {
+            cx.emit(EditorEvent::CloseInterline);
+        }
+        let before = self.map.folds.len();
+        self.map.folds.retain(|fold| {
+            fold.end_row < row.saturating_sub(usize::from(end == row))
+                || fold.start_row >= end.max(row + 1)
+        });
+        if before != self.map.folds.len() {
+            self.map.version = None;
+        }
+        self.status_popup = Some(Popup { index, preview });
         self.wheel = None;
         self.sync_map(cx);
+        let lh = self.line_height();
         let start = self.map.top(self.map.display_row(row, 0));
-        let m = cx.global::<Metrics>();
-        let room = px(m.line_status_popup_above)
+        let span = self.preview().map_or(start..start + lh, |p| {
+            p.anchor(&self.map)..p.extent(&self.map).end
+        });
+        let room = px(cx.global::<Metrics>().line_status_popup_above)
             + self.top_inset
-            + self.line_height() * self.sticky_rows.len() as f32;
-        let bottom = start + self.line_height() * 2.;
-        if start < self.scroll_y + room || bottom > self.scroll_y + self.last_bounds.size.height {
+            + lh * self.sticky_rows.len() as f32;
+        let height = self.last_bounds.size.height;
+        if span.start < self.scroll_y + room || span.end > self.scroll_y + height {
             let max = self.max_scroll_y(cx);
-            self.scroll_y = (start - room - self.line_height()).clamp(self.min_scroll_y(), max);
+            let extra = (height - room - (span.end - span.start)).clamp(px(0.), lh);
+            self.scroll_y = (span.start - room - extra).clamp(self.min_scroll_y(), max);
         }
         cx.notify();
     }
@@ -103,13 +161,13 @@ impl EditorView {
     }
 
     pub(super) fn revert_status(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.status_popup != Some(index) || !self.can_revert_status(index, cx) {
+        if self.status_index() != Some(index) || !self.can_revert_status(index, cx) {
             return;
         }
         let Some(edit) = self.document.read(cx).hunk_edit(index) else {
             return;
         };
-        self.status_popup = None;
+        self.close_status(cx);
         self.replace_ranges_in_place(vec![edit], cx);
     }
 
@@ -144,7 +202,7 @@ impl EditorView {
             self.status_bars.clear();
             return;
         }
-        self.status_bars = bars(
+        let mut marks = bars(
             &self.map,
             &self.document.read(cx).hunks,
             self.map
@@ -152,6 +210,21 @@ impl EditorView {
             conflicts,
             px(cx.global::<Metrics>().line_status_deletion_height),
         );
+        if let Some(Popup {
+            index,
+            preview: Some(preview),
+        }) = &self.status_popup
+        {
+            if let Some(bar) = marks.iter_mut().find(|b| b.index == *index) {
+                bar.span = preview.extent(&self.map);
+                if bar.kind == HunkKind::Deleted {
+                    bar.span.start = (bar.span.start
+                        - px(cx.global::<Metrics>().line_status_deletion_height / 2.))
+                    .max(px(0.));
+                }
+            }
+        }
+        self.status_bars = marks;
     }
 
     pub(super) fn paint_status_bars(&self, window: &mut Window, theme: &Theme) {
@@ -161,7 +234,7 @@ impl EditorView {
         for bar in &self.status_bars {
             let width = snap(
                 window,
-                px(if self.status_popup == Some(bar.index) {
+                px(if self.status_index() == Some(bar.index) {
                     self.tm.line_status_active_width
                 } else if self.status_hovered == Some(bar.index) {
                     self.tm.line_status_hover_width
@@ -178,20 +251,6 @@ impl EditorView {
                 point(left, snap(window, origin + bar.span.start)),
                 point(left + width, snap(window, origin + bar.span.end)),
             );
-            if self.status_popup == Some(bar.index) && bar.kind != HunkKind::Deleted {
-                let inner = px(self.tm.current_line_left);
-                let wash = Bounds::from_corners(
-                    point(left + inner, bounds.top()),
-                    point(self.last_bounds.right() - inner, bounds.bottom()),
-                );
-                let color = match bar.kind {
-                    HunkKind::Added => theme.diff_added_bg,
-                    _ => theme.diff_modified_bg,
-                };
-                window.paint_quad(
-                    fill(wash, color).corner_radii(Corners::all(px(self.tm.current_line_radius))),
-                );
-            }
             window.paint_quad(fill(bounds, color).corner_radii(Corners::all(width / 2.)));
         }
     }

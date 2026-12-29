@@ -72,11 +72,14 @@ impl Document {
         }
     }
 
+    pub fn current_hunk(&self, ix: usize) -> Option<&Hunk> {
+        self.hunks
+            .get(ix)
+            .filter(|_| self.line_status.version == Some(self.buffer.version()))
+    }
+
     pub fn can_revert_hunk(&self, ix: usize) -> bool {
-        self.line_status.head.is_some()
-            && self.line_status.version == Some(self.buffer.version())
-            && self.too_big.is_none()
-            && ix < self.hunks.len()
+        self.line_status.head.is_some() && self.too_big.is_none() && self.current_hunk(ix).is_some()
     }
 
     /// One replacement for the view's cursor, which records the undo step.
