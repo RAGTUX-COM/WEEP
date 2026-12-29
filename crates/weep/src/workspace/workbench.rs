@@ -24,7 +24,7 @@ use crate::goto::{GotoEvent, GotoMode, GotoPanel, GotoSources, GotoTarget};
 use crate::keymap::{action_for, hint_for, is_editor_action};
 use crate::main_menu::{MenuState as MainMenuState, Row as MainMenuRow};
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent, MenuItem};
-use crate::notifications::{Level, Notifications};
+use crate::notifications::{Level, Notifications, ShowNotification};
 use crate::search_tool::{OpenMatch, OpenMode, SearchTool, SearchToolEvent};
 use crate::settings_view::SettingsView;
 use gpui::{deferred, Action, BoxShadow};
@@ -229,7 +229,27 @@ impl Workspace {
         })
         .detach();
         let notifications = self.notifications.clone();
-        cx.observe(&notifications, |_, _, cx| cx.notify()).detach();
+        cx.observe(&notifications, |this, notes, cx| {
+            if this.notifications_open && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui {
+                notes.update(cx, |n, cx| {
+                    n.dismiss_toasts(cx);
+                    n.popup_stops(false, cx);
+                });
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(
+            &notifications,
+            window,
+            |this, notes, ShowNotification(id), window, cx| {
+                if !this.notifications_open {
+                    this.toggle_notifications(&ToggleNotifications, window, cx);
+                }
+                notes.read(cx).reveal(*id);
+            },
+        )
+        .detach();
         self.reindex(cx);
     }
 
@@ -4050,7 +4070,7 @@ impl Workspace {
         if let Some(toasts) =
             self.notifications
                 .read(cx)
-                .render_toasts(theme, m, &notifications, cx)
+                .render_toasts(theme, m, &notifications, window, cx)
         {
             out.push(toasts.into_any_element());
         }
