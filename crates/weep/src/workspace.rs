@@ -2581,8 +2581,8 @@ impl Workspace {
                 .is_some_and(|tab| tab.has_close_button(side))
             {
                 self.close_tool_tab(side, panel.active, window, cx);
-                return;
             }
+            return;
         }
         let p = self.active_pane;
         if let Some(ix) = self.panes[p].active {
@@ -2724,13 +2724,7 @@ impl Workspace {
             PanelToggle::Focus | PanelToggle::ShowAndFocus => {
                 let panel = self.panel_mut(side);
                 panel.open = true;
-                if panel.tools.is_empty() {
-                    // Fleet gives the empty panel's button the keyboard focus (batch 2).
-                    panel.button_focus.focus(window, cx);
-                } else {
-                    let active = panel.active;
-                    self.focus_tool_tab(side, active, window, cx);
-                }
+                self.focus_panel(side, window, cx);
             }
         }
         self.save_layout();
@@ -3857,7 +3851,7 @@ impl Workspace {
         };
         panel.active = ix;
         panel.open = true;
-        self.focus_tool_tab(side, ix, window, cx);
+        self.focus_panel(side, window, cx);
         self.save_layout();
         cx.notify();
     }

@@ -190,12 +190,7 @@ impl Workspace {
         if !panel.open {
             return false;
         }
-        if panel.tools.is_empty() {
-            panel.button_focus.focus(window, cx);
-        } else {
-            let active = panel.active;
-            self.focus_tool_tab(side, active, window, cx);
-        }
+        self.focus_panel(side, window, cx);
         cx.notify();
         true
     }

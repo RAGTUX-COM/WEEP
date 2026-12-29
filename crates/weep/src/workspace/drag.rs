@@ -1391,7 +1391,7 @@ impl Workspace {
         let ix = tiling::insert_index(index, half.tools.len());
         half.tools.insert(ix, tool);
         half.active = ix;
-        self.focus_tool_tab(side, ix, window, cx);
+        self.focus_panel(side, window, cx);
     }
 
     /// A tool's tab back where it was (M13, a closed terminal reopened): in
@@ -1433,7 +1433,7 @@ impl Workspace {
         panel.active = ix;
         // A clicked tab cut off by the row's end comes into view.
         panel.halves[h].tab_revealed.take();
-        self.focus_tool_tab(side, ix, window, cx);
+        self.focus_panel(side, window, cx);
         cx.notify();
     }
 
@@ -1452,8 +1452,7 @@ impl Workspace {
         let had_focus = panel.halves[h].focus_handle.contains_focused(window, cx);
         panel.close_half(h);
         if had_focus {
-            let active = self.panel(side).active;
-            self.focus_tool_tab(side, active, window, cx);
+            self.focus_panel(side, window, cx);
         }
         cx.notify();
     }

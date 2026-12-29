@@ -178,7 +178,7 @@ impl Workspace {
             panel.active = ix;
             panel.open = true;
             if focus {
-                self.focus_tool_tab(side, ix, window, cx);
+                self.focus_panel(side, window, cx);
             }
             self.save_layout();
             cx.notify();

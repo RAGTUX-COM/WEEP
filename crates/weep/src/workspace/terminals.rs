@@ -122,15 +122,10 @@ impl Workspace {
         })
     }
 
-    /// Gives a panel tab the focus: the tree, the terminal, or the island.
-    pub(super) fn focus_tool_tab(
-        &mut self,
-        side: Side,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(tab) = self.panel(side).tools.get(ix).copied() else {
+    pub(super) fn focus_panel(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.panel(side);
+        let Some(tab) = panel.tools.get(panel.active).copied() else {
+            panel.button_focus.focus(window, cx);
             return;
         };
         // A late Git read must not open another tab over the chosen tool.
@@ -502,8 +497,7 @@ impl Workspace {
         self.remove_tool_tab(side, ix, window, cx);
     }
 
-    /// Removes a panel tab, asking nothing of a terminal. The next tab
-    /// takes its place, and the editor the focus if the tab had it.
+    /// Removes a panel tab, asking nothing of a terminal.
     fn remove_tool_tab(
         &mut self,
         side: Side,
@@ -542,12 +536,7 @@ impl Workspace {
         };
         self.tool_tab_gone(tab, place, cx);
         if had_focus {
-            if self.panel(side).tools.is_empty() {
-                self.focus_editor_now(window, cx);
-            } else {
-                let active = self.panel(side).active;
-                self.focus_tool_tab(side, active, window, cx);
-            }
+            self.focus_panel(side, window, cx);
         }
         self.save_layout();
         cx.notify();
