@@ -1,5 +1,7 @@
+mod overview;
 mod preview;
 mod toolbar;
+pub(super) use overview::Overview;
 pub(super) use preview::paint as paint_preview;
 
 use preview::Preview;
@@ -16,6 +18,16 @@ pub(super) struct Bar {
     index: usize,
     kind: HunkKind,
     span: Range<Pixels>,
+}
+
+impl Bar {
+    fn color(&self, theme: &Theme) -> Hsla {
+        match self.kind {
+            HunkKind::Added => theme.git_added_bg,
+            HunkKind::Modified => theme.git_modified_bg,
+            HunkKind::Deleted => theme.git_deleted_bg,
+        }
+    }
 }
 
 fn bars(
@@ -201,6 +213,9 @@ impl EditorView {
         if self.tm.cell.is_some() || !self.last_bounds.contains(&position) {
             return None;
         }
+        if let Some(ix) = self.status_overview.as_ref().and_then(|o| o.hit(position)) {
+            return Some(ix);
+        }
         let x = position.x - self.status_left();
         let y = position.y - self.last_bounds.top();
         if x < px(0.)
@@ -215,11 +230,13 @@ impl EditorView {
             .map(|bar| bar.index)
     }
 
-    pub(super) fn layout_status_bars(&mut self, conflicts: &[usize], cx: &App) {
+    pub(super) fn layout_status_bars(&mut self, conflicts: &[usize], window: &Window, cx: &App) {
         if self.tm.line_status_hit <= 0. {
             self.status_bars.clear();
+            self.status_overview = None;
             return;
         }
+        self.layout_overview(conflicts, window, cx);
         let mut marks = bars(
             &self.map,
             &self.document.read(cx).hunks,
@@ -260,16 +277,12 @@ impl EditorView {
                     self.tm.line_status_width
                 }),
             );
-            let color = match bar.kind {
-                HunkKind::Added => theme.git_added_bg,
-                HunkKind::Modified => theme.git_modified_bg,
-                HunkKind::Deleted => theme.git_deleted_bg,
-            };
             let bounds = Bounds::from_corners(
                 point(left, snap(window, origin + bar.span.start)),
                 point(left + width, snap(window, origin + bar.span.end)),
             );
-            window.paint_quad(fill(bounds, color).corner_radii(Corners::all(width / 2.)));
+            window
+                .paint_quad(fill(bounds, bar.color(theme)).corner_radii(Corners::all(width / 2.)));
         }
     }
 }

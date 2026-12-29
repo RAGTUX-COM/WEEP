@@ -1390,6 +1390,7 @@ pub struct EditorView {
     /// The rows with inlay hints as the last frame drew them.
     hinted_rows: Vec<inlay::HintedRow>,
     status_bars: Vec<status::Bar>,
+    status_overview: Option<status::Overview>,
     status_hovered: Option<usize>,
     status_popup: Option<status::Popup>,
     /// `git/toggle-blame`: one entry per line of the file on disk, shown in
@@ -1596,6 +1597,7 @@ impl EditorView {
                 this.status_hovered = None;
                 this.close_status(cx);
                 this.status_bars.clear();
+                this.status_overview = None;
             }
             match event {
                 DocumentEvent::Changed => cx.emit(EditorEvent::Changed),
@@ -1654,6 +1656,7 @@ impl EditorView {
             lens_hovered: None,
             hovered_row: None,
             status_bars: Vec::new(),
+            status_overview: None,
             status_hovered: None,
             status_popup: None,
             blame: None,
@@ -4274,6 +4277,9 @@ impl EditorView {
         let bounds = self.last_bounds;
         let lh = self.line_height();
         let y_in = position.y - bounds.origin.y;
+        if let Some(ix) = self.status_at(position) {
+            return Hit::LineStatus(ix);
+        }
         if y_in >= px(0.) {
             let sticky = (y_in / lh).floor() as usize;
             if sticky < self.sticky_rows.len() {
@@ -4282,9 +4288,6 @@ impl EditorView {
         }
         let y = y_in + self.scroll_y;
         let d = self.map.row_at(y);
-        if let Some(ix) = self.status_at(position) {
-            return Hit::LineStatus(ix);
-        }
         if let Some(row) = self.map.lens_at(d) {
             return match self.lens_hit(row, position) {
                 Some(ix) => Hit::CodeVision(row, ix),
@@ -7282,7 +7285,7 @@ impl Element for EditorElement {
         // M10: the marker lines' chips stand where a line-end note would.
         let chip_rows: Vec<usize> = self.editor.update(cx, |e, cx| {
             let blocks = e.marker_blocks(cx);
-            e.layout_status_bars(&markers::block_rows(&blocks), cx);
+            e.layout_status_bars(&markers::block_rows(&blocks), window, cx);
             blocks.iter().flat_map(|b| [b.start, b.end]).collect()
         });
         // M10: the name being renamed, framed, and the pill after its line.
@@ -9242,6 +9245,9 @@ impl Element for EditorElement {
             // Marks on the scrollbar: a row's place is its top scaled by track over
             // content (batch 5: line 7 at 178 in a 696 px track over 41 + 4 lines).
             if options.scrollbar_marks {
+                if let Some(overview) = &self.editor.read(cx).status_overview {
+                    overview.paint(window, &theme);
+                }
                 let mark = |window: &mut Window, row: usize, color: Hsla| {
                     let scale = if total > track_h { track_h / total } else { 1. };
                     let y = bar_bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
