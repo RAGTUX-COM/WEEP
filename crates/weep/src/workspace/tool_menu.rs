@@ -124,5 +124,8 @@ impl Workspace {
         } else {
             self.choose_tool(side, tool, window, cx);
         }
+        if tool == Tool::Preview {
+            self.focus_preview_source(window, cx);
+        }
     }
 }

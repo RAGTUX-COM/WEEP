@@ -4061,14 +4061,7 @@ impl Workspace {
         };
         panel.active = ix;
         panel.open = true;
-        let keep_typing = tool == Tool::Preview
-            && self.docked_active.is_none()
-            && self
-                .active_editor()
-                .is_some_and(|e| e.focus_handle(cx).is_focused(window));
-        if !keep_typing {
-            self.focus_panel(side, window, cx);
-        }
+        self.focus_panel(side, window, cx);
         self.save_layout();
         cx.notify();
     }

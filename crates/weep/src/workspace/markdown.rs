@@ -243,6 +243,17 @@ fn can_preview(editor: &Entity<EditorView>, cx: &App) -> bool {
 }
 
 impl Workspace {
+    pub(super) fn focus_preview_source(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.docked_active {
+            if self.panel_showing(ToolTab::docked(id)).is_none() {
+                return;
+            }
+        }
+        if let Some(editor) = self.active_editor().filter(|e| can_preview(e, cx)) {
+            editor.focus_handle(cx).focus(window, cx);
+        }
+    }
+
     fn preview_source(&self) -> Option<&Entity<EditorView>> {
         let id = self.markdown.source?;
         self.every_tab().find(|t| t.id() == id)?.editor()
@@ -352,7 +363,7 @@ impl Workspace {
         editor: &Entity<EditorView>,
         cx: &mut Context<Self>,
     ) {
-        if is_markdown(editor, cx) {
+        if can_preview(editor, cx) {
             self.add_preview(editor, cx);
         }
     }
