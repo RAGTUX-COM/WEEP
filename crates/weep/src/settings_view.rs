@@ -46,6 +46,13 @@ impl TreeRow {
             TreeRow::Section(s) | TreeRow::Group(s, _) => s,
         }
     }
+
+    fn visible(self, collapsed: &HashSet<usize>) -> Self {
+        match self {
+            Self::Group(section, _) if collapsed.contains(&section) => Self::Section(section),
+            _ => self,
+        }
+    }
 }
 
 /// What a page scrolled to `row`'s part does to the list, the page having
@@ -687,6 +694,7 @@ impl SettingsView {
         self.selected = TreeRow::Section(0);
         self.collapsed.clear();
         self.content_scroll.set_offset(point(px(0.), px(0.)));
+        self.tree_scroll.set_offset(point(px(0.), px(0.)));
         self.scroll_seen = 0.;
         self.tui_seen = 0;
         self.page_section = Some(0);
@@ -1242,6 +1250,17 @@ impl SettingsView {
         self.rows(true)
     }
 
+    fn tree_cursor(&self) -> Option<usize> {
+        let selected = self.selected.visible(&self.collapsed);
+        self.tree_rows().iter().position(|row| *row == selected)
+    }
+
+    fn reveal_tree_cursor(&self) {
+        if let Some(ix) = self.tree_cursor() {
+            self.tree_scroll.scroll_to_item(ix);
+        }
+    }
+
     /// The same with `folded` false: the collapsed sections' groups too.
     fn rows(&self, folded: bool) -> Vec<TreeRow> {
         let mut rows = Vec::new();
@@ -1309,9 +1328,7 @@ impl SettingsView {
         let row = self.enter(row);
         if row != self.selected {
             self.selected = row;
-            if let Some(ix) = self.tree_rows().iter().position(|r| *r == row) {
-                self.tree_scroll.scroll_to_item(ix);
-            }
+            self.reveal_tree_cursor();
         }
     }
 
@@ -1757,7 +1774,7 @@ impl SettingsView {
         m: &Metrics,
         entity: &Entity<SettingsView>,
     ) -> gpui::AnyElement {
-        let selected = self.selected == row;
+        let selected = self.selected.visible(&self.collapsed) == row;
         let entity = entity.clone();
         let toggle = entity.clone();
         let id = match row {
@@ -2908,6 +2925,11 @@ impl SettingsView {
         };
         let stops = self.focus_stops(&tui, cx);
         crate::focus_cycle::step(&stops, forward, window, cx);
+        if self.tree_focus.is_focused(window) {
+            self.reveal_tree_cursor();
+        } else if self.tree_link_focus.is_focused(window) {
+            self.tree_scroll.scroll_to_bottom();
+        }
         // The tui page is drawn by rows from its scroll: the control Tab
         // reached is brought into the page's view before it is drawn.
         let at = crate::focus_cycle::current(&stops, window, cx);
@@ -2946,11 +2968,12 @@ impl crate::list::ListKeys for SettingsView {
         self.tree_rows().len()
     }
     fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
-        self.tree_rows().iter().position(|r| *r == self.selected)
+        self.tree_cursor()
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.tree_rows().get(ix).copied() {
             self.select(row, cx);
+            self.tree_scroll.scroll_to_item(ix);
         }
     }
     fn list_focus(&self) -> Option<FocusHandle> {
@@ -2959,22 +2982,21 @@ impl crate::list::ListKeys for SettingsView {
     /// Left on a group selects its section and leaves the page where it
     /// is (Fleet, lane D); on an open section it hides its groups.
     fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        match self.selected {
+        match self.selected.visible(&self.collapsed) {
             TreeRow::Section(s) if !self.collapsed.contains(&s) => self.toggle_section(s, cx),
             TreeRow::Group(s, _) => {
                 self.selected = TreeRow::Section(s);
-                if let Some(ix) = self.tree_rows().iter().position(|r| *r == self.selected) {
-                    self.tree_scroll.scroll_to_item(ix);
-                }
+                self.reveal_tree_cursor();
                 cx.notify();
             }
             _ => {}
         }
     }
     fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let TreeRow::Section(s) = self.selected {
+        if let TreeRow::Section(s) = self.selected.visible(&self.collapsed) {
             if self.collapsed.contains(&s) {
                 self.toggle_section(s, cx);
+                self.reveal_tree_cursor();
             }
         }
     }
@@ -4508,6 +4530,17 @@ mod tests {
         assert!(list_fits(516., 6., 504.));
         assert!(!list_fits(515., 6., 504.));
         assert!(!list_fits(400., 6., 504.));
+    }
+
+    #[test]
+    fn closing_a_section_keeps_the_cursor_on_its_heading_until_reopened() {
+        let font = TreeRow::Group(2, 1);
+        let mut closed = HashSet::from([1]);
+        assert_eq!(font.visible(&closed), font);
+        closed.insert(2);
+        assert_eq!(font.visible(&closed), TreeRow::Section(2));
+        closed.remove(&2);
+        assert_eq!(font.visible(&closed), font);
     }
 
     #[test]
