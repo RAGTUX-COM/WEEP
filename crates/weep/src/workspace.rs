@@ -35,6 +35,7 @@ mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod file_clipboard;
+pub(crate) use file_clipboard::FileClipboard;
 mod file_create;
 mod file_delete;
 mod file_rename;
@@ -1887,8 +1888,11 @@ impl Workspace {
         cx.observe_window_activation(window, |this, window, cx| {
             // M10: the workspace's own `autoSave` wins.
             let auto_save = crate::settings::for_root(cx, &this.root).auto_save();
-            if cfg!(target_os = "macos") && window.is_window_active() {
-                this.set_native_menus(cx);
+            if window.is_window_active() {
+                FileClipboard::refresh(cx);
+                if cfg!(target_os = "macos") {
+                    this.set_native_menus(cx);
+                }
             }
             if !window.is_window_active() && auto_save == AutoSave::OnFocus {
                 let editors: Vec<_> = this.every_tab().filter_map(Tab::editor).cloned().collect();

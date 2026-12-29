@@ -1,4 +1,4 @@
-use super::{file_delete, file_rename, Level, Workspace};
+use super::{file_delete, file_rename, Workspace};
 use crate::actions::{Copy, Cut, Paste};
 use anyhow::{ensure, Context as _, Result};
 use gpui::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Focusable, Global, Window};
@@ -13,8 +13,10 @@ enum Operation {
 }
 
 #[derive(Default)]
-struct FileClipboard {
+pub(crate) struct FileClipboard {
     local: Option<(ClipboardItem, Operation, Vec<PathBuf>)>,
+    #[cfg(windows)]
+    sequence: u32,
 }
 
 impl Global for FileClipboard {}
@@ -29,6 +31,28 @@ fn next_id() -> String {
 }
 
 impl FileClipboard {
+    fn cut_paths(&self) -> Option<&[PathBuf]> {
+        match &self.local {
+            Some((_, Operation::Cut, paths)) => Some(paths),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_cut(&self, path: &Path) -> bool {
+        self.cut_paths().is_some_and(|paths| {
+            let end = paths.partition_point(|p| p.as_path() <= path);
+            paths[..end].last().is_some_and(|p| path.starts_with(p))
+        })
+    }
+
+    pub(crate) fn cancel_cut(&mut self) -> bool {
+        if self.cut_paths().is_none() {
+            return false;
+        }
+        self.local = None;
+        true
+    }
+
     fn write(&mut self, operation: Operation, paths: Vec<PathBuf>) -> ClipboardItem {
         let paths = file_delete::roots(paths);
         let text = paths
@@ -70,11 +94,50 @@ impl FileClipboard {
     }
 }
 
+#[cfg(windows)]
+fn clipboard_sequence() -> u32 {
+    // SAFETY: this reads a counter and takes no handles or pointers.
+    unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+#[cfg(windows)]
+pub(super) fn can_paste(cx: &mut App) -> bool {
+    use windows_sys::Win32::System::{DataExchange::IsClipboardFormatAvailable, Ole::CF_HDROP};
+
+    // Opening the menu shouldn't decode a clipboard image.
+    FileClipboard::refresh(cx);
+    if cx
+        .try_global::<FileClipboard>()
+        .is_some_and(|files| files.local.is_some())
+    {
+        return true;
+    }
+    // SAFETY: CF_HDROP is a predefined format. No data is acquired here.
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.into()) != 0 }
+}
+
+#[cfg(not(windows))]
 pub(super) fn can_paste(cx: &mut App) -> bool {
     let item = cx.read_from_clipboard();
     cx.default_global::<FileClipboard>()
         .read(item.as_ref())
         .is_some()
+}
+
+impl FileClipboard {
+    pub(crate) fn refresh(cx: &mut App) {
+        let Some(files) = cx.try_global::<Self>() else {
+            return;
+        };
+        #[cfg(windows)]
+        if files.local.is_some() && files.sequence != clipboard_sequence() {
+            cx.global_mut::<Self>().local = None;
+        }
+        #[cfg(not(windows))]
+        if files.cut_paths().is_some() {
+            can_paste(cx);
+        }
+    }
 }
 
 impl Workspace {
@@ -97,13 +160,9 @@ impl Workspace {
         }
         let item = cx.default_global::<FileClipboard>().write(operation, paths);
         cx.write_to_clipboard(item);
-        if operation == Operation::Cut {
-            self.notify(
-                Level::Info,
-                "Paste in the destination folder to move the selection",
-                None,
-                cx,
-            );
+        #[cfg(windows)]
+        {
+            cx.global_mut::<FileClipboard>().sequence = clipboard_sequence();
         }
     }
 
@@ -116,6 +175,10 @@ impl Workspace {
         let folder = tree
             .selected_dir()
             .unwrap_or_else(|| tree.root_path().to_owned());
+        #[cfg(windows)]
+        if !can_paste(cx) {
+            return;
+        }
         let item = cx.read_from_clipboard();
         let Some((operation, paths)) = cx.default_global::<FileClipboard>().paste(item.as_ref())
         else {
@@ -355,6 +418,24 @@ mod tests {
                 Some((Operation::Copy, vec![path.clone()]))
             );
         }
+    }
+
+    #[test]
+    fn a_cancelled_cut_cannot_move_files_and_does_not_cancel_copy() {
+        let mut files = FileClipboard::default();
+        let paths = vec![PathBuf::from("src/item"), PathBuf::from("tests")];
+        let cut = files.write(Operation::Cut, paths.clone());
+        assert!(files.is_cut(Path::new("src/item")));
+        assert!(files.is_cut(Path::new("tests/sub/item")));
+        assert!(!files.is_cut(Path::new("src")));
+        assert!(!files.is_cut(Path::new("tests2")));
+        assert!(files.cancel_cut());
+        assert_eq!(files.paste(Some(&cut)), None);
+        assert!(!files.cancel_cut());
+        let copy = files.write(Operation::Copy, paths.clone());
+        assert!(!files.is_cut(Path::new("tests")));
+        assert!(!files.cancel_cut());
+        assert_eq!(files.paste(Some(&copy)), Some((Operation::Copy, paths)));
     }
 
     #[test]

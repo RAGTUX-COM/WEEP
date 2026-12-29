@@ -32,6 +32,7 @@ use crate::scrollbar::scrollbar;
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
+use crate::workspace::FileClipboard;
 use gpui::Entity;
 use gpui::{
     div, prelude::*, px, uniform_list, App, Context, ElementId, EventEmitter, FocusHandle,
@@ -323,6 +324,7 @@ pub struct FileTree {
     /// thread (`Workspace::refresh_git`).
     statuses: Arc<HashMap<PathBuf, Status>>,
     focus_handle: FocusHandle,
+    was_focused: bool,
     scroll: UniformListScrollHandle,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: (usize, usize),
@@ -535,6 +537,8 @@ fn tree_keys() -> impl IntoIterator<Item = gpui::KeyBinding> {
 
 impl FileTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<FileClipboard>(|_, cx| cx.notify())
+            .detach();
         let options = Options::from(&cx.global::<AppSettings>().settings, true);
         let name = root
             .file_name()
@@ -560,6 +564,7 @@ impl FileTree {
             renaming: None,
             statuses: Arc::default(),
             focus_handle: cx.focus_handle(),
+            was_focused: false,
             scroll: UniformListScrollHandle::new(),
             tui_grid: (0, 0),
             tui_bars: Default::default(),
@@ -1097,7 +1102,9 @@ impl FileTree {
             return;
         }
         if self.query.is_empty() {
-            cx.propagate();
+            if !cx.default_global::<FileClipboard>().cancel_cut() {
+                cx.propagate();
+            }
             return;
         }
         self.query.clear();
@@ -1483,12 +1490,17 @@ impl FileTree {
         &self,
         ix: usize,
         focused: bool,
-        theme: &Theme,
+        cx: &App,
         m: &Metrics,
         entity: &gpui::Entity<FileTree>,
         tui: Option<(Cell, usize, usize)>,
     ) -> gpui::Stateful<gpui::Div> {
         let row = &self.rows[ix];
+        let theme = cx.global::<Theme>();
+        let cut = tui.is_none()
+            && cx
+                .try_global::<FileClipboard>()
+                .is_some_and(|files| files.is_cut(&row.path));
         let selected = self.is_selected(ix);
         let highlighted = focused
             && self.options.navigation == KeyboardNavigation::Highlight
@@ -1645,6 +1657,7 @@ impl FileTree {
                             .size(px(m.icon_size))
                             .flex_shrink_0()
                             .mr(px(m.tree_icon_gap))
+                            .when(cut && not_renaming, |d| d.opacity(0.5))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1702,6 +1715,7 @@ impl FileTree {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_color(text_color)
+                                .when(cut, |d| d.opacity(0.5))
                                 .font_weight(if is_root && cfg!(target_os = "windows") {
                                     gpui::FontWeight::SEMIBOLD
                                 } else {
@@ -1969,7 +1983,7 @@ impl FileTree {
         let rows: Vec<gpui::AnyElement> = (top..total.min(top + visible))
             .map(|ix| {
                 let tui = Some((cell, inner_cols, ix - top));
-                self.render_row(ix, focused, &theme, &m, &entity, tui)
+                self.render_row(ix, focused, cx, &m, &entity, tui)
                     .into_any_element()
             })
             .collect();
@@ -2039,8 +2053,13 @@ pub fn reveal_rows(scroll: &mut RowScroll, row: Option<usize>, total: usize, vis
 impl Render for FileTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_options(cx);
+        let focused = self.focus_handle.is_focused(window);
+        if focused && !self.was_focused {
+            FileClipboard::refresh(cx);
+        }
+        self.was_focused = focused;
         // A search ends when the tree loses the focus.
-        if !self.query.is_empty() && !self.focus_handle.is_focused(window) {
+        if !self.query.is_empty() && !focused {
             self.query.clear();
         }
         if self
@@ -2059,10 +2078,8 @@ impl Render for FileTree {
         };
         let theme = cx.global::<Theme>().clone();
         let m = Metrics::for_file_tree(window, cx);
-        let focused = self.focus_handle.is_focused(window);
         let count = self.rows.len();
         let entity = cx.entity();
-        let theme_for_rows = theme.clone();
         let base = self.scroll.0.borrow().base_handle.clone();
         div()
             .key_context("FileTree")
@@ -2093,16 +2110,7 @@ impl Render for FileTree {
                             uniform_list("file-tree", count, move |range, _window, cx| {
                                 let this = entity.read(cx);
                                 range
-                                    .map(|ix| {
-                                        this.render_row(
-                                            ix,
-                                            focused,
-                                            &theme_for_rows,
-                                            &m,
-                                            &entity,
-                                            None,
-                                        )
-                                    })
+                                    .map(|ix| this.render_row(ix, focused, cx, &m, &entity, None))
                                     .collect()
                             })
                             .track_scroll(&self.scroll)

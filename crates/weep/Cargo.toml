@@ -78,7 +78,11 @@ gpui_platform.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_Ole",
+] }
 
 [build-dependencies]
 # The Windows icon and version resource (build.rs); the same crate gpui embeds its manifest with.
