@@ -46,7 +46,9 @@ impl Workspace {
         editor: Entity<EditorView>,
         cx: &mut Context<Self>,
     ) {
-        let name = editor.read(cx).document.read(cx).title();
+        let doc = editor.read(cx).document.read(cx);
+        let name = doc.title();
+        let generation = doc.disk_generation;
         let mut buttons = Change::ACTIONS
             .map(|change| DialogButton {
                 label: change.label().into(),
@@ -64,7 +66,7 @@ impl Workspace {
             cx,
             move |this, ix, cx| {
                 if let Some(&choice) = Change::ACTIONS.get(ix) {
-                    this.resolve_disk_change(&editor, choice, cx);
+                    this.resolve_disk_change(&editor, choice, generation, cx);
                 }
             },
         );
@@ -74,6 +76,7 @@ impl Workspace {
         &mut self,
         editor: &Entity<EditorView>,
         change: Change,
+        generation: u64,
         cx: &mut Context<Self>,
     ) {
         let document = editor.read(cx).document.clone();
@@ -95,6 +98,14 @@ impl Workspace {
                 self.open_diff_tab(view, cx);
             }
             Change::Overwrite => {
+                if doc.disk_generation != generation || doc.disk_changed() {
+                    self.notify_error(
+                        "File changed again",
+                        format!("Review {} again before overwriting it.", doc.title()),
+                        cx,
+                    );
+                    return;
+                }
                 self.unwritten.save_asked(document.entity_id());
                 if let Err(e) = editor.update(cx, |e, cx| e.save(cx)) {
                     self.file_error("save", &path, e.to_string(), cx);
@@ -117,9 +128,12 @@ impl Workspace {
         m: &Metrics,
         cx: &Context<Self>,
     ) -> Div {
+        let generation = editor.read(cx).document.read(cx).disk_generation;
         let activate = |change: Change| {
             let editor = editor.clone();
-            cx.listener(move |this, _, _, cx| this.resolve_disk_change(&editor, change, cx))
+            cx.listener(move |this, _, _, cx| {
+                this.resolve_disk_change(&editor, change, generation, cx)
+            })
         };
         if Skin::current(cx) == Skin::Tui {
             let cell = Cell::current(cx);
