@@ -202,6 +202,32 @@ mod tests {
     }
 
     #[test]
+    fn many_replacements_preserve_unchanged_rows_and_expand_tabs() {
+        let source = |value: &str| {
+            let row = format!("\tlet вес = {value};\n");
+            format!("{}\tconst x = 0;\n{}", row.repeat(250), row.repeat(251))
+        };
+        let rows = display(&source("before"), &source("after"), Skin::Fleet);
+        let start = "    let вес = ".len();
+        assert_eq!(rows.len(), 503);
+        for (i, row) in rows.iter().take(502).enumerate() {
+            let DiffRow::Pair {
+                look: Some(look), ..
+            } = row
+            else {
+                panic!("expected change at row {i}")
+            };
+            if i == 250 {
+                assert!(look.old_words.is_empty());
+                assert!(look.new_words.is_empty());
+            } else {
+                assert_eq!(look.old_words, [(start..start + 6, Tone::Modified)]);
+                assert_eq!(look.new_words, [(start..start + 5, Tone::Modified)]);
+            }
+        }
+    }
+
+    #[test]
     fn several_gaps_preserve_tabs_and_the_last_line() {
         let old = "\tмука 1\n\tсоль 2\n";
         let new = "вода\n\tмука 3\n\tсахар 7\n\tсоль 4\n";

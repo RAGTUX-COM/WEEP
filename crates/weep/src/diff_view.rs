@@ -18,7 +18,7 @@ use crate::actions::GitRevert;
 use crate::assets::{file_icon, icon};
 use crate::checkbox::{checkbox, CheckState};
 use crate::diff_words::{InlineWords, Tone, WordSpan};
-use crate::editor::{expanded_text, TextMetrics, ViewOptions};
+use crate::editor::{TextMetrics, ViewOptions};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
 use crate::git_tool::{status_glyph, status_mark, status_text_color, tui_list, GitEdit};
 use crate::keymap::hint_for;

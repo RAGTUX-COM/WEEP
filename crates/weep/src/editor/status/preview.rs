@@ -415,6 +415,23 @@ mod tests {
     }
 
     #[test]
+    fn many_replacements_only_mark_the_changed_word() {
+        let old = "\tlet вес = before;\n".repeat(501);
+        let new = "\tlet вес = after;\n".repeat(501);
+        let (preview, _) = layout(&old, &new, 0);
+        let start = "\tlet вес = ".len();
+        for (rows, word) in [
+            (&preview.detail.before, "before"),
+            (&preview.detail.after, "after"),
+        ] {
+            assert_eq!(rows.len(), 501);
+            for row in rows {
+                assert_eq!(row, &[(start..start + word.len(), Tone::Modified)]);
+            }
+        }
+    }
+
+    #[test]
     fn source_offsets_preserve_tabs_and_utf8_in_both_versions() {
         let (preview, _) = layout("\tслива\n", "\tяблоко\n", 0);
         assert_eq!(

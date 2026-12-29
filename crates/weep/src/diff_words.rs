@@ -49,7 +49,7 @@ pub(crate) fn paired_words(old: &[&str], new: &[&str]) -> (Vec<usize>, (InlineWo
     let mut matched = pairs.iter().copied().peekable();
     for (j, line) in long.iter().enumerate() {
         if matched.next_if_eq(&j).is_some() {
-            let (l, r) = word_spans(old[before.len()], new[after.len()]);
+            let (l, r) = line_words(old[before.len()], new[after.len()]);
             before.push(l);
             after.push(r);
         } else if added {
@@ -72,12 +72,58 @@ pub(crate) fn source_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWo
             .collect();
         return (rows.clone(), rows);
     }
+    if old.len() == new.len() {
+        let rows: Option<_> = old
+            .iter()
+            .zip(new)
+            .map(|(a, b)| replacements(a, b))
+            .collect();
+        if let Some(rows) = rows {
+            return rows;
+        }
+    }
     let (a, b) = (old.join("\n"), new.join("\n"));
     let (left, right) = word_spans(&a, &b);
+    let body = a.trim_matches(align::separator);
+    if old.len() == new.len()
+        && body.contains('\n')
+        && left.iter().any(|(r, _)| a[r.clone()].contains(body))
+    {
+        return old.iter().zip(new).map(|(a, b)| line_words(a, b)).unzip();
+    }
     let split = |text: &str, ranges: &[WordSpan]| {
         weep_git::words::line_segments(text, ranges, |w| &w.0, |w, _, part| Some((part, w.1)))
     };
     (split(&a, &left), split(&b, &right))
+}
+
+fn line_words(a: &str, b: &str) -> (Vec<WordSpan>, Vec<WordSpan>) {
+    replacements(a, b).unwrap_or_else(|| word_spans(a, b))
+}
+
+fn replacements(a: &str, b: &str) -> Option<(Vec<WordSpan>, Vec<WordSpan>)> {
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    let mut anchored = true;
+    let old = a.split_inclusive(align::separator);
+    let new = b.split_inclusive(align::separator);
+    for (x, y) in old.zip(new) {
+        if x == y {
+            anchored |= !x.starts_with(align::separator);
+        } else {
+            let p = x.trim_end_matches(align::separator).len();
+            let q = y.trim_end_matches(align::separator).len();
+            if !anchored || p == 0 || q == 0 || x[p..] != y[q..] {
+                return None;
+            }
+            left.push((i..i + p, Tone::Modified));
+            right.push((j..j + q, Tone::Modified));
+            anchored = false;
+        }
+        i += x.len();
+        j += y.len();
+    }
+    (i == a.len() && j == b.len()).then_some((left, right))
 }
 
 fn word_spans(a: &str, b: &str) -> (Vec<WordSpan>, Vec<WordSpan>) {
@@ -246,6 +292,37 @@ mod tests {
             span: Span { left, right },
             top,
             bottom: top + 28.,
+        }
+    }
+
+    #[test]
+    fn replacing_repeated_words_keeps_the_next_occurrences() {
+        let (old, new) = source_words(&["a a and b b"], &["x a and y b"]);
+        assert_eq!(old[0], [(0..1, Tone::Modified), (8..9, Tone::Modified)]);
+        assert_eq!(new[0], old[0]);
+        let (old, new) = source_words(&["red + green"], &["blue + lime"]);
+        assert_eq!(old[0], [(0..11, Tone::Modified)]);
+        assert_eq!(new[0], old[0]);
+    }
+
+    #[test]
+    fn wrapping_arguments_does_not_mark_the_name_as_replaced() {
+        let (old, new) = source_words(
+            &["let total = add(foo,", "    bar);"],
+            &["let total = add(", "    foo, bar);"],
+        );
+        assert_eq!(old[0], [(16..16, Tone::Deleted), (20..20, Tone::Deleted)]);
+        assert_eq!(new[1], [(0..4, Tone::Added), (8..8, Tone::Added)]);
+    }
+
+    #[test]
+    fn a_changed_indent_does_not_hide_matching_words_in_large_blocks() {
+        let old = ["\t// let вес = before;"; 501];
+        let new = ["  // let вес = after;"; 501];
+        let (left, right) = source_words(&old, &new);
+        for (a, b) in left.iter().zip(right) {
+            assert_eq!(a, &[(0..1, Tone::Modified), (17..23, Tone::Modified)]);
+            assert_eq!(b, [(0..2, Tone::Modified), (18..23, Tone::Modified)]);
         }
     }
 

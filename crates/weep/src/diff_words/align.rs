@@ -1,8 +1,9 @@
+pub(super) fn separator(c: char) -> bool {
+    !c.is_alphanumeric() && c != '_'
+}
+
 fn words(text: &str) -> Vec<&str> {
-    let mut parts: Vec<_> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut parts: Vec<_> = text.split(separator).filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {
         parts.push(text.trim());
     }
