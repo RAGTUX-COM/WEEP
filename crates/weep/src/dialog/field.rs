@@ -129,13 +129,13 @@ impl ConfirmDialog {
         Some(
             div()
                 .mt(px(m.dialog_title_gap))
+                .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .child(
-                    div()
+                    wrapped(field.label.clone(), None)
                         .line_height(px(m.dialog_message_line))
-                        .font_weight(crate::theme::UI_LABEL_WEIGHT)
-                        .child(field.label.clone()),
+                        .font_weight(crate::theme::UI_LABEL_WEIGHT),
                 )
                 .child(
                     div()

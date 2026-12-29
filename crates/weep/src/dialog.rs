@@ -15,8 +15,13 @@
 mod field;
 pub(crate) use field::dropdown_box;
 
-use crate::actions::{PopupBackTab, PopupCancel, PopupConfirm, PopupLeft, PopupRight, PopupTab};
+use crate::actions::{
+    PopupBackTab, PopupCancel, PopupConfirm, PopupLeft, PopupPageDown, PopupPageUp, PopupRight,
+    PopupTab,
+};
 use crate::input::{InputEvent, TextInput};
+use crate::label::wrapped;
+use crate::list::Move;
 use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, App, BoxShadow, Context, ElementId, Entity, EventEmitter,
@@ -115,6 +120,7 @@ pub enum DialogEvent {
 pub struct ConfirmDialog {
     title: SharedString,
     message: Option<SharedString>,
+    scroll: gpui::ScrollHandle,
     buttons: Vec<DialogButton>,
     focused: usize,
     /// What Tab has the keys on: a button (then `focused`), the cross or
@@ -146,6 +152,7 @@ impl ConfirmDialog {
         ConfirmDialog {
             title: title.into(),
             message,
+            scroll: gpui::ScrollHandle::new(),
             buttons,
             focused: 0,
             at: Stop::Button(0),
@@ -604,6 +611,52 @@ impl ConfirmDialog {
     }
 }
 
+fn dialog_top(height: f32, m: &Metrics) -> f32 {
+    let content = 2. * (m.dialog_pad + m.dialog_title_line + 1.)
+        + m.dialog_title_gap
+        + m.dialog_message_line
+        + m.dialog_buttons_gap
+        + m.button_height;
+    ((height - content) / 2.).clamp(m.island_margin, m.dialog_top)
+}
+
+impl ConfirmDialog {
+    fn body(&self, theme: &Theme, m: &Metrics) -> gpui::Div {
+        let list = div()
+            .id("dialog-body")
+            .pr(px(m.menu_scrollbar_inset + m.menu_scrollbar_thumb))
+            .flex()
+            .flex_col()
+            .child(
+                wrapped(self.title.clone(), None)
+                    .flex_shrink_0()
+                    .line_height(px(m.dialog_title_line))
+                    .text_size(px(m.dialog_title_font)),
+            )
+            .children(self.message.clone().map(|message| {
+                wrapped(message, None)
+                    .flex_shrink_0()
+                    .mt(px(m.dialog_title_gap))
+                    .line_height(px(m.dialog_message_line))
+            }));
+        crate::scrollbar::scrolling_list(list, &self.scroll)
+            .child(crate::scrollbar::menu_scrollbar(
+                "dialog-scrollbar",
+                &self.scroll,
+                theme,
+                m,
+            ))
+            .when(self.field.is_none(), |body| {
+                body.mr(px(m.dialog_close_box + m.dialog_button_gap))
+            })
+    }
+
+    fn page(&self, direction: Move, window: &mut Window, cx: &mut App) {
+        let line = cx.global::<Metrics>().dialog_message_line;
+        crate::list::scroll_handle(self.scroll.clone(), line)(direction, window, cx);
+    }
+}
+
 impl Render for ConfirmDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The keys of a dialog with a field are the field's. A click beside
@@ -623,6 +676,11 @@ impl Render for ConfirmDialog {
             m = m.windows_field_dialog(window.scale_factor());
         }
         let entity = cx.entity();
+        let viewport = window.viewport_size();
+        let top = px(dialog_top(viewport.height.into(), &m));
+        let margin = px(m.island_margin);
+        let width = px(m.dialog_width).min((viewport.width - margin * 2.).max(px(0.)));
+        let height = (viewport.height - top - margin).max(px(0.));
         // Cancel first, the action last: the callers' list reversed.
         let buttons = self.buttons.iter().enumerate().rev().map(|(ix, b)| {
             let entity = entity.clone();
@@ -687,13 +745,20 @@ impl Render for ConfirmDialog {
                 .flex()
                 .items_start()
                 .justify_center()
-                .pt(px(m.dialog_top))
+                .pt(top)
+                .on_action(cx.listener(|this, _: &PopupPageUp, window, cx| {
+                    this.page(Move::PageUp, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PopupPageDown, window, cx| {
+                    this.page(Move::PageDown, window, cx)
+                }))
                 .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .child(
                     div()
                         .relative()
-                        .w(px(m.dialog_width))
+                        .w(width)
+                        .max_h(height)
                         .p(px(m.dialog_pad))
                         .flex()
                         .flex_col()
@@ -708,31 +773,16 @@ impl Render for ConfirmDialog {
                             spread_radius: px(0.),
                             inset: false,
                         }])
-                        .child(
-                            div()
-                                .h(px(m.dialog_title_line))
-                                .flex()
-                                .items_center()
-                                .when(self.field.is_none(), |title| {
-                                    title.pr(px(m.dialog_close_box))
-                                })
-                                .text_size(px(m.dialog_title_font))
-                                .child(self.title.clone()),
-                        )
+                        .child(self.body(&theme, &m))
                         .when(self.field.is_none(), |dialog| dialog.child(close))
-                        .children(self.message.clone().map(|message| {
-                            div()
-                                .mt(px(m.dialog_title_gap))
-                                .line_height(px(m.dialog_message_line))
-                                .child(message)
-                        }))
                         .children(self.render_field(&theme, &m, window, cx))
                         .children(self.check.clone().map(|(label, on)| {
                             let entity = entity.clone();
                             div()
                                 .id("dialog-check")
                                 .mt(px(m.dialog_check_top))
-                                .h(px(m.dialog_check_row))
+                                .min_h(px(m.dialog_check_row))
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(m.dialog_check_gap))
@@ -747,12 +797,14 @@ impl Render for ConfirmDialog {
                                     &theme,
                                     &m,
                                 ))
-                                .child(label)
+                                .child(wrapped(label, None).line_height(px(m.dialog_check_row)))
                         }))
                         .child(
                             div()
                                 .mt(px(m.dialog_buttons_gap))
+                                .flex_shrink_0()
                                 .flex()
+                                .flex_wrap()
                                 .justify_end()
                                 .gap(px(m.dialog_button_gap))
                                 .children(buttons),
@@ -766,6 +818,17 @@ impl Render for ConfirmDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_windows_give_the_dialog_space_above_the_buttons() {
+        for zoom in [0.8, 1., 1.15, 1.55, 2.] {
+            let m = Metrics::at(zoom);
+            assert_eq!(dialog_top(900., &m), m.dialog_top);
+            let short = 2. * m.dialog_pad + 2. * m.island_margin + m.button_height;
+            assert_eq!(dialog_top(short, &m), m.island_margin);
+            assert!(dialog_top(180. * zoom, &m) < m.dialog_top);
+        }
+    }
 
     #[test]
     fn tui_can_render_a_dangerous_action_in_the_push_confirmation() {
