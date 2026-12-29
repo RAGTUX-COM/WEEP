@@ -682,15 +682,16 @@ impl Workspace {
         self.open_menu(entries, position, None, cx);
     }
 
-    /// `terminal/select-default-profile`: the Settings tool at its Terminal group.
     pub(super) fn terminal_select_default_profile(
         &mut self,
         _: &TerminalSelectDefaultProfile,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings_tab(window, cx)
-            .update(cx, |view, cx| view.show_group("Terminal", cx));
+        let handle = self
+            .settings_tab(window, cx)
+            .update(cx, |view, cx| view.select_terminal_profile(cx));
+        self.focus_later(handle, cx);
     }
 
     /// `terminal/edit-profiles`: `settings.json`, where `terminal.profiles` lives.

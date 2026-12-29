@@ -1149,8 +1149,6 @@ impl SettingsView {
         }
     }
 
-    /// Scrolls to the group titled `title` (`terminal/select-default-profile`
-    /// lands on Tools > Terminal).
     pub fn show_group(&mut self, title: &str, cx: &mut Context<Self>) {
         if let Some((scope, row)) = self.scope.group(title) {
             self.set_scope(scope, cx);
@@ -1159,6 +1157,20 @@ impl SettingsView {
             self.select(row, cx);
             self.reveal_tree_cursor();
         }
+    }
+
+    pub fn select_terminal_profile(&mut self, cx: &mut Context<Self>) -> FocusHandle {
+        let item = &crate::settings_schema::TERMINAL_PROFILE;
+        self.set_scope(Scope::Global, cx);
+        self.search
+            .update(cx, |input, cx| input.set_text_at_end(item.label, cx));
+        self.query = item.label.into();
+        self.select_first_match(cx);
+        self.collapsed.remove(&self.selected.section());
+        let handle = self.control_stop(item.key, cx);
+        crate::focus_cycle::request_reveal(&handle);
+        self.toggle_dropdown(item, cx);
+        handle
     }
 
     pub fn show_section(&mut self, title: &str, cx: &mut Context<Self>) {
@@ -4402,6 +4414,22 @@ mod tests {
             assert_eq!(scope, Scope::Global);
             assert_eq!(scope.sections()[s].groups[g].title, Some(title));
         }
+    }
+
+    #[test]
+    fn select_default_profile_leaves_only_the_terminal_picker_in_settings() {
+        let query = crate::settings_schema::TERMINAL_PROFILE.label;
+        let mut keys = Vec::new();
+        for section in global_sections() {
+            for group in section.groups {
+                for item in group.items {
+                    if found(query, section.title, group.title, item.label) {
+                        keys.push(item.key);
+                    }
+                }
+            }
+        }
+        assert_eq!(keys, ["terminal.profile.default"]);
     }
 
     #[test]

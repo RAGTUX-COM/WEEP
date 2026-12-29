@@ -344,6 +344,13 @@ const DEFAULT_PROFILE: &str = "\"system\"";
 #[cfg(windows)]
 const DEFAULT_PROFILE: &str = "\"pwsh\"";
 
+pub(crate) const TERMINAL_PROFILE: Item = item(
+    "Default profile",
+    "terminal.profile.default",
+    Kind::TerminalProfile,
+    DEFAULT_PROFILE,
+);
+
 /// The web pack's step 2: Fleet's "On reformat" group (Tools), in the
 /// workspace scope only, as Fleet shows it. Its keys from
 /// `documentation.yaml`, its labels, values, descriptions and sub-headings
@@ -1095,12 +1102,7 @@ pub const SECTIONS: &[Section] = &[
                         "python.terminal.activateVirtualEnv",
                         "true",
                     ),
-                    item(
-                        "Default profile",
-                        "terminal.profile.default",
-                        Kind::TerminalProfile,
-                        DEFAULT_PROFILE,
-                    ),
+                    TERMINAL_PROFILE,
                     item("Terminal profiles", "terminal.profiles", Kind::Link, "[]"),
                     // WEEP's own, after Fleet's rows (M13).
                     described(
