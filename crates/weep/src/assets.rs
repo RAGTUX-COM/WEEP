@@ -479,6 +479,10 @@ const fn colour(path: &'static str, dark: bool) -> ColourIcon {
 /// file's lines, WEEP's own outlines) are one shape in one fill and stay
 /// masks in the caller's colour, as Fleet's grey gear and lines do.
 pub static COLOUR_ICONS: &[ColourIcon] = &[
+    colour("expui/status/info", false),
+    colour("expui/status/warning", false),
+    colour("expui/status/error", false),
+    colour("expui/status/success", false),
     colour("expui/fileTypes/toml", true),
     colour("expui/fileTypes/json", true),
     colour("expui/fileTypes/markdown", true),
@@ -804,6 +808,17 @@ mod tests {
         // Rust's gear and the text lines are masks, as Fleet's grey ones.
         for mask in ["expui/language/rust", TEXT_FILE_ICON, "weep/file-react"] {
             assert!(COLOUR_ICONS.iter().all(|c| c.path != mask), "{mask}");
+        }
+    }
+
+    #[test]
+    fn status_symbols_keep_the_white_glyph_over_their_fill() {
+        for name in ["info", "warning", "error", "success"] {
+            let path = format!("expui/status/{name}");
+            assert!(
+                matches!(icon(&path, 16., gpui::black()), Icon::Colour(_)),
+                "{path}"
+            );
         }
     }
 
