@@ -31,6 +31,7 @@ use crate::checkbox::{checkbox, CheckState};
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
+use crate::label::fitted;
 use crate::menu::MenuEntry;
 use crate::rust_tools::{ToolEvent, ToolShell};
 use crate::skin::{self, Cell, RowScroll, Skin};
@@ -38,7 +39,7 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable,
-    Hsla, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle, SharedString, Window,
+    Hsla, MouseButton, MouseDownEvent, Render, ScrollHandle, SharedString, Window,
 };
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -556,7 +557,7 @@ impl CargoTool {
 
     /// The "⋯" menu: the presets of the selected row's project, and
     /// Refresh.
-    fn more_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn more_menu(&mut self, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         let entity = cx.entity();
         let project = self
             .rows()
@@ -669,9 +670,87 @@ impl Render for CargoTool {
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(rows, window, cx)
         } else {
-            self.render_fleet(rows, window, cx)
+            let tool = cx.entity();
+            gpui::container_query(move |size, window, cx| {
+                tool.update(cx, |this, cx| {
+                    this.render_fleet(rows, size.width.into(), window, cx)
+                })
+            })
+            .size_full()
+            .into_any_element()
         };
         root.child(body)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowButton {
+    Launch(ActionKind),
+    Menu,
+}
+
+struct RowLayout {
+    indent: f32,
+    buttons: Vec<RowButton>,
+    note: bool,
+    tip: Option<String>,
+}
+
+impl Row {
+    fn fit(&self, width: f32, m: &Metrics, measure: impl Fn(&str) -> f32) -> RowLayout {
+        let node = &self.node;
+        let mut buttons = Vec::new();
+        if node.primary().is_some_and(|a| a.kind == ActionKind::Run) {
+            buttons.push(RowButton::Launch(ActionKind::Run));
+        }
+        if node.action(ActionKind::Debug).is_some() {
+            buttons.push(RowButton::Launch(ActionKind::Debug));
+        }
+        let gap = m.debug_chevron_gap;
+        let slot = m.icon_size + gap;
+        let mut room = width - 2. * m.panel_pad_x - m.debug_row_pad - m.git_checkbox_right;
+        if self.open.is_some() {
+            room -= slot;
+        }
+        if node.check.is_some() || node.icon.is_some() {
+            room -= slot;
+        }
+        let name = measure(&node.label);
+        let minimum_name = name.min(3. * m.ui_font_size);
+        if !buttons.is_empty() {
+            room -= gap;
+            if buttons.len() == 2 && room < minimum_name + 2. * m.debug_toolbar_button {
+                buttons = vec![RowButton::Menu];
+            }
+            room -= buttons.len() as f32 * m.debug_toolbar_button;
+        }
+        let mut indent = (self.depth as f32 * m.tree_indent).min((room - minimum_name).max(0.));
+        if self.open.is_none() && indent + slot + name <= room {
+            indent += slot;
+        }
+        let after = room - indent - name;
+        let note = !node.note.is_empty() && after > gap;
+        let cut = after < 0. || (!node.note.is_empty() && after < gap + measure(&node.note));
+        let tip = if cut {
+            let title = if node.note.is_empty() {
+                node.label.clone()
+            } else {
+                format!("{}  {}", node.label, node.note)
+            };
+            Some(match (&node.tip, &node.file) {
+                (Some(tip), _) => format!("{title}\n{tip}"),
+                (_, Some(file)) => format!("{title}\n{}", file.display()),
+                _ => title,
+            })
+        } else {
+            node.tip.clone()
+        };
+        RowLayout {
+            indent,
+            buttons,
+            note,
+            tip,
+        }
     }
 }
 
@@ -688,6 +767,7 @@ impl CargoTool {
     fn render_fleet(
         &mut self,
         rows: Vec<Row>,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -700,23 +780,27 @@ impl CargoTool {
             self.reveal = false;
             self.scroll.scroll_to_item(self.selected);
         }
-        let count = self.count();
+        let count = self.count().to_string();
         let words = self.words();
+        let measure = |text: &str| theme.ui_text_width(text, window).ceil();
+        let tools = width
+            - 2. * m.panel_pad_x
+            - m.debug_section_pad_x
+            - measure(&words.units)
+            - m.breakpoints_count_gap
+            - measure(&count);
+        let button_size = if tools >= 2. * m.run_tool_button {
+            m.run_tool_button
+        } else {
+            m.debug_toolbar_button
+        };
         let tool_button = |id: &'static str, path: &'static str, tip: &'static str| {
-            div()
-                .id(id)
-                .size(px(m.run_tool_button))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(m.button_radius))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.ghost_hovered))
+            crate::toolbar::inline_button(id, path, &theme, &m)
+                .size(px(button_size))
                 .tooltip(Tooltip::text(tip))
-                .child(icon(path, m.icon_size, theme.icon_primary))
         };
         let more = entity.clone();
+        let options = crate::list::Anchor::default();
         let header = div()
             .flex_shrink_0()
             .h(px(m.breakpoints_header))
@@ -725,29 +809,38 @@ impl CargoTool {
             .pl(px(m.debug_section_pad_x))
             .flex()
             .items_center()
-            .child(section_title(fixed(&words.units), &theme))
+            .child(
+                section_title(fixed(&words.units), &theme)
+                    .id("cargo-units")
+                    .tooltip(Tooltip::text(format!("{} {count}", words.units))),
+            )
             .child(
                 div()
+                    .flex_shrink_0()
                     .ml(px(m.breakpoints_count_gap))
                     .text_color(theme.text_secondary)
-                    .child(SharedString::from(count.to_string())),
+                    .child(SharedString::from(count)),
             )
             .child(div().flex_1())
-            .child(
-                tool_button("cargo-refresh", "expui/run/rerun", "Refresh")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(BuildEvent::Refresh))),
-            )
+            .when(tools >= 2. * button_size, |d| {
+                d.child(
+                    tool_button("cargo-refresh", "expui/run/rerun", "Refresh")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(BuildEvent::Refresh))),
+                )
+            })
             .child(
                 tool_button(
                     "cargo-more",
                     "expui/general/moreHorizontal",
                     fixed(&words.options),
                 )
+                .relative()
+                .child(options.child())
                 .on_mouse_down(
                     MouseButton::Left,
                     move |e: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        let at = e.position;
+                        let at = options.menu(e.position);
                         more.update(cx, |this, cx| this.more_menu(at, cx));
                     },
                 ),
@@ -769,8 +862,7 @@ impl CargoTool {
         let mut children: Vec<AnyElement> = Vec::new();
         for (ix, row) in rows.iter().enumerate() {
             let selected = ix == selected_ix;
-            let (label, note) = (row.node.label.clone(), row.node.note.clone());
-            let indent = row.depth as f32 * m.tree_indent;
+            let layout = row.fit(width, &m, measure);
             let click = entity.clone();
             let menu = entity.clone();
             let row_words = self
@@ -790,16 +882,11 @@ impl CargoTool {
                     theme.icon_primary,
                 ))
             };
-            let spacer = || div().size(px(m.icon_size)).flex_shrink_0();
             let mut lead: Vec<AnyElement> = Vec::new();
-            let mut trail: Vec<AnyElement> = Vec::new();
             let mut label_color = theme.list_text;
-            // A fold's chevron, else the chevron's room; then the check
-            // box, else the node's icon.
-            lead.push(match row.open {
-                Some(open) => chevron(open).into_any_element(),
-                None => spacer().into_any_element(),
-            });
+            if let Some(open) = row.open {
+                lead.push(chevron(open).into_any_element());
+            }
             if let Some(check) = row.node.check {
                 let state = if check.on {
                     CheckState::All
@@ -846,7 +933,7 @@ impl CargoTool {
             let button = |id: &'static str, path: &'static str, color: Hsla, tip: &'static str| {
                 div()
                     .id(ElementId::NamedInteger(id.into(), ix as u64))
-                    .size(px(m.icon_size + 4. * m.zoom))
+                    .size(px(m.debug_toolbar_button))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -857,40 +944,45 @@ impl CargoTool {
                     .tooltip(Tooltip::text(tip))
                     .child(icon(path, m.icon_size, color))
             };
-            let runs = row
-                .node
-                .primary()
-                .is_some_and(|a| a.kind == ActionKind::Run);
-            if runs {
-                let (e, r) = (entity.clone(), row.clone());
-                trail.push(
-                    button("cargo-run", "weep/run-gutter", theme.icon_green, "Run")
-                        .on_click(move |_, _, cx| {
+            let has_buttons = !layout.buttons.is_empty();
+            let trail = layout.buttons.into_iter().map(|action| match action {
+                RowButton::Launch(kind) => {
+                    let (id, path, tip) = match kind {
+                        ActionKind::Run => ("cargo-run", "weep/run-gutter", "Run"),
+                        ActionKind::Debug => ("cargo-debug", "expui/run/debug", "Debug"),
+                    };
+                    let r = row.clone();
+                    button(id, path, theme.icon_green, tip).on_click(cx.listener(
+                        move |this, _, _, cx| {
                             cx.stop_propagation();
-                            e.update(cx, |this, cx| this.launch(&r, ActionKind::Run, cx));
-                        })
-                        .into_any_element(),
-                );
-            }
-            if row.node.action(ActionKind::Debug).is_some() {
-                let (e, r) = (entity.clone(), row.clone());
-                trail.push(
-                    button("cargo-debug", "expui/run/debug", theme.icon_green, "Debug")
-                        .on_click(move |_, _, cx| {
+                            this.launch(&r, kind, cx);
+                        },
+                    ))
+                }
+                RowButton::Menu => {
+                    let at = crate::list::Anchor::default();
+                    button(
+                        "cargo-actions",
+                        "expui/general/moreHorizontal",
+                        theme.icon_primary,
+                        "Target Actions",
+                    )
+                    .relative()
+                    .child(at.child())
+                    .on_click(cx.listener(
+                        move |this, e: &gpui::ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            e.update(cx, |this, cx| this.launch(&r, ActionKind::Debug, cx));
-                        })
-                        .into_any_element(),
-                );
-            }
-            let tip: Option<String> = row.node.tip.clone();
-            let group: SharedString = format!("cargo-row-{ix}").into();
+                            this.row_menu(ix, at.menu(e.position()), cx);
+                        },
+                    ))
+                }
+            });
             let el = div()
                 .id(ElementId::NamedInteger("cargo-row".into(), ix as u64))
                 .h(px(m.tree_row_height))
                 .flex_shrink_0()
                 .py(px(m.tree_row_inset))
-                .group(group.clone())
+                .group("cargo-row")
                 .on_click(move |e, window, cx| {
                     let count = e.click_count();
                     click.update(cx, |this, cx| this.click(ix, count, window, cx));
@@ -900,11 +992,11 @@ impl CargoTool {
                     menu.update(cx, |this, cx| this.row_menu(ix, at, cx));
                 })
                 .when(selected, |d| d.child(anchor.child()))
-                .when_some(tip, |d, t| d.tooltip(Tooltip::text(t)))
+                .when_some(layout.tip, |d, t| d.tooltip(Tooltip::text(t)))
                 .child(
                     div()
                         .size_full()
-                        .pl(px(m.debug_row_pad + indent))
+                        .pl(px(m.debug_row_pad + layout.indent))
                         .pr(px(m.git_checkbox_right))
                         .flex()
                         .items_center()
@@ -919,27 +1011,33 @@ impl CargoTool {
                         .children(lead)
                         .child(
                             div()
-                                .flex_shrink_0()
-                                .text_color(label_color)
-                                .child(SharedString::from(label)),
-                        )
-                        .child(
-                            div()
                                 .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .text_color(theme.list_text_secondary)
-                                .child(SharedString::from(note)),
+                                .overflow_hidden()
+                                .when(!layout.note, |d| d.flex_1())
+                                .text_color(label_color)
+                                .child(fitted(row.node.label.clone()).middle()),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_shrink_0()
-                                .when(!selected, |d| {
-                                    d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.))
-                                })
-                                .children(trail),
-                        ),
+                        .when(layout.note, |d| {
+                            d.child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .text_color(theme.list_text_secondary)
+                                    .child(fitted(row.node.note.clone()).vanishing()),
+                            )
+                        })
+                        .when(has_buttons, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .when(!selected, |d| {
+                                        d.invisible().group_hover("cargo-row", |s| s.visible())
+                                    })
+                                    .children(trail),
+                            )
+                        }),
                 );
             children.push(el.into_any_element());
         }
@@ -1332,6 +1430,54 @@ mod tests {
         rows.iter()
             .map(|r| (r.depth, r.node.label.as_str(), r.node.note.as_str()))
             .collect()
+    }
+
+    #[test]
+    fn a_zoomed_target_keeps_its_name_and_both_actions_inside_the_panel() {
+        let mut target = cargo_rows(&[fold("/w", "p/app")]).remove(2);
+        target.node.label = "orchard_notes".into();
+        for (width, zoom) in [(258., 2.), (397., 2.), (313., 1.55)] {
+            let m = Metrics::at(zoom);
+            let layout = target.fit(width, &m, |s| s.len() as f32 * 7. * zoom);
+            assert_eq!(
+                layout.buttons,
+                [
+                    RowButton::Launch(ActionKind::Run),
+                    RowButton::Launch(ActionKind::Debug),
+                ]
+            );
+            let name_left =
+                m.panel_pad_x + m.debug_row_pad + layout.indent + m.icon_size + m.debug_chevron_gap;
+            let run_left =
+                width - m.panel_pad_x - m.git_checkbox_right - 2. * m.debug_toolbar_button;
+            assert!(run_left - name_left - m.debug_chevron_gap >= 3. * m.ui_font_size);
+            assert_eq!(
+                layout.tip.as_deref(),
+                Some("orchard_notes  bin\napp/src/main.rs")
+            );
+        }
+        let wide = target.fit(520., &Metrics::at(2.), |s| s.len() as f32 * 14.);
+        assert!(wide.note);
+        assert_eq!(wide.tip, target.node.tip);
+    }
+
+    #[test]
+    fn only_a_pair_that_cannot_fit_needs_the_target_menu() {
+        let rows = cargo_rows(&[fold("/w", "p/app")]);
+        let m = Metrics::at(2.);
+        let fit = |row: &Row| row.fit(200., &m, |s| s.len() as f32 * 14.);
+        assert_eq!(fit(&rows[2]).buttons, [RowButton::Menu]);
+        assert_eq!(fit(&rows[1]).buttons, [RowButton::Launch(ActionKind::Run)]);
+        assert!(fit(&rows[0]).buttons.is_empty());
+    }
+
+    #[test]
+    fn a_narrow_feature_still_explains_why_it_is_locked() {
+        let rows = cargo_rows(&[fold("/w", "p/core"), fold("/w", "f/core")]);
+        let feature = rows.iter().find(|r| r.node.label == "fancy").unwrap();
+        let layout = feature.fit(205., &Metrics::at(2.), |s| s.len() as f32 * 14.);
+        assert!(!layout.note);
+        assert_eq!(layout.tip.as_deref(), Some("fancy  listed by default"));
     }
 
     #[test]
