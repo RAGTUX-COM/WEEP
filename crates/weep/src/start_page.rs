@@ -436,7 +436,7 @@ impl StartPage {
                 move |_, cx| {
                     let root = root.clone();
                     page.update(cx, |this, cx| {
-                        Layout::forget(&root);
+                        Layout::remove_recent(&root);
                         this.workspaces.retain(|w| *w != root);
                         this.selected = 0;
                         cx.notify();

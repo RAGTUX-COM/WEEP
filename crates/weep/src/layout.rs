@@ -744,12 +744,13 @@ impl Layout {
         }
     }
 
-    /// M10: "Remove from Recents" on the startup page: the root's entry
-    /// goes, and with it what the workspace was left with.
-    pub fn forget(root: &Path) {
+    pub fn remove_recent(root: &Path) {
         let Some(path) = Self::file() else { return };
         let mut all = Self::read_all();
-        if all.remove(&root.display().to_string()).is_some() {
+        if all
+            .get_mut(&root.display().to_string())
+            .is_some_and(remove_opened)
+        {
             Self::write_all(&path, all);
         }
     }
@@ -812,13 +813,16 @@ fn recent_roots(all: &Map<String, Value>) -> Vec<PathBuf> {
     roots.into_iter().map(|(_, p)| p).collect()
 }
 
-/// Takes every entry's `opened` stamp away; whether one was there.
+fn remove_opened(entry: &mut Value) -> bool {
+    entry
+        .as_object_mut()
+        .is_some_and(|fields| fields.remove("opened").is_some())
+}
+
 fn forget_opened(all: &mut Map<String, Value>) -> bool {
     let mut changed = false;
     for entry in all.values_mut() {
-        if let Some(entry) = entry.as_object_mut() {
-            changed |= entry.remove("opened").is_some();
-        }
+        changed |= remove_opened(entry);
     }
     changed
 }
@@ -835,6 +839,20 @@ fn workspace_name_of(entry: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_from_recents_keeps_the_workspace_and_its_neighbours() {
+        let saved =
+            json!({"workspaceName":"Personal","breakpoints":[{"line":8}],"left":{"size":210}});
+        let mut all = Map::new();
+        all.insert("/a".into(), saved.clone());
+        all["/a"]["opened"] = json!(5);
+        all.insert("/b".into(), json!({"opened": 4}));
+        assert!(all.get_mut("/a").is_some_and(remove_opened));
+        assert_eq!(recent_roots(&all), [PathBuf::from("/b")]);
+        assert_eq!(all["/a"], saved);
+        assert!(!all.get_mut("/a").is_some_and(remove_opened));
+    }
 
     #[test]
     fn clearing_the_recents_keeps_the_entries() {
