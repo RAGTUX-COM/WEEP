@@ -364,6 +364,12 @@ impl SmartState {
         self.completion.as_ref()?.selected_item()
     }
 
+    fn clear_empty_completion(&mut self) {
+        if self.selected_completion().is_none() {
+            self.completion = None;
+        }
+    }
+
     /// A popup up that Escape closes (vim mode lets it have the named keys).
     pub(super) fn any_popup(&self) -> bool {
         self.selected_completion().is_some()
@@ -683,9 +689,7 @@ impl EditorView {
                 popup.selected = ix;
             }
         }
-        if self.smart.selected_completion().is_none() {
-            self.smart.completion = None;
-        }
+        self.smart.clear_empty_completion();
         cx.notify();
     }
 
@@ -3560,6 +3564,10 @@ mod completion_scroll_tests {
                 positions: vec![0],
             });
             assert!(smart.any_popup());
+            smart.completion.as_mut().unwrap().filtered.clear();
+            smart.clear_empty_completion();
+            assert!(!smart.any_popup());
+            assert_eq!(smart.completion.is_some(), is_incomplete);
         }
     }
 
