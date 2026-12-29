@@ -46,6 +46,7 @@ struct Filtered {
     positions: Vec<usize>,
 }
 
+#[derive(Default)]
 pub struct CompletionPopup {
     /// Which popup this is (`SmartState::completion_serial`): an item's
     /// resolved documentation goes only to the popup it was asked for.
@@ -3455,7 +3456,33 @@ mod colour_item_tests {
 
 #[cfg(test)]
 mod completion_scroll_tests {
-    use super::completion_top;
+    use super::*;
+
+    #[test]
+    fn no_matching_completion_leaves_the_keys_to_the_editor() {
+        for is_incomplete in [false, true] {
+            let mut smart = SmartState {
+                completion: Some(CompletionPopup {
+                    candidates: vec![Candidate {
+                        item: CompletionItem::new_simple("function".into(), "fn".into()),
+                        server: None,
+                        replace: None,
+                        additional: Vec::new(),
+                    }],
+                    is_incomplete,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(!smart.any_popup());
+            smart.completion.as_mut().unwrap().filtered.push(Filtered {
+                ix: 0,
+                score: 1,
+                positions: vec![0],
+            });
+            assert!(smart.any_popup());
+        }
+    }
 
     #[test]
     fn the_rows_follow_a_moved_selection_and_stay_where_they_were_scrolled() {
