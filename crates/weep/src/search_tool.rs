@@ -45,7 +45,12 @@ pub(crate) struct SearchSeed {
 }
 
 /// Fleet's words (`search-tool-fleet-*`).
-const PLACEHOLDER: &str = "Search (Alt+Up for history)";
+pub(crate) fn query_placeholder(cx: &App) -> SharedString {
+    match crate::keymap::hint_for(cx, "go-to-prev-history-item") {
+        Some(key) => format!("Search ({key} for history)").into(),
+        None => "Search".into(),
+    }
+}
 const EMPTY_QUERY: &str = "Type a search query to find text in files";
 const NOTHING_FOUND: &str = "Nothing found";
 
@@ -147,16 +152,17 @@ impl SearchTool {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut field = |placeholder| {
+        let hint = query_placeholder(cx);
+        let mut field = |placeholder: SharedString| {
             cx.new(|cx| {
                 let mut field = TextInput::new(placeholder, cx);
                 field.pass_tab = true;
                 field
             })
         };
-        let query = field(PLACEHOLDER);
-        let scope = field("In folder");
-        let mask = field("File mask: *.*");
+        let query = field(hint);
+        let scope = field("In folder".into());
+        let mask = field("File mask: *.*".into());
         let replace = cx.new(|cx| {
             let mut field = TextInput::new("Replace", cx).multiline();
             field.pass_tab = true;
@@ -444,14 +450,14 @@ impl SearchTool {
 
     fn update_placeholder(&self, cx: &mut Context<Self>) {
         let hint = match (self.case_sensitive, self.whole_word, self.regex) {
-            (false, false, false) => PLACEHOLDER,
-            (true, false, false) => "Match case",
-            (false, true, false) => "Match words",
-            (false, false, true) => "Use regex",
-            (true, true, false) => "Match case and words",
-            (true, false, true) => "Match case and regex",
-            (false, true, true) => "Match words and regex",
-            (true, true, true) => "Match case, words, and regex",
+            (false, false, false) => query_placeholder(cx),
+            (true, false, false) => "Match case".into(),
+            (false, true, false) => "Match words".into(),
+            (false, false, true) => "Use regex".into(),
+            (true, true, false) => "Match case and words".into(),
+            (true, false, true) => "Match case and regex".into(),
+            (false, true, true) => "Match words and regex".into(),
+            (true, true, true) => "Match case, words, and regex".into(),
         };
         self.query.update(cx, |q, cx| q.set_placeholder(hint, cx));
     }

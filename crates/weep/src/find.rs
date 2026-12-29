@@ -11,6 +11,7 @@
 //! search left to the host, which hears the query and the steps as
 //! [`FindBarEvent`]s and reports the counter back ([`FindBar::set_tally`]).
 
+use crate::actions::{GoToNextHistoryItem, GoToPrevHistoryItem};
 use crate::assets::icon;
 use crate::editor::{EditorEvent, EditorView, SearchMatches};
 use crate::input::{InputEvent, TextInput};
@@ -75,6 +76,7 @@ pub struct FindBar {
     pub find: Entity<TextInput>,
     pub replace: Entity<TextInput>,
     window: Option<gpui::AnyWindowHandle>,
+    history: weep_search::QueryHistory,
     replace_shown: bool,
     case_sensitive: bool,
     whole_word: bool,
@@ -112,28 +114,16 @@ impl EventEmitter<FindBarEvent> for FindBar {}
 
 impl FindBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let find = cx.new(|cx| {
-            let mut input = TextInput::new(
-                format!(
-                    "Search ({} for history)",
-                    crate::keymap::chord_text("Alt+Up", "alt-up")
-                ),
-                cx,
-            );
-            // Fleet's fields are in the UI face, Inter (sixteenth pass); the
-            // tui skin's cells are monospace anyway. The bar draws its own
-            // prompt cells (`/`, `↪`) in the tui skin.
-            input.tui_prompt = false;
-            input
-        });
-        let replace = cx.new(|cx| {
-            let mut input = TextInput::new("Replace", cx);
-            // Fleet's fields are in the UI face, Inter (sixteenth pass); the
-            // tui skin's cells are monospace anyway. The bar draws its own
-            // prompt cells (`/`, `↪`) in the tui skin.
-            input.tui_prompt = false;
-            input
-        });
+        let placeholder = crate::search_tool::query_placeholder(cx);
+        let mut input = |hint: SharedString| {
+            cx.new(|cx| {
+                let mut field = TextInput::new(hint, cx);
+                field.tui_prompt = false;
+                field
+            })
+        };
+        let find = input(placeholder);
+        let replace = input("Replace".into());
         cx.subscribe(&find, Self::on_find_input).detach();
         cx.subscribe(&replace, Self::on_replace_input).detach();
         FindBar {
@@ -142,6 +132,7 @@ impl FindBar {
             find,
             replace,
             window: None,
+            history: Default::default(),
             replace_shown: false,
             case_sensitive: false,
             whole_word: false,
@@ -180,6 +171,7 @@ impl FindBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.history.stop();
         self.window = Some(window.window_handle());
         cx.emit(FindBarEvent::Changed);
         match seed.filter(|s| !s.is_empty()) {
@@ -258,6 +250,7 @@ impl FindBar {
         // Fleet's find opens without the replace row even after replace
         // was used; an open bar keeps it.
         self.replace_shown = with_replace || (self.is_open() && self.replace_shown);
+        self.history.stop();
         self.window = Some(window.window_handle());
         cx.emit(FindBarEvent::Changed);
         self.origin = origin;
@@ -298,6 +291,8 @@ impl FindBar {
         if !self.is_open() {
             return;
         }
+        self.remember_query(cx);
+        self.history.stop();
         self.window = None;
         self.tally = (None, 0);
         self.error = None;
@@ -362,6 +357,7 @@ impl FindBar {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.remember_query(cx);
         if self.host != Host::Editor {
             cx.emit(FindBarEvent::Step { forward });
             return;
@@ -488,13 +484,51 @@ impl FindBar {
     fn on_find_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
             InputEvent::Changed => {
-                self.search(SearchFrom::Query, cx);
-                cx.emit(FindBarEvent::Changed);
+                self.history.stop();
+                self.edited_query(cx);
             }
             InputEvent::Submit { shift } => self.step(!shift, cx),
             InputEvent::Cancel => self.close(cx),
             InputEvent::Tab { shift } => self.tab_from_field(!shift, cx),
         }
+    }
+
+    fn edited_query(&mut self, cx: &mut Context<Self>) {
+        self.search(SearchFrom::Query, cx);
+        cx.emit(FindBarEvent::Changed);
+    }
+
+    fn remember_query(&mut self, cx: &App) {
+        if self.error.is_none() && self.history.shown().is_none() {
+            self.history.record(self.find.read(cx).text());
+        }
+    }
+
+    fn history_step(&mut self, older: bool, cx: &mut Context<Self>) {
+        let text = if older {
+            self.history.older(self.find.read(cx).text())
+        } else {
+            self.history.newer()
+        };
+        if let Some(text) = text {
+            self.find
+                .update(cx, |field, cx| field.set_text_at_end(text, cx));
+            self.edited_query(cx);
+        }
+    }
+
+    fn query_field(&self, cx: &Context<Self>) -> Div {
+        div()
+            .key_context("FindQuery")
+            .on_action(
+                cx.listener(|bar, _: &GoToPrevHistoryItem, _, cx| bar.history_step(true, cx)),
+            )
+            .on_action(
+                cx.listener(|bar, _: &GoToNextHistoryItem, _, cx| bar.history_step(false, cx)),
+            )
+            .min_w_0()
+            .h_full()
+            .child(self.find.clone())
     }
 
     fn on_replace_input(
@@ -1022,25 +1056,25 @@ impl FindBar {
             )
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.close(cx)))
         };
+        let input = self.query_field(cx).flex_1();
         let query = |row: Div| {
-            row.child(div().flex_1().min_w_0().h_full().child(self.find.clone()))
-                .children(counter.map(|c| {
-                    // Tabular figures, as Fleet's: its "1/8" has Inter's
-                    // `one.tf` (6.5 of ink against the default 4; seventeenth
-                    // pass), and the counter keeps its width as it counts.
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
-                            "tnum".into(),
-                            1,
-                        )])))
-                        .text_color(counter_color)
-                        .max_w(gpui::relative(0.5))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(c)
-                }))
+            row.child(input).children(counter.map(|c| {
+                // Tabular figures, as Fleet's: its "1/8" has Inter's
+                // `one.tf` (6.5 of ink against the default 4; seventeenth
+                // pass), and the counter keeps its width as it counts.
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                        "tnum".into(),
+                        1,
+                    )])))
+                    .text_color(counter_color)
+                    .max_w(gpui::relative(0.5))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(c)
+            }))
         };
         let gap = |w| div().w(px(w));
         let buttons = |row: Div| {
@@ -1303,7 +1337,7 @@ impl FindBar {
         let find_row = tui_input_row(
             "/",
             find_focused,
-            self.find.clone(),
+            self.query_field(cx).w_full(),
             vec![
                 tui_gap(cell, 1),
                 toggle("Aa", self.case_sensitive, Some(Toggle::Case), 0),

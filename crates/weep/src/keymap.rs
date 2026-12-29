@@ -32,8 +32,7 @@ const TERMINAL: Option<&str> = Some("Terminal");
 /// Backspace and Delete for them would delete text anywhere else.
 const DEBUG_TOOL: Option<&str> = Some("DebugTool");
 const BREAKPOINTS_TOOL: Option<&str> = Some("BreakpointsTool");
-/// M10: the Search tool's own keys (its query history).
-const SEARCH_TOOL: Option<&str> = Some("SearchTool");
+const QUERY_HISTORY: Option<&str> = Some("SearchTool || FindQuery");
 /// M10: the open quick fixes popup in an editor (`editor/problems.rs`); its
 /// Ctrl+P is `goto/file` everywhere else.
 const QUICK_FIXES: Option<&str> = Some("QuickFixes");
@@ -297,8 +296,8 @@ action_table! {
     "replace-in-path" | "search/replace" => ReplaceInPath, WORKSPACE;
     "search/jump-to-tool" => SearchJumpToTool, WORKSPACE;
     "search/new-tool" => SearchNewTool, WORKSPACE;
-    "go-to-prev-history-item" => GoToPrevHistoryItem, SEARCH_TOOL;
-    "go-to-next-history-item" => GoToNextHistoryItem, SEARCH_TOOL;
+    "go-to-prev-history-item" => GoToPrevHistoryItem, QUERY_HISTORY;
+    "go-to-next-history-item" => GoToNextHistoryItem, QUERY_HISTORY;
     "files/jump-to-tool" | "files/new-tool" => FilesJumpToTool, WORKSPACE;
     "goto/line" => GotoLine, WORKSPACE;
     "goto/everything" => GotoEverything, WORKSPACE;
@@ -2002,6 +2001,24 @@ mod tests {
         let first = found.first()?.action().as_any();
         let first = first.downcast_ref::<crate::pack_host::RunPackAction>()?;
         Some(first.id.clone())
+    }
+
+    #[test]
+    fn query_history_works_in_find_but_leaves_the_replace_field_alone() {
+        for (key, action) in [
+            ("alt-up", "go-to-prev-history-item"),
+            ("alt-down", "go-to-next-history-item"),
+        ] {
+            let first =
+                |stack: &[&str]| heard(Platform::Windows, None, r#"{"keymap":[]}"#, key, stack);
+            for context in ["SearchTool List", "FindQuery"] {
+                assert_eq!(
+                    first(&["Workspace", context, "Input"]).as_deref(),
+                    Some(action)
+                );
+            }
+            assert_ne!(first(&["Workspace", "Input"]).as_deref(), Some(action));
+        }
     }
 
     #[test]
