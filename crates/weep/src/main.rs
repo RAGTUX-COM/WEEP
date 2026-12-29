@@ -37,6 +37,7 @@ mod debugger;
 mod desktop_entry; // Linux: the desktop entry and icon, on the user's word
 mod dialog;
 mod diff_view;
+mod diff_words;
 mod disassembly_tool; // M9: the Disassembly tool (the dap lane)
 mod docker_tool; // the Docker tool (docs/docker.md)
 mod document;

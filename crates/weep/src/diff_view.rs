@@ -17,6 +17,7 @@
 use crate::actions::GitRevert;
 use crate::assets::{file_icon, icon};
 use crate::checkbox::{checkbox, CheckState};
+use crate::diff_words::{InlineWords, Tone, WordSpan};
 use crate::editor::{expanded_text, TextMetrics, ViewOptions};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
 use crate::git_tool::{status_glyph, status_mark, status_text_color, tui_list, GitEdit};
@@ -104,8 +105,6 @@ pub enum DiffViewEvent {
     },
     Copied(String),
 }
-
-type WordSpan = (std::ops::Range<usize>, Tone);
 
 /// One file the tab compares: the repository's change, or two texts of the
 /// caller's (`diff/two-files`, `diff/with-clipboard`).
@@ -212,16 +211,6 @@ enum DiffRow {
     Fold(fold::Fold),
 }
 
-/// What a change is: lines only the new text has, only the old one, or
-/// lines of both. The whole change takes one wash (Fleet's hunk-01: a
-/// change of a line replaced by three is blue on all its rows).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
-    Added,
-    Deleted,
-    Modified,
-}
-
 /// A changed row's place in its change and the changed words on it, as
 /// byte ranges of each side's display text with their tone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,71 +244,14 @@ struct CardColumns {
     new: highlights::Column,
 }
 
-impl Tone {
-    fn wash(self, theme: &Theme) -> Hsla {
-        match self {
-            Tone::Added => theme.diff_added_bg,
-            Tone::Deleted => theme.diff_deleted_bg,
-            Tone::Modified => theme.diff_modified_bg,
-        }
-    }
-
-    fn word(self, theme: &Theme) -> Hsla {
-        match self {
-            Tone::Added => theme.diff_added_word,
-            Tone::Deleted => theme.diff_deleted_word,
-            Tone::Modified => theme.diff_modified_word,
-        }
-    }
-}
-
-type InlineWords = Vec<Vec<WordSpan>>;
-
 fn change_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWords) {
-    if old.is_empty() || new.is_empty() {
-        return (vec![Vec::new(); old.len()], vec![Vec::new(); new.len()]);
-    }
-    if old == new {
-        let rows: Vec<_> = old
-            .iter()
-            .map(|line| vec![(0..expanded_text(line).len(), Tone::Modified)])
-            .collect();
-        return (rows.clone(), rows);
-    }
-    let (a, b) = (old.join("\n"), new.join("\n"));
-    use weep_git::WordChange;
-    use Tone::*;
-    let changes = weep_git::words::inline_diff(&a, &b);
-    let horizontal = |s: &str| s.bytes().all(|c| matches!(c, b' ' | b'\t'));
-    let spacing = |c: &WordChange| horizontal(&a[c.old.clone()]) && horizontal(&b[c.new.clone()]);
-    let groups = changes.chunk_by(|first, last| {
-        let between = &a[first.old.end..last.old.start];
-        let op = between.trim_matches([' ', '\t']);
-        !op.is_empty()
-            && op.bytes().all(|c| c.is_ascii_punctuation() && c != b'_')
-            && spacing(first)
-            && spacing(last)
-    });
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    for group in groups {
-        let (first, last) = (&group[0], &group[group.len() - 1]);
-        let (before, after) = match group {
-            [c] if !c.old.is_empty() && !c.new.is_empty() => (Modified, Modified),
-            _ => (Deleted, Added),
-        };
-        left.push((first.old.start..last.old.end, before));
-        right.push((first.new.start..last.new.end, after));
-    }
-    fn split(text: &str, lines: &[&str], ranges: &[WordSpan]) -> InlineWords {
-        let mut rows =
-            weep_git::words::line_segments(text, ranges, |w| &w.0, |w, _, part| Some((part, w.1)));
-        for (line, words) in lines.iter().zip(&mut rows) {
+    let (mut before, mut after) = crate::diff_words::source_words(old, new);
+    for (lines, rows) in [(old, &mut before), (new, &mut after)] {
+        for (line, words) in lines.iter().zip(rows) {
             crate::editor::expand_ranges(line, words.iter_mut().map(|(r, _)| r));
         }
-        rows
     }
-    (split(&a, old, &left), split(&b, new, &right))
+    (before, after)
 }
 
 /// A changed file's two texts and git's hunks for it, read on the
