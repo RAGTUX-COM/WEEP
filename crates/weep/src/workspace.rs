@@ -405,6 +405,10 @@ impl ToolTab {
         self.tool == Tool::Search && self.instance != 0
     }
 
+    fn terminal_id(&self) -> Option<usize> {
+        (self.tool == Tool::Terminal).then_some(self.instance)
+    }
+
     fn has_close_button(&self) -> bool {
         matches!(self.tool, Tool::Terminal | Tool::Run | Tool::Docked) || self.extra_search()
     }
@@ -4711,7 +4715,7 @@ impl Workspace {
                 .flatten()
                 .map(|t| t.icon(cx).unwrap_or(Tool::Docked.icon()));
             let docked_dirty = docked.flatten().is_some_and(|t| t.is_dirty(cx));
-            let is_terminal = tab.tool == Tool::Terminal || is_run || docked.is_some();
+            let has_icon = tab.tool == Tool::Terminal || is_run || docked.is_some();
             let ghost_label = label.clone();
             // The icon, whether it failed, whether it runs (M8, batch 13).
             let run_icon = is_run.then(|| {
@@ -4729,8 +4733,8 @@ impl Workspace {
                     let v = v.read(cx);
                     (label.clone(), v.kind().to_string())
                 })
-            } else if is_terminal {
-                self.terminal_view(tab.instance).map(|v| {
+            } else if let Some(id) = tab.terminal_id() {
+                self.terminal_view(id).map(|v| {
                     let v = v.read(cx);
                     let place = format!("{} {}", v.profile().name, display_path(&self.root));
                     let detail = match self.terminal_words(*tab, cx) {
@@ -4824,16 +4828,12 @@ impl Workspace {
                 .text_color(text)
                 .cursor_pointer()
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
-                .when(query, |d| {
-                    d.max_w_full().tooltip(Tooltip::text(label.clone()))
+                .when(query, |d| d.max_w_full())
+                .when(query || docked.is_some(), |d| {
+                    d.tooltip(Tooltip::text(label.clone()))
                 })
                 .when_some(tooltip, |d, (title, detail)| {
-                    // The terminal's on one line, as Fleet's (M10 editor forms).
-                    if is_terminal {
-                        d.tooltip(Tooltip::one_line(title, detail))
-                    } else {
-                        d.tooltip(Tooltip::with_detail(title, detail))
-                    }
+                    d.tooltip(Tooltip::one_line(title, detail))
                 })
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| this.select_tool_tab(side, h, ix, window, cx))
@@ -4845,7 +4845,7 @@ impl Workspace {
                         this.panel_tab_menu(side, ix, position, cx)
                     });
                 })
-                .when(is_terminal, |d| {
+                .when(has_icon, |d| {
                     let (path, failed, running) = run_icon.unwrap_or((
                         docked_icon.unwrap_or(Tool::Terminal.icon()),
                         false,

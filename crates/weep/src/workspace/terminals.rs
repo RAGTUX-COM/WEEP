@@ -12,6 +12,14 @@ use crate::menu::MenuEntry;
 use crate::terminal::{TerminalEvent, TerminalView};
 use weep_terminal::Profile;
 
+fn terminal_for_jump<'a>(rows: impl IntoIterator<Item = (&'a [ToolTab], usize)>) -> Option<usize> {
+    rows.into_iter().find_map(|(tabs, active)| {
+        tabs.get(active)
+            .and_then(ToolTab::terminal_id)
+            .or_else(|| tabs.iter().rev().find_map(ToolTab::terminal_id))
+    })
+}
+
 impl Workspace {
     /// The profiles on offer: `terminal.profiles`, then the shells found on
     /// this machine that the setting did not already name.
@@ -543,9 +551,16 @@ impl Workspace {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let Some(&tab) = self.panel(side).tools.get(ix) else {
+            return;
+        };
         let entity = cx.entity();
         let entries = vec![MenuEntry::custom("Close", move |window, cx| {
-            entity.update(cx, |this, cx| this.close_tool_tab(side, ix, window, cx));
+            entity.update(cx, |this, cx| {
+                if let Some(ix) = this.panel_mut(side).seek(|t| *t == tab) {
+                    this.close_tool_tab(side, ix, window, cx);
+                }
+            });
         })];
         self.open_menu(entries, position, None, cx);
     }
@@ -568,61 +583,49 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A terminal in the bottom panel's other half counts too.
+        let bottom = self.panel(Side::Bottom);
         let terminal = |t: &ToolTab| t.tool == Tool::Terminal;
-        if !self.panel(Side::Bottom).tools.iter().any(terminal) {
-            self.panel_mut(Side::Bottom).seek(terminal);
-        }
-        // None in the bottom panel, one dragged among the editor's tabs:
-        // that one is shown (not a new shell).
-        if !self.panel(Side::Bottom).tools.iter().any(terminal) {
+        if !bottom.all_tools().any(terminal) {
             if let Some((p, ix)) = self.hosted_tool(terminal) {
                 self.chooser = None;
                 self.activate_tab(p, ix, window, cx);
                 return;
             }
         }
-        let panel = self.panel(Side::Bottom);
-        let ix = panel
-            .tools
-            .get(panel.active)
-            .filter(|t| t.tool == Tool::Terminal)
-            .map(|_| panel.active)
-            .or_else(|| panel.tools.iter().rposition(|t| t.tool == Tool::Terminal));
-        match ix {
-            Some(ix) => {
-                let panel = self.panel_mut(Side::Bottom);
-                panel.active = ix;
-                panel.open = true;
-                self.chooser = None;
-                self.focus_tool_tab(Side::Bottom, ix, window, cx);
-                self.save_layout();
-                cx.notify();
-            }
-            None => self.new_terminal(None, true, window, cx),
+        let rows = [Side::Bottom, Side::Left, Side::Right]
+            .into_iter()
+            .flat_map(|side| {
+                let panel = self.panel(side);
+                let (before, current) = panel.halves.split_at(panel.current);
+                current
+                    .iter()
+                    .chain(before)
+                    .map(|h| (h.tools.as_slice(), h.active))
+            });
+        if let Some(id) = terminal_for_jump(rows) {
+            self.chooser = None;
+            self.show_terminal(id, window, cx);
+        } else {
+            self.new_terminal(None, true, window, cx);
         }
     }
 
-    /// `terminal/toggle`: hides the bottom panel when a terminal in it has
-    /// the focus, else shows one and focuses it.
+    /// `terminal/toggle`: hides the focused terminal's panel, else focuses a terminal.
     pub(super) fn terminal_toggle(
         &mut self,
         _: &TerminalToggle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panel = self.panel(Side::Bottom);
-        let showing = panel.open
-            && panel
+        let showing = self.focused_panel(window, cx).filter(|side| {
+            let panel = self.panel(*side);
+            panel
                 .tools
                 .get(panel.active)
                 .is_some_and(|t| t.tool == Tool::Terminal)
-            && panel.focus_handle.contains_focused(window, cx);
-        if showing {
-            self.panel_mut(Side::Bottom).open = false;
-            self.focus_editor_now(window, cx);
-            self.save_layout();
-            cx.notify();
+        });
+        if let Some(side) = showing {
+            self.toggle_panel(side, false, window, cx);
         } else {
             self.terminal_jump_to_tool(&TerminalJumpToTool, window, cx);
         }
@@ -722,4 +725,30 @@ fn node_modules_path(
     weep_terminal::profile::path_with(&bin, path.as_deref())
         .map(|path| vec![("PATH".to_string(), path)])
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jump_reuses_a_moved_terminal_and_ignores_docked_files_with_the_same_id() {
+        let files: &[_] = &[ToolTab::single(Tool::Docked)];
+        let moved: &[_] = &[ToolTab::single(Tool::Terminal)];
+        assert_eq!(terminal_for_jump([(files, 0)]), None);
+        assert_eq!(terminal_for_jump([(files, 0), (moved, 0)]), Some(0));
+    }
+
+    #[test]
+    fn jump_prefers_the_active_terminal_then_the_last_in_its_row() {
+        let first = ToolTab::single(Tool::Terminal);
+        let last = ToolTab {
+            instance: 1,
+            ..first
+        };
+        let empty: &[ToolTab] = &[];
+        let row: &[_] = &[first, ToolTab::single(Tool::Git), last];
+        assert_eq!(terminal_for_jump([(empty, 0), (row, 0)]), Some(0));
+        assert_eq!(terminal_for_jump([(empty, 0), (row, 1)]), Some(1));
+    }
 }
