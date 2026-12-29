@@ -90,10 +90,7 @@ pub(super) fn same_entry(a: &Path, b: &Path) -> bool {
 #[cfg(windows)]
 fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-    }
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
     fn wide(path: &Path) -> io::Result<Vec<u16>> {
         const MAX_PATH: usize = 260;
@@ -126,47 +123,8 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
-    use std::ffi::{c_char, CString};
-    use std::os::unix::ffi::OsStrExt;
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    #[cfg(target_os = "linux")]
-    let result = {
-        unsafe extern "C" {
-            fn renameat2(
-                old: i32,
-                from: *const c_char,
-                new: i32,
-                to: *const c_char,
-                flags: u32,
-            ) -> i32;
-        }
-        const AT_FDCWD: i32 = -100;
-        const RENAME_NOREPLACE: u32 = 1;
-        // SAFETY: the C strings own the terminated paths until the call returns.
-        unsafe {
-            renameat2(
-                AT_FDCWD,
-                from.as_ptr(),
-                AT_FDCWD,
-                to.as_ptr(),
-                RENAME_NOREPLACE,
-            )
-        }
-    };
-    #[cfg(target_os = "macos")]
-    let result = {
-        unsafe extern "C" {
-            fn renamex_np(from: *const c_char, to: *const c_char, flags: u32) -> i32;
-        }
-        const RENAME_EXCL: u32 = 4;
-        // SAFETY: the C strings own the terminated paths until the call returns.
-        unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_EXCL) }
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

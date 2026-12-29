@@ -74,6 +74,12 @@ serde_json.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 [build-dependencies]
 # The Windows icon and version resource (build.rs); the same crate gpui embeds its manifest with.
 embed-resource = "3"

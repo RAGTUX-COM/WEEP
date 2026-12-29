@@ -207,6 +207,8 @@ unicode-width = "0.2"
 imagesize = "0.15"
 # A run's process group and SIGCHLD on Unix (gpui depends on it already).
 libc = "0.2"
+# Exclusive file and folder renames on Linux and macOS.
+rustix = { version = "1.1", features = ["fs"] }
 # A process tree as one Job Object and a named pipe's client on Windows (MIT/Apache-2.0;
 # 0.61 is in the tree already through the standard crates).
 windows-sys = "0.61"
