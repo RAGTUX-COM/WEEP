@@ -21,23 +21,11 @@ fn terminal_for_jump<'a>(rows: impl IntoIterator<Item = (&'a [ToolTab], usize)>)
 }
 
 impl Workspace {
-    /// The profiles on offer: `terminal.profiles`, then the shells found on
-    /// this machine that the setting did not already name.
-    pub(super) fn terminal_profiles(cx: &App) -> Vec<Profile> {
-        let settings = Self::settings(cx);
-        let mut profiles = Profile::from_setting(settings.terminal_profiles());
-        for found in Profile::discover() {
-            if !profiles.iter().any(|p| p.name == found.name) {
-                profiles.push(found);
-            }
-        }
-        profiles
-    }
-
-    /// `terminal.profile.default` among the profiles, else the first.
     pub(super) fn default_terminal_profile(cx: &App) -> Option<Profile> {
-        let profiles = Self::terminal_profiles(cx);
-        Profile::default_of(Self::settings(cx).terminal_profile_default(), &profiles).cloned()
+        crate::terminal::profiles::entries(Self::settings(cx), &Profile::discover())
+            .into_iter()
+            .find(|entry| entry.selected)
+            .map(|entry| entry.profile)
     }
 
     pub(super) fn terminal_view(&self, id: usize) -> Option<&Entity<TerminalView>> {
@@ -638,7 +626,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let profiles = Self::terminal_profiles(cx);
+        let profiles = crate::terminal::profiles::entries(Self::settings(cx), &Profile::discover());
         if profiles.is_empty() {
             self.notify_error(
                 "No shell found",
@@ -647,20 +635,18 @@ impl Workspace {
             );
             return;
         }
-        // Fleet's `system` named by the shell it stands for.
-        let default = Self::default_terminal_profile(cx).map(|p| p.name);
         let entity = cx.entity();
         let entries: Vec<MenuEntry> = profiles
             .into_iter()
-            .map(|profile| {
-                let label = if default
-                    .as_deref()
-                    .is_some_and(|d| d.eq_ignore_ascii_case(&profile.name))
-                {
-                    format!("{} (default)", profile.name)
-                } else {
-                    profile.name.clone()
-                };
+            .map(|entry| {
+                let profile = entry.profile;
+                let mut label = profile.name.clone();
+                if entry.system {
+                    label.push_str(" (System)");
+                }
+                if entry.selected {
+                    label.push_str(" (default)");
+                }
                 let entity = entity.clone();
                 MenuEntry::custom(label, move |window, cx| {
                     let profile = profile.clone();

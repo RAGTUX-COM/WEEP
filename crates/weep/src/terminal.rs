@@ -15,6 +15,8 @@
 //! inset, the caret, the selection colour and the scroll-to-bottom button are
 //! estimates, marked in `theme.rs::metrics`.
 
+pub(crate) mod profiles;
+
 use crate::actions::{
     Find, GotoEverything, NextOccurrence, PrevOccurrence, SelectAllTerminal, TerminalClear,
     TerminalCopy, TerminalPaste,

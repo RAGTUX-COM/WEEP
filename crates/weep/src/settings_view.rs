@@ -354,39 +354,20 @@ fn path_var() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// The default terminal profile's rows: the system's shell first, as
-/// "System", writing Fleet's `"system"`; the shells of `terminal.profiles`
-/// and the others found by name, each with its path; a separator and
-/// "Edit Terminal Profiles...". Fleet's form (lane A): the name bold, the
-/// path grey, "System" at the row's end.
-fn profile_choices(cx: &App) -> Vec<Choice> {
-    use weep_terminal::Profile;
-    let settings = &cx.global::<AppSettings>().settings;
-    let mut profiles = Profile::from_setting(settings.terminal_profiles());
-    let found = Profile::discover();
-    // The system's shell: `$SHELL`, `discover`'s first (on Windows its first too).
-    let system = found.first().cloned();
-    for p in found.iter().skip(1) {
-        if !profiles.iter().any(|q| q.name == p.name) {
-            profiles.push(p.clone());
-        }
+fn profile_choices(mut profiles: Vec<crate::terminal::profiles::Entry>) -> Vec<Choice> {
+    profiles.sort_by_key(|row| !row.system);
+    let mut out: Vec<_> = profiles
+        .into_iter()
+        .map(|entry| Choice::Value {
+            json: Value::String(entry.key().to_owned()),
+            label: entry.profile.name.into(),
+            detail: Some(entry.profile.program.into()),
+            system: entry.system,
+        })
+        .collect();
+    if !out.is_empty() {
+        out.push(Choice::Separator);
     }
-    let mut out = Vec::new();
-    if let Some(system) = &system {
-        out.push(Choice::Value {
-            json: Value::String(weep_terminal::profile::SYSTEM.into()),
-            label: system.name.clone().into(),
-            detail: Some(system.program.clone().into()),
-            system: true,
-        });
-    }
-    out.extend(profiles.into_iter().map(|p| Choice::Value {
-        json: Value::String(p.name.clone()),
-        label: p.name.into(),
-        detail: Some(p.program.into()),
-        system: false,
-    }));
-    out.push(Choice::Separator);
     out.push(Choice::EditProfiles);
     out
 }
@@ -558,6 +539,7 @@ pub struct SettingsView {
     /// Up and Down move `highlight` over its rows, Enter, Space or a click
     /// writes one (Fleet's list writes nothing before).
     dropdown: Option<&'static str>,
+    shells: std::cell::OnceCell<Vec<weep_terminal::Profile>>,
     highlight: Option<usize>,
     options_scroll: ScrollHandle,
     /// Where each listed row's part of the page began in the last frame,
@@ -699,6 +681,7 @@ impl SettingsView {
             pending: HashMap::new(),
             focused_field: None,
             dropdown: None,
+            shells: Default::default(),
             highlight: None,
             options_scroll: ScrollHandle::new(),
             anchors: Default::default(),
@@ -808,9 +791,19 @@ impl SettingsView {
         self.toolchains.as_ref().map(|f| f(cx)).unwrap_or_default()
     }
 
+    fn terminal_profiles(&self, cx: &App) -> Vec<crate::terminal::profiles::Entry> {
+        let found = self.shells.get_or_init(weep_terminal::Profile::discover);
+        crate::terminal::profiles::entries(&cx.global::<AppSettings>().settings, found)
+    }
+
     /// A key's value in the scope shown: the workspace's own, else what
     /// applies there (the user's, else the default).
     fn value_of(&self, item: &Item, cx: &App) -> Value {
+        if matches!(item.kind, Kind::TerminalProfile) {
+            if let Some(selected) = self.terminal_profiles(cx).iter().find(|row| row.selected) {
+                return Value::String(selected.key().into());
+            }
+        }
         match self.scope {
             Scope::Global => current(item, cx),
             Scope::Workspace => settings::workspace_value(cx, &self.root, item.key)
@@ -1507,7 +1500,7 @@ impl SettingsView {
                 );
                 Some(out)
             }
-            Kind::TerminalProfile => Some(profile_choices(cx)),
+            Kind::TerminalProfile => Some(profile_choices(self.terminal_profiles(cx))),
             _ => None,
         }
     }
@@ -1583,6 +1576,9 @@ impl SettingsView {
             self.dropdown = None;
         } else {
             self.dropdown = Some(item.key);
+            if matches!(item.kind, Kind::TerminalProfile) {
+                self.shells.take();
+            }
             let value = self.value_of(item, cx);
             let choices = self.choices(item, cx).unwrap_or_default();
             self.highlight = initial_choice(&choices, &value);
@@ -2800,7 +2796,9 @@ fn choice_parts<E: ParentElement + FluentBuilder>(
 ) -> E {
     row.child(
         div()
-            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
             .when(detail.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD))
             .child(label),
     )
