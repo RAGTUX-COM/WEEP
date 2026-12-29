@@ -120,8 +120,7 @@ pub fn in_code(spans: &[weep_syntax::Span], byte: usize) -> bool {
     if byte >= span.range.end {
         return true;
     }
-    let a = span.attribute;
-    !(a == "comment" || a.starts_with("comment.") || a == "string" || a.starts_with("string."))
+    crate::document::code_attribute(span.attribute)
 }
 
 /// The text quick evaluate sends for a selection: trimmed, `None` when

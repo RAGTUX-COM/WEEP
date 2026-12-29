@@ -323,7 +323,7 @@ pub struct SmartState {
     pub(super) chevron: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// `show-documentation` toggled the pane; it stays for later popups.
     docs_wanted: bool,
-    auto_epoch: u64,
+    pending_snippets: Option<gpui::Subscription>,
     auto_task: Option<Task<()>>,
     /// The char under the pointer, for the documentation on hover.
     pointer_offset: Option<usize>,
@@ -360,6 +360,11 @@ pub struct SmartState {
 }
 
 impl SmartState {
+    fn cancel_auto_completion(&mut self) {
+        self.auto_task = None;
+        self.pending_snippets = None;
+    }
+
     pub(super) fn dismiss_quick_fixes(&mut self) -> bool {
         self.fix_serial += 1;
         self.quick_fixes.take().is_some()
@@ -596,6 +601,16 @@ fn docs_fit(open: Option<(u64, usize)>, serial: u64, ix: usize) -> bool {
     open == Some((serial, ix))
 }
 
+fn auto_snippet(doc: &Document, caret: usize) -> bool {
+    let Some(at) = caret.checked_sub(1) else {
+        return false;
+    };
+    doc.buffer.char_at(at).is_some_and(is_word)
+        && doc
+            .attribute_at(doc.buffer.char_to_byte(at))
+            .is_none_or(crate::document::code_attribute)
+}
+
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -678,6 +693,19 @@ impl EditorView {
         self.open_completions(Vec::new(), version, false, explicit, cx);
     }
 
+    fn snippets_after_parse(&mut self, version: u64, cx: &mut Context<Self>) {
+        self.smart.pending_snippets = Some(cx.observe(&self.document, move |this, doc, cx| {
+            let doc = doc.read(cx);
+            if doc.syntax_pending() {
+                return;
+            }
+            this.smart.pending_snippets = None;
+            if doc.buffer.version() == version && this.smart.completion.is_none() {
+                this.show_snippet_completions(false, cx);
+            }
+        }));
+    }
+
     /// The popup over `candidates` and the file's snippets (as rows matched
     /// by their prefix, after the server's on equal scores).
     fn open_completions(
@@ -691,15 +719,13 @@ impl EditorView {
         if self.smart.away {
             return;
         }
-        // The snippets are matched by a typed prefix: with no word before
-        // the caret only Ctrl+Space lists them (a space typed in a comment,
-        // where the server answers nothing, opened all of them; M10
-        // walkthrough).
+        self.smart.pending_snippets = None;
         let caret = self.caret(cx);
-        let word_typed = self.with_buffer(cx, |_, b| {
-            caret > 0 && b.char_at(caret - 1).is_some_and(is_word)
-        });
-        if explicit || word_typed {
+        if !explicit && self.document.read(cx).syntax_pending() {
+            if candidates.is_empty() && !self.snippet_defs(cx).is_empty() {
+                self.snippets_after_parse(version, cx);
+            }
+        } else if explicit || auto_snippet(self.document.read(cx), caret) {
             candidates.extend(self.snippet_candidates(cx));
         }
         if candidates.is_empty() {
@@ -957,7 +983,7 @@ impl EditorView {
                 cx.notify();
             }
             this.smart.away = true;
-            this.smart.auto_epoch += 1;
+            this.smart.cancel_auto_completion();
             if this.smart.completion.is_some() || this.smart.signature.is_some() {
                 this.smart.completion = None;
                 this.smart.signature = None;
@@ -969,6 +995,7 @@ impl EditorView {
     }
 
     pub fn close_smart_popups(&mut self, cx: &mut Context<Self>) {
+        self.smart.cancel_auto_completion();
         self.hide_problem_hover();
         self.smart.completion = None;
         self.smart.signature = None;
@@ -1245,8 +1272,6 @@ impl EditorView {
     }
 
     fn schedule_auto_completion(&mut self, cx: &mut Context<Self>) {
-        self.smart.auto_epoch += 1;
-        let epoch = self.smart.auto_epoch;
         let delay = cx
             .global::<AppSettings>()
             .settings
@@ -1256,12 +1281,13 @@ impl EditorView {
                 .timer(Duration::from_millis(delay))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.smart.auto_epoch == epoch && this.smart.completion.is_none() {
-                    if this.smart.on {
-                        cx.emit(EditorEvent::Completion { explicit: false });
-                    } else {
-                        this.show_snippet_completions(false, cx);
-                    }
+                if this.smart.completion.is_some() {
+                    return;
+                }
+                if this.smart.on {
+                    cx.emit(EditorEvent::Completion { explicit: false });
+                } else {
+                    this.show_snippet_completions(false, cx);
                 }
             });
         }));
@@ -1274,10 +1300,11 @@ impl EditorView {
         self.hide_problem_hover();
         self.smart.dismiss_quick_fixes();
         self.smart.completion = None;
-        self.smart.auto_epoch += 1;
+        self.smart.cancel_auto_completion();
     }
 
     pub(super) fn smart_after_edit(&mut self, cx: &mut Context<Self>) {
+        self.smart.cancel_auto_completion();
         self.hide_problem_hover();
         self.smart.hover = None;
         self.smart.dismiss_quick_fixes();
@@ -1300,6 +1327,7 @@ impl EditorView {
     }
 
     pub(super) fn smart_after_move(&mut self, cx: &mut Context<Self>) {
+        self.smart.cancel_auto_completion();
         self.hide_problem_hover();
         self.smart.dismiss_quick_fixes();
         if self.smart.hover.as_ref().is_some_and(|h| !h.from_mouse) {
@@ -3568,8 +3596,31 @@ mod colour_item_tests {
 }
 
 #[cfg(test)]
-mod completion_scroll_tests {
+mod completion_tests {
     use super::*;
+
+    #[test]
+    fn automatic_snippets_need_a_word_in_code() {
+        let settings = weep_settings::Settings::parse("{}").unwrap();
+        for (src, code) in [
+            ("|", false),
+            ("// TODO: test|", false),
+            ("/// Задание test|", false),
+            ("/* test| */", false),
+            ("let msg = \"test|\";", false),
+            ("let url = \"https://\"; test|", true),
+            ("/* note */ test|", true),
+            ("test |", false),
+            ("test|", true),
+        ] {
+            let at = src.split_once('|').unwrap().0.chars().count();
+            let text = src.replace('|', "");
+            let mut doc = Document::new(Some("sample.rs".into()), &text, &settings);
+            let line = 0..text.len();
+            doc.spans_in(std::slice::from_ref(&line));
+            assert_eq!(auto_snippet(&doc, at), code, "{src}");
+        }
+    }
 
     fn long_list() -> CompletionPopup {
         CompletionPopup {

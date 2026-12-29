@@ -802,14 +802,27 @@ impl Document {
         cx.notify();
     }
 
+    pub(crate) fn syntax_pending(&self) -> bool {
+        self.parsing.is_some() && self.tree_version != Some(self.buffer.version())
+    }
+
+    fn painted_ranges(&self) -> Option<&[Range<usize>]> {
+        let (version, tree, semantic, ranges) = self.spans_key.as_ref()?;
+        (*version == self.buffer.version()
+            && *tree == self.tree_generation
+            && *semantic == self.semantic_generation)
+            .then_some(ranges)
+    }
+
     /// The highlight key painted at `byte`: as the text was last painted
     /// when the bytes painted hold it, else the tree's (with the server's
     /// token over it when that is of this text).
     pub fn attribute_at(&self, byte: usize) -> Option<&'static str> {
-        if let Some((_, _, _, ranges)) = &self.spans_key {
-            if ranges.iter().any(|r| r.contains(&byte)) {
-                return attribute_at(&self.spans, byte);
-            }
+        if self
+            .painted_ranges()
+            .is_some_and(|ranges| ranges.iter().any(|r| r.contains(&byte)))
+        {
+            return attribute_at(&self.spans, byte);
         }
         let version = self.buffer.version();
         if let Some((at, spans)) = &self.semantic {
@@ -837,16 +850,7 @@ impl Document {
     /// them where there are any. Sorted, and cut to the ranges. Kept until
     /// the text, the tokens or the ranges change.
     pub fn spans_in(&mut self, ranges: &[Range<usize>]) -> &[Span] {
-        let fresh = match &self.spans_key {
-            Some((version, tree, semantic, kept)) => {
-                *version == self.buffer.version()
-                    && *tree == self.tree_generation
-                    && *semantic == self.semantic_generation
-                    && kept.as_slice() == ranges
-            }
-            None => false,
-        };
-        if !fresh {
+        if self.painted_ranges() != Some(ranges) {
             let mut spans = Vec::new();
             for range in ranges {
                 spans.extend(self.spans_of(range.clone()));
@@ -2394,6 +2398,10 @@ fn mark_todos(
     out
 }
 
+pub(crate) fn code_attribute(key: &str) -> bool {
+    !matches!(key.split('.').next(), Some("comment" | "string"))
+}
+
 /// The key of the innermost (shortest) span covering `byte`.
 fn attribute_at(spans: &[Span], byte: usize) -> Option<&'static str> {
     spans
@@ -3005,6 +3013,20 @@ mod tests {
     /// reload, a restore), edits at given ranges (a server's, a rename's, a
     /// snippet's), a trim on save. The tree caught up through the edits is
     /// the one a fresh parse of the text gives.
+    #[test]
+    fn a_parse_after_paint_updates_the_context_before_the_next_frame() {
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(Some("sample.rs".into()), "", &settings);
+        doc.syntax();
+        doc.background = true;
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.insert(&mut doc.buffer, "// test");
+        let line = 0..doc.buffer.rope().len_bytes();
+        doc.spans_in(std::slice::from_ref(&line));
+        doc.syntax();
+        assert_eq!(doc.attribute_at(6), Some("comment"));
+    }
+
     #[test]
     fn the_syntax_tree_follows_every_edit_incrementally() {
         let mut seed: u64 = 0x0dd5_eed5_1234_5678;
