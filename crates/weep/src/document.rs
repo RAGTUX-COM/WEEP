@@ -435,28 +435,6 @@ impl Document {
         }
     }
 
-    /// Revert on the line-status popup: HEAD's lines take the hunk's place
-    /// (the whole text is replaced in one edit, an approximation).
-    pub fn revert_hunk(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(hunk) = self.hunks.get(ix).cloned() else {
-            return;
-        };
-        let text = self.buffer.text();
-        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-        let end = (hunk.row + hunk.rows).min(lines.len());
-        let row = hunk.row.min(lines.len());
-        lines.splice(row..end, hunk.old.iter().cloned());
-        let new_text = lines.join("\n");
-        self.edit(cx, |buffer| buffer.set_text(&new_text));
-        let shift = hunk.old.len() as isize - hunk.rows as isize;
-        self.hunks.remove(ix);
-        for h in self.hunks.iter_mut().filter(|h| h.row > hunk.row) {
-            h.row = (h.row as isize + shift).max(0) as usize;
-        }
-        cx.emit(DocumentEvent::StatusChanged);
-        cx.notify();
-    }
-
     /// The file on disk is newer (or older) than what was read or written.
     pub fn disk_changed(&self) -> bool {
         if self.too_big.is_some() {

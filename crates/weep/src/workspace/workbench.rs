@@ -845,10 +845,13 @@ impl Workspace {
         // The open files' line status (`editor.showLineStatus`), the Changed
         // Files tabs, and the blame columns that are open.
         let show = Self::settings(cx).editor_show_line_status();
-        let docs: Vec<(Entity<Document>, PathBuf)> = self
+        let docs: Vec<_> = self
             .documents
             .iter()
-            .filter_map(|doc| Some((doc.clone(), doc.read(cx).path.clone()?)))
+            .filter_map(|doc| {
+                let d = doc.read(cx);
+                Some((doc.clone(), d.path.clone()?, d.buffer.version()))
+            })
             .collect();
         let mut blames: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
         let tabs = self
@@ -874,7 +877,7 @@ impl Workspace {
                 _ => {}
             }
         }
-        let doc_paths: Vec<PathBuf> = docs.iter().map(|(_, p)| p.clone()).collect();
+        let doc_paths: Vec<PathBuf> = docs.iter().map(|(_, p, _)| p.clone()).collect();
         let blame_paths: Vec<PathBuf> = blames.iter().map(|(_, p)| p.clone()).collect();
         // The statuses shown: the new ones are compared with them, and
         // thrown away, off the main thread. With an untracked build folder
@@ -946,10 +949,16 @@ impl Workspace {
                     Ok(None) => {}
                     Err(e) => eprintln!("weep: {e:#}"),
                 }
-                for ((((doc, _), hunks), conflicted), head) in
+                for ((((doc, path, version), hunks), conflicted), head) in
                     docs.into_iter().zip(hunks).zip(conflicted).zip(heads)
                 {
                     doc.update(cx, |d, cx| {
+                        if d.path.as_ref() != Some(&path)
+                            || (version != d.buffer.version() && !d.is_dirty())
+                        {
+                            this.git_refresh_again = true;
+                            return;
+                        }
                         d.set_head_text(head, cx);
                         d.set_hunks(hunks, cx);
                         d.set_merge_conflict(conflicted, cx);

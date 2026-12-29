@@ -57,6 +57,22 @@ fn bars(
 }
 
 impl EditorView {
+    pub(super) fn can_revert_status(&self, index: usize, cx: &App) -> bool {
+        let doc = self.document.read(cx);
+        !self.read_only && !doc.is_read_only() && doc.can_revert_hunk(index)
+    }
+
+    pub(super) fn revert_status(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.status_popup != Some(index) || !self.can_revert_status(index, cx) {
+            return;
+        }
+        let Some(edit) = self.document.read(cx).hunk_edit(index) else {
+            return;
+        };
+        self.status_popup = None;
+        self.replace_ranges_in_place(vec![edit], cx);
+    }
+
     fn status_left(&self) -> Pixels {
         if self.blame.is_some() {
             self.last_bounds.left() + self.text_offset() + px(self.tm.blame_bar_x)

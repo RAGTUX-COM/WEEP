@@ -4937,13 +4937,9 @@ impl EditorView {
                     ))
                     .child(separator())
                     .child(
-                        button("status-revert", "Revert", true).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.document.update(cx, |d, cx| d.revert_hunk(ix, cx));
-                                this.status_popup = None;
-                                cx.notify();
-                            },
-                        )),
+                        button("status-revert", "Revert", self.can_revert_status(ix, cx)).on_click(
+                            cx.listener(move |this, _, _, cx| this.revert_status(ix, cx)),
+                        ),
                     )
                     .child(
                         button("status-diff", "Diff", true)
@@ -5577,13 +5573,8 @@ impl EditorView {
             )
             .child(gap(1))
             .child(
-                button("status-revert", " Revert ", true).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.document.update(cx, |d, cx| d.revert_hunk(ix, cx));
-                        this.status_popup = None;
-                        cx.notify();
-                    },
-                )),
+                button("status-revert", " Revert ", self.can_revert_status(ix, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.revert_status(ix, cx))),
             )
             .child(
                 button("status-diff", " Diff ", true).on_click(cx.listener(|this, _, _, cx| {
