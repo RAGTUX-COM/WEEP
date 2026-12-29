@@ -812,6 +812,9 @@ impl crate::list::ListKeys for BookmarksTool {
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.select(ix, cx);
     }
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.shell.focus_handle())
+    }
     fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.set_folded(true, cx);
     }
