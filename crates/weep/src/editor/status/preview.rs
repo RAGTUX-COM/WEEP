@@ -31,15 +31,10 @@ impl Detail {
         } else {
             (Vec::new(), Vec::new())
         };
-        let tab = tab.max(1);
         let columns = h
             .old
             .iter()
-            .map(|s| {
-                s.chars().fold(0, |col, c| {
-                    col + if c == '\t' { tab - col % tab } else { 1 }
-                })
-            })
+            .map(|s| horizontal::columns([s.as_str()], tab))
             .max()
             .unwrap_or_default();
         Self {
@@ -306,6 +301,13 @@ pub(in crate::editor) fn paint(
     }
     let range = p.current.clone();
     let radii = Radii::from(m);
+    let old_width = text
+        .iter()
+        .map(|(_, _, line)| line.width)
+        .fold(px(0.), Pixels::max);
+    if old_width > view.text_width {
+        editor.update(cx, |e, _| e.text_width = old_width);
+    }
     window.with_content_mask(Some(clip), |window| {
         for rows in [&current, &previous] {
             for i in 0..rows.len() {

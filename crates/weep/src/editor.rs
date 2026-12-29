@@ -66,6 +66,7 @@ use gpui::{
     Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun,
     UTF16Selection, Window,
 };
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -689,13 +690,14 @@ struct RowInfo {
     display_start: usize,
     /// The char column each segment starts at; `[0]` for an unwrapped row.
     /// Empty for a hidden row.
-    segments: Vec<usize>,
+    segments: Cow<'static, [usize]>,
     /// Display rows after the segments that show no text: an interline
     /// block (Fleet's inline usages) lies over them.
     block: usize,
     /// The row's own indent in columns, which its continuation rows keep
     /// under soft wrap (0 where it does not wrap).
     indent: usize,
+    columns: usize,
 }
 
 /// A tag name's underline: its thickness, and how far above a problem
@@ -779,9 +781,7 @@ struct DisplayMap {
     no_wrap: Vec<usize>,
     /// The rows the last wraps left whole.
     wrapped_no_wrap: Vec<usize>,
-    /// With soft wrap: the widest row left whole, in columns, when it is
-    /// wider than the wrap width (the view then scrolls sideways to it);
-    /// else 0.
+    /// Widest unwrapped row. With soft wrap only tables can exceed the limit.
     wide_cols: usize,
 }
 
@@ -941,6 +941,7 @@ impl DisplayMap {
             None
         };
         let mut wide_cols = 0;
+        let mut changed = buffer.rope().lines_at(unchanged.map_or(0, |u| u.first));
         let mut old_rows = Rc::unwrap_or_clone(std::mem::take(&mut self.rows));
         let old_hints = self.wrapped.take().map(|(_, _, _, hints)| hints);
         let old_hidden = std::mem::take(&mut self.wrapped_hidden);
@@ -959,14 +960,33 @@ impl DisplayMap {
             line_count
         };
         for row in 0..line_count {
+            let old = unchanged.and_then(|u| u.old_row(row));
+            let columns = if wrap_cols.is_some() {
+                0
+            } else if let Some(i) = old {
+                old_rows[i].columns
+            } else {
+                let line = changed.next().expect("changed row");
+                match line.as_str() {
+                    Some(text) => horizontal::columns([text], buffer.indent.width),
+                    None => horizontal::columns(line.chunks(), buffer.indent.width),
+                }
+            };
             if row >= shown_rows || hidden_until.is_some_and(|end| row <= end) {
                 rows.push(RowInfo {
                     display_start: next,
-                    segments: Vec::new(),
+                    segments: Cow::Borrowed(&[]),
                     block: 0,
                     indent: 0,
+                    columns,
                 });
                 continue;
+            }
+            if wrap_cols.is_none() {
+                let visible = self.hidden.row(row).iter().fold(columns, |n, (_, link)| {
+                    n.saturating_sub(link.len().saturating_sub(1))
+                });
+                wide_cols = wide_cols.max(visible);
             }
             hidden_until = None;
             while fold_ix < folds.len() && folds[fold_ix].start_row < row {
@@ -976,7 +996,7 @@ impl DisplayMap {
                 hidden_until = Some(folds[fold_ix].end_row);
             }
             let mut indent = 0;
-            let segments = match wrap_cols {
+            let segments: Cow<'static, [usize]> = match wrap_cols {
                 Some(cols) if self.no_wrap.binary_search(&row).is_ok() => {
                     let len = buffer.line_len(row);
                     let beside: usize = match self.hints.row(row) {
@@ -986,31 +1006,25 @@ impl DisplayMap {
                     if len + beside > cols {
                         wide_cols = wide_cols.max(len + beside);
                     }
-                    vec![0]
+                    Cow::Borrowed(&[0])
                 }
                 Some(cols) if hidden_until.is_none() => {
                     // The old row's wrap when its text and hints are the same.
-                    let kept = unchanged
-                        .as_ref()
-                        .and_then(|u| u.old_row(row))
-                        .and_then(|old| {
-                            let info = old_rows.get_mut(old)?;
-                            if info.segments.is_empty() {
-                                return None;
-                            }
-                            let before = old_hints.as_ref().map_or(&[][..], |h| h.row(old));
-                            let now = self.hints.row(row);
-                            let same = (before.is_empty() && now.is_empty()) || {
-                                let len = buffer.line_len(row);
-                                inlay::cells_by_char(before, len) == inlay::cells_by_char(now, len)
-                            };
-                            let same = same
-                                && link_fold::same_columns(
-                                    old_hidden.row(old),
-                                    self.hidden.row(row),
-                                );
-                            same.then(|| (std::mem::take(&mut info.segments), info.indent))
-                        });
+                    let kept = old.and_then(|old| {
+                        let info = old_rows.get_mut(old)?;
+                        if info.segments.is_empty() {
+                            return None;
+                        }
+                        let before = old_hints.as_ref().map_or(&[][..], |h| h.row(old));
+                        let now = self.hints.row(row);
+                        let same = (before.is_empty() && now.is_empty()) || {
+                            let len = buffer.line_len(row);
+                            inlay::cells_by_char(before, len) == inlay::cells_by_char(now, len)
+                        };
+                        let same = same
+                            && link_fold::same_columns(old_hidden.row(old), self.hidden.row(row));
+                        same.then(|| (std::mem::take(&mut info.segments), info.indent))
+                    });
                     let (segments, kept_indent) = kept.unwrap_or_else(|| {
                         let line = buffer.line(row);
                         let hints = match self.hints.row(row) {
@@ -1019,21 +1033,21 @@ impl DisplayMap {
                         };
                         let indent = wrap_indent_cols(&line, buffer.indent.width, cols);
                         (
-                            wrap_points(
+                            Cow::Owned(wrap_points(
                                 &line,
                                 buffer.indent.width,
                                 cols,
                                 &hints,
                                 indent,
                                 self.hidden.row(row),
-                            ),
+                            )),
                             indent,
                         )
                     });
                     indent = kept_indent;
                     segments
                 }
-                _ => vec![0],
+                _ => Cow::Borrowed(&[0]),
             };
             let block = blocks
                 .iter()
@@ -1051,6 +1065,7 @@ impl DisplayMap {
                 block,
                 segments,
                 indent,
+                columns,
             });
             let info = rows.last().expect("pushed");
             next += info.segments.len() + info.block;
@@ -1077,7 +1092,7 @@ impl DisplayMap {
     /// reaches back to them.
     fn unchanged_rows(&self, buffer: &Buffer, wrap_cols: Option<usize>) -> Option<UnchangedRows> {
         let (version, cols, tab, _) = self.wrapped.as_ref()?;
-        if *cols != wrap_cols || *tab != buffer.indent.width || wrap_cols.is_none() {
+        if *cols != wrap_cols || *tab != buffer.indent.width {
             return None;
         }
         let edits = buffer.edits_since(*version)?;
@@ -1468,13 +1483,9 @@ pub struct EditorView {
     /// corner's row, which ends over the bar's column (`corner::track_top`),
     /// else 0. Set as the corner renders, read by the bar's paint and pointer.
     bar_top: Pixels,
-    /// The bar along the view's bottom, there while a line is longer than
-    /// the text area (never with soft wrap): its drag and fades, whether
-    /// the pointer is on it, and the longest line's chars at a buffer
-    /// version (counted once an edit).
     hbar: crate::scrollbar::BarState,
     hbar_hovered: bool,
-    longest: Option<(u64, usize)>,
+    text_width: Pixels,
     badge: (usize, usize, usize),
     blame_hovered: bool,
     /// A Markdown preview to the right of this editor, as wide as it, with
@@ -1679,7 +1690,7 @@ impl EditorView {
             bar_top: px(0.),
             hbar: crate::scrollbar::BarState::default(),
             hbar_hovered: false,
-            longest: None,
+            text_width: px(0.),
             badge: (0, 0, 0),
             status_beside: std::cell::Cell::new(None),
             top_inset: px(0.),
@@ -2850,8 +2861,10 @@ impl EditorView {
                 (hints, Vec::new())
             };
             let hints = inlay::Hints::new(hints, buffer, wrap_cols, pads, color);
-            rewrap =
-                wrap_cols.is_some() && (self.map.hints != hints || self.map.no_wrap != no_wrap);
+            if self.map.hints != hints || self.map.no_wrap != no_wrap {
+                rewrap = wrap_cols.is_some();
+                self.text_width = px(0.);
+            }
             self.map.no_wrap = no_wrap;
             self.map.hints = hints;
             self.map.hints_for = hints_for;
@@ -2872,9 +2885,18 @@ impl EditorView {
         let hidden = link_fold::Hidden::new(hidden);
         if self.map.hidden != hidden {
             self.map.hidden = hidden;
-            rewrap |= wrap_cols.is_some();
+            rewrap = true;
         }
-        if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols || rewrap {
+        let tab_changed = self
+            .map
+            .wrapped
+            .as_ref()
+            .is_some_and(|(_, _, tab, _)| *tab != buffer.indent.width);
+        if self.map.version != Some(version)
+            || self.map.wrap_cols != wrap_cols
+            || tab_changed
+            || rewrap
+        {
             // The same text wrapped at another width (the window resized, a
             // panel dragged, soft wrap toggled): the text at the view's top
             // stays there, as the rows above it wrap into more or fewer.
@@ -2883,6 +2905,7 @@ impl EditorView {
                 && self.scroll_y > px(0.))
             .then(|| self.map.top_anchor(self.scroll_y));
             self.map.rebuild(buffer, wrap_cols);
+            self.text_width = px(0.);
             if let Some(anchor) = anchor {
                 self.scroll_y = self.map.scroll_to_anchor(&anchor);
             }
@@ -4409,39 +4432,16 @@ impl EditorView {
         (left, width.max(px(0.)))
     }
 
-    /// How wide the text is taken to be: the longest line's chars at one
-    /// space each with the caret's margin after them (an estimate: a tab or
-    /// a wide char is more than a space), and never less than what the view
-    /// is scrolled to, so the bar's thumb always has a place.
-    fn content_width(&mut self, cx: &App) -> Pixels {
-        let buffer = &self.document.read(cx).buffer;
-        let version = buffer.version();
-        let chars = match self.longest {
-            // Soft-wrapped: only a row left whole is wider than the view.
-            _ if self.options.soft_wrap => self.map.wide_cols,
-            Some((v, chars)) if v == version => chars,
-            _ => {
-                let chars = buffer.longest_line();
-                self.longest = Some((version, chars));
-                chars
-            }
-        };
-        let chars = chars.max(self.status_columns());
-        let text = self.space_width() * (chars as f32 + EDITOR_SCROLL_MARGIN_COLUMNS);
-        text.max(self.scroll_x + self.text_area().1)
-    }
-
     /// The bar along the bottom: its thumb along the text area's width,
-    /// None when every line fits, with soft wrap, or where the view has no
-    /// bar (the tui skin, a merge result).
-    fn hbar_thumb(&mut self, cx: &App) -> Option<crate::scrollbar::Thumb> {
+    /// None when every line fits or the view has no bar (the tui skin, a merge result).
+    fn hbar_thumb(&self) -> Option<crate::scrollbar::Thumb> {
         if self.tm.cell.is_some() || self.tm.scrollbar_thumb <= 0. || !self.scrolls_sideways() {
             return None;
         }
         let view = f32::from(self.text_area().1);
         crate::scrollbar::thumb(
             f32::from(self.scroll_x),
-            f32::from(self.content_width(cx)),
+            f32::from(self.max_scroll_x()) + view,
             view,
             view,
             self.tm.scrollbar_thumb_min,
@@ -4461,7 +4461,7 @@ impl EditorView {
             && along >= px(0.)
             && along < width
             && !self.on_bar(position, cx)
-            && self.hbar_thumb(cx).is_some()
+            && self.hbar_thumb().is_some()
     }
 
     /// A press on the bottom bar holds its thumb, or brings it under the
@@ -4470,7 +4470,7 @@ impl EditorView {
         if !self.on_hbar(event.position, cx) {
             return false;
         }
-        let Some(thumb) = self.hbar_thumb(cx) else {
+        let Some(thumb) = self.hbar_thumb() else {
             return false;
         };
         let at = f32::from(event.position.x - self.last_bounds.origin.x - self.text_area().0);
@@ -4701,7 +4701,7 @@ impl EditorView {
         }
         if let Some(grab) = self.hbar.drag {
             self.hbar_hovered = self.on_hbar(event.position, cx);
-            if let Some(thumb) = self.hbar_thumb(cx) {
+            if let Some(thumb) = self.hbar_thumb() {
                 let at =
                     f32::from(event.position.x - self.last_bounds.origin.x - self.text_area().0);
                 self.scroll_x = px(thumb.drag(at, grab)).max(px(0.));
@@ -4859,8 +4859,7 @@ impl EditorView {
             };
             let dx = event.delta.pixel_delta(step).x;
             if dx != px(0.) {
-                let max = self.content_width(cx) - self.text_area().1;
-                self.scroll_x = (self.scroll_x - dx).clamp(px(0.), max.max(px(0.)));
+                self.scroll_x = (self.scroll_x - dx).clamp(px(0.), self.max_scroll_x());
                 cx.notify();
             }
             return;
@@ -4882,12 +4881,8 @@ impl EditorView {
             let max_rows = (max / px(cell.h)).ceil();
             let row = (self.scroll_y / px(cell.h)).round();
             self.scroll_y = px(cell.h) * (row - rows).clamp(0., max_rows.max(0.));
-            if !self.scrolls_sideways() {
-                self.scroll_x = px(0.);
-            } else {
-                let col = (self.scroll_x / px(cell.w)).round();
-                self.scroll_x = px(cell.w) * (col - cols).max(0.);
-            }
+            let col = (self.scroll_x / px(cell.w)).round();
+            self.scroll_x = (px(cell.w) * (col - cols)).clamp(px(0.), self.max_scroll_x());
             cx.notify();
             return;
         }
@@ -7245,6 +7240,9 @@ impl Element for EditorElement {
                 .document
                 .update(cx, |doc, _| doc.refresh_indent(&settings));
             editor.sync_map(cx);
+            if font_changed {
+                editor.text_width = px(0.);
+            }
             let max = editor.max_scroll_y(cx);
             // A wheel notch's glide moves on by this frame's time, and asks
             // for the next while it is under way.
@@ -7373,6 +7371,7 @@ impl Element for EditorElement {
         let mut lenses: Vec<LensLayout> = Vec::new();
         let mut lens_boxes: Vec<(usize, usize, Range<Pixels>)> = Vec::new();
         let map = folds;
+        let visible = map.visible_rows(scroll_y, bounds, viewport);
         let mut rows = Vec::new();
         let mut mark_rows = Vec::new();
         let mut problem_mark_rows = Vec::new();
@@ -7450,7 +7449,6 @@ impl Element for EditorElement {
             // A parse of a changed (or new) text starts off the main thread.
             doc.schedule_parse(cx);
             let line_count = doc.buffer.line_count();
-            let visible = map.visible_rows(scroll_y, bounds, viewport);
             let first_display = visible.start;
             let last_display = visible.end;
             let (first_row, _) = map.at(first_display);
@@ -8215,7 +8213,8 @@ impl Element for EditorElement {
             let mark = crate::vim::effects::END_OF_BUFFER.to_string();
             shape_number(mark, theme.line_number, window)
         });
-        self.editor.update(cx, |editor, _| {
+        let scroll_x = self.editor.update(cx, |editor, _| {
+            editor.measure_width(&rows, visible == (0..map.total), window);
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
             editor.gutter_marks = gutter_marks;
@@ -8248,6 +8247,7 @@ impl Element for EditorElement {
                     marks,
                 };
             }
+            editor.scroll_x
         });
         Prepaint {
             hitbox,
@@ -9240,7 +9240,7 @@ impl Element for EditorElement {
             // The bar along the bottom, while a line is longer than the text
             // area: the same thumb and track, along the text area's width.
             let level = self.editor.update(cx, |e, cx| {
-                let thumb = e.hbar_thumb(cx)?;
+                let thumb = e.hbar_thumb()?;
                 let now = std::time::Instant::now();
                 let over = prepaint.hitbox.is_hovered(window);
                 let hovered = e.hbar_hovered && over;
@@ -10360,6 +10360,53 @@ mod tests {
     }
 
     #[test]
+    fn unwrapped_width_tracks_tab_stops_edits_and_folds() {
+        let mut buffer = Buffer::new("one\n\tα\tz\nend\n");
+        buffer.indent.width = 4;
+        let mut map = DisplayMap::default();
+        let mut cursor = Cursor::new(&buffer);
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 9);
+        cursor.insert(&mut buffer, "x\n");
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 9);
+        map.folds.push(Folded {
+            start_row: 1,
+            end_row: 2,
+            inner: buffer.line_to_char(1) + 2..buffer.line_to_char(3) - 1,
+        });
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 3);
+        map.folds.clear();
+        buffer.indent.width = 2;
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 5);
+        cursor.select(&buffer, buffer.line_to_char(2), buffer.line_to_char(3));
+        cursor.insert(&mut buffer, "");
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 3);
+        cursor.undo(&mut buffer);
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 5);
+        map.rebuild(&buffer, Some(4));
+        assert_eq!(map.wide_cols, 0);
+    }
+
+    #[test]
+    fn a_collapsed_markdown_address_takes_one_column() {
+        let buffer = Buffer::new("one\n[L](https://example.com)\n");
+        let mut map = DisplayMap {
+            hidden: link_fold::Hidden::new(vec![(1, 4..23)]),
+            ..Default::default()
+        };
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 6);
+        map.hidden = link_fold::Hidden::default();
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 24);
+    }
+
+    #[test]
     fn interline_blocks_take_display_rows_after_their_row() {
         let buffer = Buffer::new("a\nb\nc");
         let mut map = DisplayMap {
@@ -10754,9 +10801,10 @@ mod tests {
         let segments = |m: &DisplayMap| -> Vec<(usize, Vec<usize>)> {
             m.rows
                 .iter()
-                .map(|r| (r.display_start, r.segments.clone()))
+                .map(|r| (r.display_start, r.segments.to_vec()))
                 .collect()
         };
+        let mut unwrapped = DisplayMap::default();
         for step in 0..300 {
             let len = buffer.len_chars();
             match next(8) {
@@ -10788,6 +10836,14 @@ mod tests {
                 ..DisplayMap::default()
             };
             whole.rebuild(&buffer, Some(12));
+            unwrapped.rebuild(&buffer, None);
+            let widest = buffer
+                .text()
+                .split('\n')
+                .map(|s| horizontal::columns([s], buffer.indent.width))
+                .max()
+                .unwrap();
+            assert_eq!(unwrapped.wide_cols, widest, "step {step}");
             assert_eq!(segments(&map), segments(&whole), "step {step}");
             assert_eq!(map.total, whole.total, "step {step}");
         }

@@ -1,5 +1,23 @@
-use super::{shape_display_line, EditorView, Theme, EDITOR_SCROLL_MARGIN_COLUMNS};
-use gpui::{px, App, Window};
+use super::{
+    laid_text_width, shape_display_line, EditorView, LaidOutRow, Theme,
+    EDITOR_SCROLL_MARGIN_COLUMNS,
+};
+use gpui::{px, App, Pixels, Window};
+
+pub(super) fn columns<'a>(chunks: impl IntoIterator<Item = &'a str>, tab: usize) -> usize {
+    let tab = tab.max(1);
+    let mut col = 0;
+    for chunk in chunks {
+        let mut text = chunk.trim_end_matches('\n');
+        while let Some((before, after)) = text.split_once('\t') {
+            col += before.chars().count();
+            col += tab - col % tab;
+            text = after;
+        }
+        col += text.chars().count();
+    }
+    col
+}
 
 pub(crate) fn scroll_x_to_show(prev: f32, caret: f32, view: f32, margin: f32) -> f32 {
     reveal_line(prev, caret, caret, f32::INFINITY, view, margin)
@@ -27,7 +45,57 @@ fn reveal_line(prev: f32, head: f32, anchor: f32, end: f32, view: f32, margin: f
         .max(0.)
 }
 
+fn scroll_limit(text: Pixels, view: Pixels, caret: Pixels, margin: Pixels) -> Pixels {
+    let remaining = (view - caret).max(px(0.));
+    if text <= remaining {
+        return px(0.);
+    }
+    text - remaining + margin.min(remaining * 0.25)
+}
+
 impl EditorView {
+    pub(super) fn measure_width(
+        &mut self,
+        rows: &[LaidOutRow],
+        complete: bool,
+        window: &mut Window,
+    ) {
+        if !self.scrolls_sideways() {
+            return;
+        }
+        let space = self.space_width();
+        if !complete {
+            self.text_width = self.text_width.max(space * self.map.wide_cols as f32);
+        }
+        for row in rows {
+            let end = px(row.wrap_x) + laid_text_width(row, space, &self.tm);
+            self.text_width = self.text_width.max(end);
+        }
+        let max = self.max_scroll_x();
+        if self.scroll_x > max {
+            self.scroll_x = max;
+            window.request_animation_frame();
+        }
+    }
+
+    pub(super) fn max_scroll_x(&self) -> Pixels {
+        if !self.scrolls_sideways() {
+            return px(0.);
+        }
+        let space = self.space_width();
+        let width = self.text_width.max(space * self.status_columns() as f32);
+        let limit = scroll_limit(
+            width,
+            self.text_area().1,
+            px(self.tm.caret_width),
+            space * EDITOR_SCROLL_MARGIN_COLUMNS,
+        );
+        match self.tm.cell {
+            Some(cell) => px(cell.w) * (limit / px(cell.w)).ceil(),
+            None => limit,
+        }
+    }
+
     pub(super) fn reveal_caret_x(&mut self, window: &mut Window, cx: &App) {
         let at = self.cursor_position(cx);
         let doc = self.document.read(cx);
@@ -64,6 +132,16 @@ impl EditorView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_stops_with_the_last_column_in_reach() {
+        let limit = |text, view| scroll_limit(px(text), px(view), px(2.), px(40.));
+        assert_eq!(limit(30., 176.), px(0.));
+        assert_eq!(limit(174., 176.), px(0.));
+        assert_eq!(limit(930., 176.), px(796.));
+        assert_eq!(limit(305., 38.), px(278.));
+        assert_eq!(limit(930., 950.), px(0.));
+    }
 
     #[test]
     fn the_view_scrolls_sideways_only_as_far_as_the_caret_needs() {

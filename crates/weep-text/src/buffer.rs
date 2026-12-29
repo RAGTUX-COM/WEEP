@@ -375,8 +375,7 @@ impl Buffer {
         len
     }
 
-    /// The chars of the longest row, its line break left out: how far a
-    /// view without soft wrap scrolls sideways. One pass over the rows.
+    /// The chars of the longest row, its line break left out.
     pub fn longest_line(&self) -> usize {
         self.rope
             .lines()

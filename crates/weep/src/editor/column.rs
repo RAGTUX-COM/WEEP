@@ -157,9 +157,8 @@ impl EditorView {
         let area = self.column_area();
         let past = pointer - pointer.clamp(&area.origin, &area.bottom_right());
         let before = (self.scroll_x, self.scroll_y);
-        if past.x != px(0.) && self.scrolls_sideways() {
-            self.scroll_x = (self.scroll_x + drag_step(past.x))
-                .clamp(px(0.), self.content_width(cx) - area.size.width);
+        if past.x != px(0.) {
+            self.scroll_x = (self.scroll_x + drag_step(past.x)).clamp(px(0.), self.max_scroll_x());
         }
         if past.y != px(0.) {
             let last = self.map.top(self.map.total) - self.last_bounds.size.height;
