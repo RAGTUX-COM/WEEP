@@ -3019,24 +3019,57 @@ impl Workspace {
         name: &str,
         cx: &mut Context<Self>,
     ) -> Result<PathBuf, String> {
+        let to = self.relocate(path, file_rename::Destination::Name(name), cx)?;
+        if to != path {
+            self.save_layout();
+            self.files_changed(cx);
+            self.file_tree.update(cx, |tree, _| tree.select_path(&to));
+            cx.notify();
+        }
+        Ok(to)
+    }
+
+    fn move_files(&mut self, paths: &[PathBuf], folder: &Path, cx: &mut Context<Self>) {
+        let mut selected = file_delete::roots(paths.to_vec());
+        let mut moved = false;
+        for path in &mut selected {
+            match self.relocate(path, file_rename::Destination::Folder(folder), cx) {
+                Ok(to) => {
+                    moved |= *path != to;
+                    *path = to;
+                }
+                Err(error) => {
+                    self.notify_error("Cannot move", format!("{}: {error}", path.display()), cx);
+                }
+            }
+        }
+        if moved {
+            self.save_layout();
+            self.files_changed(cx);
+            self.file_tree
+                .update(cx, |tree, cx| tree.finish_move(folder, &selected, cx));
+            cx.notify();
+        }
+    }
+
+    /// Only after the file or folder moved on disk do its documents, tabs,
+    /// breakpoints, navigation history and language servers follow it.
+    fn relocate(
+        &mut self,
+        from: &Path,
+        destination: file_rename::Destination<'_>,
+        cx: &mut Context<Self>,
+    ) -> Result<PathBuf, String> {
         let local = self
             .documents
             .iter()
             .filter_map(|d| d.read(cx).path.as_deref());
         let elsewhere =
             closing::documents_elsewhere(cx.entity_id(), cx).filter_map(|doc| doc.path.as_deref());
-        let to = file_rename::rename(path, name, local, elsewhere)?;
-        if to != path {
-            self.path_renamed(path, to.clone(), cx);
+        let to = file_rename::rename(from, destination, local, elsewhere)?;
+        if to == from {
+            return Ok(to);
         }
-        Ok(to)
-    }
-
-    /// After a file or a folder was renamed or moved on disk: whatever was
-    /// kept under its old path follows (the documents and their tabs, the
-    /// breakpoints, the recent and closed files, the navigation history,
-    /// the language servers), and the tree reloads.
-    fn path_renamed(&mut self, from: &Path, to: PathBuf, cx: &mut Context<Self>) {
         if let Some(store) = BreakpointStore::try_global(cx) {
             store.update(cx, |store, cx| store.rename_path(from, &to, cx));
         }
@@ -3067,12 +3100,7 @@ impl Workspace {
         // A recent file the moved one took the place of.
         let mut seen = std::collections::HashSet::new();
         self.recent.retain(|path| seen.insert(path.clone()));
-        self.save_layout();
-        self.files_changed(cx);
-        self.file_tree.update(cx, |tree, _| {
-            tree.select_path(&to);
-        });
-        cx.notify();
+        Ok(to)
     }
 
     /// M8: a debugger tool opens a frame's or a breakpoint's line, or shows

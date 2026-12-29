@@ -2609,7 +2609,7 @@ impl Workspace {
                 let focus = self.file_tree.read(cx).focus_handle(cx);
                 self.open_menu(entries, *position, Some(focus), cx);
             }
-            FileTreeEvent::Moved { from, to } => self.path_renamed(from, to.clone(), cx),
+            FileTreeEvent::Move { paths, folder } => self.move_files(paths, folder, cx),
             FileTreeEvent::Rename { path, name } => match self.rename_path(path, name, cx) {
                 Ok(to) => {
                     self.file_tree

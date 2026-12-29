@@ -1,5 +1,6 @@
 use super::{FileTarget, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub(super) struct Selection<T = usize> {
@@ -35,6 +36,33 @@ impl Selection {
             anchor: None,
             highlight: None,
         }
+    }
+
+    pub fn after_drop(rows: &[Row], folder: &Path, paths: &[PathBuf]) -> Option<Self> {
+        let paths: HashSet<_> = paths.iter().map(PathBuf::as_path).collect();
+        let mut members = Vec::new();
+        let mut lead = None;
+        for (ix, row) in rows.iter().enumerate() {
+            // A drop can join the folder and its only child into one compact row.
+            if row
+                .path
+                .ancestors()
+                .take(row.names.len())
+                .any(|p| paths.contains(p))
+            {
+                members.push(ix);
+                if row.path.starts_with(folder) {
+                    lead.get_or_insert(ix);
+                }
+            }
+        }
+        let lead = lead.or_else(|| members.first().copied())?;
+        Some(Self {
+            lead: Some(lead),
+            members,
+            anchor: Some(lead),
+            highlight: Some(lead),
+        })
     }
 
     pub fn rebind(&mut self, before: &[Row], after: &[Row], folded: &mut Option<Folded>) {
@@ -91,7 +119,7 @@ mod tests {
             is_dir: dir,
             expanded,
             depth: 0,
-            names: vec![],
+            names: vec![path.rsplit('/').next().unwrap().into()],
             index: vec![],
             last: false,
             rails: vec![],
@@ -110,6 +138,15 @@ mod tests {
             anchor: Some(i),
             highlight: Some(i),
         }
+    }
+
+    #[test]
+    fn a_partial_drop_keeps_the_failed_row_and_focuses_the_moved_one() {
+        let rows = [file("a"), file("dst/a"), file("dst/b")];
+        let selected =
+            Selection::after_drop(&rows, Path::new("dst"), &["a".into(), "dst/b".into()]).unwrap();
+        assert_eq!(selected.members, [0, 2]);
+        assert_eq!((selected.lead, selected.highlight), (Some(2), Some(2)));
     }
 
     #[test]

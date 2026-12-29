@@ -59,8 +59,11 @@ pub enum FileTreeEvent {
         selected: Vec<FileTarget>,
         position: Point<Pixels>,
     },
-    /// A row was dropped on a folder and moved on disk.
-    Moved { from: PathBuf, to: PathBuf },
+    /// Ask the workspace to check open documents before moving anything.
+    Move {
+        paths: Vec<PathBuf>,
+        folder: PathBuf,
+    },
     /// The field stays open until the workspace accepts the name.
     Rename { path: PathBuf, name: String },
 }
@@ -316,9 +319,6 @@ pub struct FileTree {
     folded: Option<Folded>,
     options: Options,
     renaming: Option<Renaming>,
-    /// The press being dispatched began on a folder's arrow (`folder_arrow`);
-    /// the row's own handler, which runs next, takes it.
-    arrow_pressed: bool,
     /// Git status by path (M4): names coloured and badged as Fleet's.
     /// Shared, so the refresh compares and frees a map off the main
     /// thread (`Workspace::refresh_git`).
@@ -495,12 +495,11 @@ fn click_toggles_folder(mode: ClickMode, count: usize, on_arrow: bool) -> bool {
         }
 }
 
-/// Makes `arrow` a folder's arrow. It only notes the press: the event goes on
-/// to the row, which can then toggle the folder without selecting it.
-fn folder_arrow(arrow: gpui::Div, entity: &Entity<FileTree>) -> gpui::Div {
+fn folder_arrow(arrow: gpui::Div, ix: usize, entity: &Entity<FileTree>) -> gpui::Div {
     let entity = entity.clone();
-    arrow.on_mouse_down(MouseButton::Left, move |_, _, cx| {
-        entity.update(cx, |this, _| this.arrow_pressed = true);
+    arrow.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        cx.stop_propagation();
+        entity.update(cx, |this, cx| this.click(ix, event, true, window, cx));
     })
 }
 
@@ -555,7 +554,6 @@ impl FileTree {
             menu_anchor: Default::default(),
             options,
             renaming: None,
-            arrow_pressed: false,
             statuses: Arc::default(),
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -884,18 +882,21 @@ impl FileTree {
     fn click(
         &mut self,
         row_ix: usize,
-        count: usize,
+        event: &gpui::MouseDownEvent,
         on_arrow: bool,
-        ctrl: bool,
-        shift: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if ctrl {
+        self.cancel_rename(cx);
+        self.query.clear();
+        self.focus_handle.focus(window, cx);
+        let count = event.click_count;
+        if event.modifiers.control || event.modifiers.platform {
             self.toggle_in_selection(row_ix);
             cx.notify();
             return;
         }
-        if shift {
+        if event.modifiers.shift {
             self.select_range_to(row_ix);
             cx.notify();
             return;
@@ -1451,44 +1452,14 @@ impl FileTree {
 
     // ---- drag and drop ------------------------------------------------------------
 
-    /// Moves the dragged paths into the folder at `row_ix` (a file row's
-    /// parent folder); each move is reported so open tabs can follow.
-    fn drop_onto(&mut self, row_ix: usize, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(row_ix).cloned() else {
-            return;
-        };
-        let target = if row.is_dir {
-            row.path.clone()
-        } else {
-            match row.path.parent() {
-                Some(p) => p.to_path_buf(),
-                None => return,
-            }
-        };
-        let mut moved = false;
-        for from in paths {
-            let Some(name) = from.file_name() else {
-                continue;
-            };
-            let to = target.join(name);
-            if *from == to || to.starts_with(from) || to.exists() {
-                continue;
-            }
-            match std::fs::rename(from, &to) {
-                Ok(()) => {
-                    moved = true;
-                    cx.emit(FileTreeEvent::Moved {
-                        from: from.clone(),
-                        to,
-                    });
-                }
-                Err(e) => eprintln!("weep: cannot move {}: {e}", from.display()),
-            }
-        }
-        if moved {
-            self.reload(cx);
-            self.expand_to(&target);
-            self.rebuild_rows();
+    pub fn finish_move(&mut self, folder: &Path, paths: &[PathBuf], cx: &mut Context<Self>) {
+        self.expand_to(folder);
+        self.rebuild_rows();
+        if let Some(selected) = Selection::after_drop(&self.rows, folder, paths) {
+            self.segment = None;
+            self.folded = None;
+            self.selection = selected;
+            self.scroll_to(self.cursor_row());
             cx.notify();
         }
     }
@@ -1595,6 +1566,9 @@ impl FileTree {
         );
         let drag_paths = if selected {
             self.selected_paths()
+                .into_iter()
+                .filter(|p| *p != self.root.path)
+                .collect()
         } else {
             vec![row.path.clone()]
         };
@@ -1673,7 +1647,7 @@ impl FileTree {
                                         "expui/general/chevronRight"
                                     };
                                     d.h_full()
-                                        .when(not_renaming, |d| folder_arrow(d, entity))
+                                        .when(not_renaming, |d| folder_arrow(d, ix, entity))
                                         .child(icon(chevron, m.icon_size, theme.icon_primary))
                                 } else {
                                     d.child(icon(
@@ -1752,19 +1726,15 @@ impl FileTree {
             .w_full()
             .cursor_pointer()
             .when(not_renaming, |d| {
-                d.on_mouse_down(MouseButton::Left, {
+                // Starting a drag must neither collapse a multi-selection nor open a preview.
+                d.on_click({
                     let entity = entity.clone();
                     move |event, window, cx| {
-                        let count = event.click_count;
-                        let ctrl = event.modifiers.control || event.modifiers.platform;
-                        let shift = event.modifiers.shift;
-                        entity.update(cx, |this, cx| {
-                            this.cancel_rename(cx);
-                            this.query.clear();
-                            this.focus_handle.focus(window, cx);
-                            let on_arrow = std::mem::take(&mut this.arrow_pressed);
-                            this.click(ix, count, on_arrow, ctrl, shift, cx);
-                        });
+                        if let gpui::ClickEvent::Mouse(event) = event {
+                            entity.update(cx, |this, cx| {
+                                this.click(ix, &event.down, false, window, cx)
+                            });
+                        }
                     }
                 })
             })
@@ -1778,7 +1748,7 @@ impl FileTree {
                     });
                 }
             })
-            .when(!is_root, |d| {
+            .when(!is_root && not_renaming, |d| {
                 d.on_drag(DraggedPaths { paths: drag_paths }, move |_, at, _, cx| {
                     let ghost = cx.new(|_| DragGhost {
                         title: ghost_title.clone(),
@@ -1797,9 +1767,18 @@ impl FileTree {
             })
             .on_drop({
                 let entity = entity.clone();
+                let folder = if row.is_dir {
+                    row.path.clone()
+                } else {
+                    row.path.parent().unwrap_or(&self.root.path).to_owned()
+                };
                 move |dragged: &DraggedPaths, _, cx| {
-                    let paths = dragged.paths.clone();
-                    entity.update(cx, |this, cx| this.drop_onto(ix, &paths, cx));
+                    entity.update(cx, |_, cx| {
+                        cx.emit(FileTreeEvent::Move {
+                            paths: dragged.paths.clone(),
+                            folder: folder.clone(),
+                        })
+                    });
                 }
             })
             .child(body)
@@ -1877,7 +1856,7 @@ impl FileTree {
                     *m,
                 ))
             })
-            .child(mark(glyph, glyph_color).when(has_arrow, |d| folder_arrow(d, entity)))
+            .child(mark(glyph, glyph_color).when(has_arrow, |d| folder_arrow(d, ix, entity)))
             .child(div().w(px(cell.w)).flex_shrink_0())
             .map(|d| match renaming {
                 Some(input) => d.child(div().flex_1().min_w_0().h_full().child(input)),
