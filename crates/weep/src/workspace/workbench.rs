@@ -2616,7 +2616,12 @@ impl Workspace {
                         .update(cx, |tree, cx| tree.finish_rename(&to, cx));
                     self.focus_later(self.file_tree.read(cx).focus_handle(cx), cx);
                 }
-                Err(error) => self.notify_error("Cannot rename", error, cx),
+                Err(error) if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui => {
+                    self.notify_error("Cannot rename", error, cx)
+                }
+                Err(error) => self.file_tree.update(cx, |tree, cx| {
+                    tree.rename_error(Some(error.into()), cx);
+                }),
             },
             FileTreeEvent::Open { .. } => {}
         }

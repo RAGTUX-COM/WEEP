@@ -76,6 +76,7 @@ struct Renaming {
     /// whose one name is renamed.
     row: PathBuf,
     input: Entity<TextInput>,
+    error: Option<SharedString>,
     _subscription: Subscription,
 }
 
@@ -1422,7 +1423,8 @@ impl FileTree {
                     this.cancel_rename(cx);
                     this.focus_handle.focus(window, cx);
                 }
-                _ => {}
+                InputEvent::Changed => this.rename_error(None, cx),
+                InputEvent::Tab { .. } => {}
             },
         );
         input.read(cx).focus_handle(cx).focus(window, cx);
@@ -1430,10 +1432,20 @@ impl FileTree {
             path: path.to_path_buf(),
             row,
             input,
+            error: None,
             _subscription: subscription,
         });
         cx.notify();
         true
+    }
+
+    pub fn rename_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        if let Some(rename) = &mut self.renaming {
+            if rename.error != error {
+                rename.error = error;
+                cx.notify();
+            }
+        }
     }
 
     fn cancel_rename(&mut self, cx: &mut Context<Self>) {
@@ -1574,11 +1586,7 @@ impl FileTree {
         };
         let drag_bg = theme.drag_bg;
         let drag_border = theme.drag_border_highlight;
-        let renaming = self
-            .renaming
-            .as_ref()
-            .filter(|r| r.row == row.path)
-            .map(|r| r.input.clone());
+        let renaming = self.renaming.as_ref().filter(|r| r.row == row.path);
         let not_renaming = renaming.is_none();
         let body: gpui::AnyElement = match tui {
             Some((cell, cols, slot)) => self.tui_row_body(
@@ -1591,7 +1599,7 @@ impl FileTree {
                 highlighted,
                 text_color,
                 status,
-                renaming,
+                renaming.map(|r| r.input.clone()),
                 marked_text(&row.names.join(SEPARATOR), &marks, tui_underline, theme),
                 entity,
                 theme,
@@ -1608,17 +1616,28 @@ impl FileTree {
                 .pl(px(indent))
                 .pr(px(m.panel_pad_x))
                 .rounded(px(m.tree_row_radius))
-                .when(selected && focused, |d| d.bg(theme.list_bg_focused))
-                .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
-                .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                .when(not_renaming && selected && focused, |d| {
+                    d.bg(theme.list_bg_focused)
+                })
+                .when(not_renaming && selected && !focused, |d| {
+                    d.bg(theme.list_bg_selected)
+                })
+                .when(not_renaming && !selected, |d| {
+                    d.hover(|s| s.bg(theme.list_bg_hovered))
+                })
                 .when(highlighted, |d| {
                     d.border(px(m.tree_highlight_border))
                         .border_color(theme.tree_focus_border)
                 })
                 // The renamed row: Fleet's focus ring around icon and field.
-                .when(renaming.is_some(), |d| {
+                .when_some(renaming, |d, rename| {
                     d.border(px(m.input_focus_border))
-                        .border_color(theme.input_focus_border)
+                        .bg(theme.input_bg)
+                        .border_color(if rename.error.is_some() {
+                            theme.input_focus_border_error
+                        } else {
+                            theme.input_focus_border
+                        })
                 })
                 .when(!is_root, |d| {
                     d.child(
@@ -1650,7 +1669,13 @@ impl FileTree {
                     )
                 })
                 .map(|d| match renaming {
-                    Some(input) => d.child(div().flex_1().min_w_0().h_full().child(input)),
+                    Some(rename) => d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(rename.input.clone()),
+                    ),
                     None => {
                         // The ellipsis belongs to the last name alone, in a box as
                         // wide as the row has left. A text sized to its own shaped
@@ -1695,7 +1720,7 @@ impl FileTree {
                         )
                     }
                 })
-                .children(badge.map(|b| {
+                .children(badge.filter(|_| not_renaming).map(|b| {
                     div()
                         .ml_auto()
                         .size(px(m.tree_badge_box))
@@ -1790,6 +1815,9 @@ impl FileTree {
                 }
             })
             .child(body)
+            .when_some(renaming.and_then(|r| r.error.clone()), |d, error| {
+                d.child(rename_message(error, theme, m))
+            })
     }
 
     /// A row in the tui skin, one cell high and `cols` cells wide: the guides,
@@ -1972,6 +2000,27 @@ impl FileTree {
     }
 }
 
+fn rename_message(error: SharedString, theme: &Theme, m: &Metrics) -> impl IntoElement {
+    use gpui::{anchored, deferred, point, size, Anchor, AnchoredPositionMode, Bounds};
+    let row = Bounds::new(Point::default(), size(px(0.), px(m.tree_row_height)));
+    let message = div()
+        .max_w(px(m.left_panel_width))
+        .p(px(m.popup_pad))
+        .rounded(px(m.input_radius))
+        .border_1()
+        .border_color(theme.input_border_error)
+        .bg(theme.popup_bg)
+        .occlude()
+        .child(crate::popup::field_error(error, theme, m.zoom));
+    div().absolute().left_0().top_0().child(deferred(
+        anchored()
+            .position_mode(AnchoredPositionMode::Local)
+            .attach(row, Anchor::BottomLeft)
+            .offset(point(px(0.), px(m.tree_row_inset)))
+            .child(message),
+    ))
+}
+
 /// Brings `row` (when there is one) into the `visible` rows from
 /// `scroll.top`, and keeps `top` inside `total`: a list in the tui skin that
 /// scrolls by whole rows and reveals its keyboard row only when that row
@@ -1993,6 +2042,13 @@ impl Render for FileTree {
         // A search ends when the tree loses the focus.
         if !self.query.is_empty() && !self.focus_handle.is_focused(window) {
             self.query.clear();
+        }
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|r| !r.input.read(cx).focus_handle(cx).is_focused(window))
+        {
+            self.renaming = None;
         }
         self.match_marks = self.matches().into_iter().collect();
         let tui = Skin::current(cx) == Skin::Tui;

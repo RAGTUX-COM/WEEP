@@ -123,10 +123,42 @@ const BRANCH_TITLE_GAP: f32 = 12.;
 const BRANCH_TEXT_X: f32 = 9.;
 const BRANCH_HINT_ROW: f32 = 32.;
 const BRANCH_FOOT: f32 = 12.;
-const BRANCH_ERROR_ROW: f32 = 16.;
-const BRANCH_ERROR_ICON: f32 = 12.;
-const BRANCH_ERROR_ICON_X: f32 = 2.;
-const BRANCH_ERROR_TEXT_GAP: f32 = 7.;
+const ERROR_ROW: f32 = 16.;
+const ERROR_ICON: f32 = 12.;
+const ERROR_ICON_X: f32 = 2.;
+const ERROR_TEXT_GAP: f32 = 7.;
+
+pub(crate) fn field_error(error: SharedString, theme: &Theme, z: f32) -> gpui::Div {
+    div()
+        .min_h(px(ERROR_ROW * z))
+        .flex_shrink_0()
+        .pl(px(ERROR_ICON_X * z))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .size(px(ERROR_ICON * z))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(theme.icon_red)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(9. * z))
+                .line_height(px(ERROR_ICON * z))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(gpui::white())
+                .child("!"),
+        )
+        .child(
+            div()
+                .ml(px(ERROR_TEXT_GAP * z))
+                .min_w_0()
+                .whitespace_normal()
+                .text_color(theme.text_primary)
+                .child(error),
+        )
+}
 
 impl PromptKind {
     fn title(&self) -> &'static str {
@@ -503,6 +535,7 @@ impl Render for Prompt {
                         .child(self.kind.title())
                 })
                 .children(self.input.clone().map(|input| {
+                    let invalid = error.is_some();
                     div()
                         .h(px(PROMPT_FIELD_HEIGHT * m.zoom))
                         .flex_shrink_0()
@@ -519,15 +552,27 @@ impl Render for Prompt {
                                     crate::theme::device_line(window, m.input_focus_border);
                                 d.relative()
                                     .border(border)
-                                    .border_color(theme.input_focus_border)
+                                    .border_color(if invalid {
+                                        theme.input_focus_border_error
+                                    } else {
+                                        theme.input_focus_border
+                                    })
                                     .child(crate::dialog::focus_ring(
                                         border,
                                         m.focus_outline,
                                         m.input_radius,
-                                        theme.input_focus_outline,
+                                        if invalid {
+                                            theme.input_focus_outline_error
+                                        } else {
+                                            theme.input_focus_outline
+                                        },
                                     ))
                             } else {
-                                d.border(px(1.)).border_color(theme.input_border)
+                                d.border(px(1.)).border_color(if invalid {
+                                    theme.input_border_error
+                                } else {
+                                    theme.input_border
+                                })
                             }
                         })
                         .child(div().flex_1().min_w_0().h_full().child(input))
@@ -544,37 +589,7 @@ impl Render for Prompt {
                 }))
                 .when(branch || error.is_some(), |d| match error {
                     None => d.child(div().h(px(BRANCH_FOOT * z)).flex_shrink_0()),
-                    // What is wrong with what was entered (the branch's
-                    // name, `open`'s path), Fleet's red circle before it.
-                    Some(error) => d.child(
-                        div()
-                            .h(px(BRANCH_ERROR_ROW * z))
-                            .flex_shrink_0()
-                            .pl(px(BRANCH_ERROR_ICON_X * z))
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .size(px(BRANCH_ERROR_ICON * z))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(theme.icon_red)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(9. * z))
-                                    .line_height(px(BRANCH_ERROR_ICON * z))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(gpui::white())
-                                    .child("!"),
-                            )
-                            .child(
-                                div()
-                                    .ml(px(BRANCH_ERROR_TEXT_GAP * z))
-                                    .text_color(theme.text_primary)
-                                    .child(error),
-                            ),
-                    ),
+                    Some(error) => d.child(field_error(error, &theme, z)),
                 })
                 .when(!self.items.is_empty(), |d| {
                     d.child(
