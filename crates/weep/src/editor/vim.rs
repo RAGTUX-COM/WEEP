@@ -21,6 +21,7 @@
 //! false and the view keeps no state.
 
 use super::{fill_cells, shape_glyph, EditorEvent, EditorView, Folded, Prepaint};
+use crate::list::Move;
 use crate::theme::metrics::EDITOR_OVERSCROLL_LINES;
 use crate::vim::{self as app, effects, Status};
 use gpui::{
@@ -740,7 +741,7 @@ impl EditorView {
     /// down or up while it is open, else the popup opened as `completion`
     /// opens it.
     fn vim_complete(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if !self.complete_step(if forward { 1 } else { -1 }, cx) {
+        if !self.complete_step(if forward { Move::Down } else { Move::Up }, cx) {
             cx.emit(EditorEvent::Completion { explicit: true });
         }
     }

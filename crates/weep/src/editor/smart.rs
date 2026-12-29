@@ -12,6 +12,7 @@
 //! for the frames.
 
 use super::*;
+use crate::list::{self, Move};
 use gpui::{AnyElement, Hsla};
 use weep_lsp::lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, SignatureHelp};
 use weep_lsp::markup::Line;
@@ -72,10 +73,52 @@ pub struct CompletionPopup {
     docs_shown: bool,
 }
 
+struct CompletionPage {
+    y: Pixels,
+    height: Pixels,
+    rows: usize,
+}
+
 impl CompletionPopup {
     fn selected_item(&self) -> Option<&Candidate> {
         let row = self.filtered.get(self.selected)?;
         Some(&self.candidates[row.ix])
+    }
+
+    fn next_selection(&self, mv: Move, m: &Metrics) -> Option<usize> {
+        let current = Some(self.selected);
+        let len = self.filtered.len();
+        match mv {
+            Move::Up | Move::Down => list::wrap(current, len, mv == Move::Down),
+            _ => list::step(current, len, mv, m.completion_max_rows as usize),
+        }
+    }
+
+    fn page(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        pane: Pixels,
+        m: &Metrics,
+    ) -> Option<CompletionPage> {
+        let total = self.filtered.len();
+        let rows = total.min(m.completion_max_rows as usize);
+        if rows == 0 {
+            return None;
+        }
+        let height = px(rows as f32 * m.completion_row + 2. * m.completion_pad);
+        let gap = px(m.completion_gap_y);
+        let mut y = anchor.origin.y + anchor.size.height + gap;
+        if y + height > pane && anchor.origin.y - gap - height >= px(0.) {
+            y = anchor.origin.y - gap - height;
+        }
+        self.scroll_top = completion_top(
+            self.scroll_top,
+            (self.followed != Some(self.selected)).then_some(self.selected),
+            total,
+            rows,
+        );
+        self.followed = Some(self.selected);
+        Some(CompletionPage { y, height, rows })
     }
 }
 
@@ -861,7 +904,7 @@ impl EditorView {
         if self.scroll_macro_expansion(-1, false, cx) {
             return;
         }
-        if !self.quick_fix_step(-1, cx) && !self.complete_step(-1, cx) {
+        if !self.quick_fix_step(-1, cx) && !self.complete_step(Move::Up, cx) {
             self.move_up(a, w, cx);
         }
     }
@@ -870,7 +913,7 @@ impl EditorView {
         if self.scroll_macro_expansion(1, false, cx) {
             return;
         }
-        if !self.quick_fix_step(1, cx) && !self.complete_step(1, cx) {
+        if !self.quick_fix_step(1, cx) && !self.complete_step(Move::Down, cx) {
             self.move_down(a, w, cx);
         }
     }
@@ -879,8 +922,7 @@ impl EditorView {
         if self.scroll_macro_expansion(-1, true, cx) {
             return;
         }
-        let rows = cx.global::<Metrics>().completion_max_rows as isize;
-        if !self.complete_step(-rows, cx) {
+        if !self.complete_step(Move::PageUp, cx) {
             self.page_up(a, w, cx);
         }
     }
@@ -889,8 +931,7 @@ impl EditorView {
         if self.scroll_macro_expansion(1, true, cx) {
             return;
         }
-        let rows = cx.global::<Metrics>().completion_max_rows as isize;
-        if !self.complete_step(rows, cx) {
+        if !self.complete_step(Move::PageDown, cx) {
             self.page_down(a, w, cx);
         }
     }
@@ -962,20 +1003,14 @@ impl EditorView {
         self.cancel(a, w, cx);
     }
 
-    pub(super) fn complete_step(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+    pub(super) fn complete_step(&mut self, mv: Move, cx: &mut Context<Self>) -> bool {
         let Some(popup) = self.smart.completion.as_mut() else {
             return false;
         };
-        if popup.filtered.is_empty() {
+        let Some(next) = popup.next_selection(mv, cx.global::<Metrics>()) else {
             return false;
-        }
-        let len = popup.filtered.len() as isize;
-        let next = if delta.abs() == 1 {
-            (popup.selected as isize + delta).rem_euclid(len)
-        } else {
-            (popup.selected as isize + delta).clamp(0, len - 1)
         };
-        popup.selected = next as usize;
+        popup.selected = next;
         popup.docs = None;
         popup.docs_for = None;
         if popup.docs_shown {
@@ -1512,7 +1547,7 @@ impl EditorView {
         }
         let lh = self.line_height();
         if self.smart.selected_completion().is_some() {
-            out.extend(self.render_completion(&theme, &m, bounds, lh, window, cx));
+            out.extend(self.render_completion(&theme, &m, bounds, window, cx));
         }
         if self.smart.signature.is_some() {
             out.extend(self.render_signature(&theme, &m, bounds, lh, window, cx));
@@ -1578,7 +1613,6 @@ impl EditorView {
         theme: &Theme,
         m: &Metrics,
         bounds: Bounds<Pixels>,
-        lh: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1589,24 +1623,17 @@ impl EditorView {
         let anchor = self.char_bounds(start, true, window, cx);
         let font_size = self.tm.font_size;
         let popup = self.smart.completion.as_mut().expect("open");
-        let max_rows = m.completion_max_rows as usize;
+        let Some(CompletionPage {
+            y,
+            height,
+            rows: max_rows,
+        }) = popup.page(anchor, bounds.size.height, m)
+        else {
+            return Vec::new();
+        };
         let total = popup.filtered.len();
-        popup.scroll_top = completion_top(
-            popup.scroll_top,
-            (popup.followed != Some(popup.selected)).then_some(popup.selected),
-            total,
-            max_rows,
-        );
-        popup.followed = Some(popup.selected);
         let scroll_top = popup.scroll_top;
-        let shown = total.min(max_rows);
-        let height = px(shown as f32 * m.completion_row + 2. * m.completion_pad);
         let width = px(m.completion_width).min(bounds.size.width);
-        let gap = px(m.completion_gap_y);
-        let mut y = anchor.origin.y + lh + gap;
-        if y + height > bounds.size.height && anchor.origin.y - gap - height >= px(0.) {
-            y = anchor.origin.y - gap - height;
-        }
         // The labels line up with the completed word; the frame starts the
         // disc column before it.
         let mut x = (anchor.origin.x - px(m.completion_label_x))
@@ -1767,7 +1794,7 @@ impl EditorView {
         });
         let editor = cx.entity();
         let source = crate::scrollbar::Source::Values {
-            extent: shown as f32 * row,
+            extent: max_rows as f32 * row,
             content: total as f32 * row,
             scroll: scroll_top as f32 * row,
             set: std::rc::Rc::new(move |scroll, _, cx| {
@@ -3443,6 +3470,85 @@ mod colour_item_tests {
 #[cfg(test)]
 mod completion_scroll_tests {
     use super::*;
+
+    fn long_list() -> CompletionPopup {
+        CompletionPopup {
+            filtered: (0..20)
+                .map(|ix| Filtered {
+                    ix,
+                    score: 0,
+                    positions: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn cell_at(y: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(y)), size(px(10.), px(30.)))
+    }
+
+    #[test]
+    fn zoom_changes_the_row_height_but_not_the_row_limit() {
+        for zoom in [0.8, 1., 1.5, 2.] {
+            let page = long_list()
+                .page(cell_at(0.), px(1200.), &Metrics::at(zoom))
+                .unwrap();
+            assert_eq!(page.rows, 10);
+        }
+    }
+
+    #[test]
+    fn completion_fits_whole_rows_on_the_larger_side_of_a_short_pane() {
+        let m = Metrics::at(1.5);
+        for y in [100., 230.] {
+            let page = long_list().page(cell_at(y), px(360.), &m).unwrap();
+            assert_eq!(page.rows, 5);
+            assert!(page.y >= px(0.) && page.y + page.height <= px(360.));
+            assert!(page.y >= px(y + 30.) || page.y + page.height <= px(y));
+        }
+    }
+
+    #[test]
+    fn a_scrolled_away_anchor_or_no_space_for_a_row_dismisses_completion() {
+        for y in [-30., 360.] {
+            assert!(long_list()
+                .page(cell_at(y), px(360.), &Metrics::at(1.))
+                .is_none());
+        }
+        assert!(long_list()
+            .page(cell_at(0.), px(40.), &Metrics::at(1.))
+            .is_none());
+    }
+
+    #[test]
+    fn a_shorter_page_reveals_the_current_selection_once() {
+        let mut popup = long_list();
+        popup.selected = 9;
+        let m = Metrics::at(1.);
+        popup.page(cell_at(0.), px(600.), &m).unwrap();
+        assert_eq!(popup.scroll_top, 0);
+        let page = popup.page(cell_at(0.), px(140.), &m).unwrap();
+        assert_eq!(page.rows, 4);
+        assert_eq!(popup.scroll_top + page.rows, 10);
+        popup.scroll_top = 2;
+        popup.page(cell_at(0.), px(140.), &m).unwrap();
+        assert_eq!(popup.scroll_top, 2);
+    }
+
+    #[test]
+    fn page_keys_move_one_visible_page_and_only_arrows_wrap() {
+        let mut popup = long_list();
+        let m = Metrics::at(1.5);
+        popup.page(cell_at(100.), px(360.), &m).unwrap();
+        assert_eq!(popup.next_selection(Move::PageDown, &m), Some(5));
+        popup.selected = 9;
+        assert_eq!(popup.next_selection(Move::PageUp, &m), Some(4));
+        popup.selected = 0;
+        popup.page(cell_at(0.), px(90.), &m).unwrap();
+        assert_eq!(popup.next_selection(Move::PageUp, &m), Some(0));
+        assert_eq!(popup.next_selection(Move::Up, &m), Some(19));
+    }
 
     #[test]
     fn no_matching_completion_leaves_the_keys_to_the_editor() {
