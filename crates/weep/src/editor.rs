@@ -2768,7 +2768,7 @@ impl EditorView {
         f(&self.cursor, &doc.buffer)
     }
 
-    fn line_height(&self) -> Pixels {
+    pub(crate) fn line_height(&self) -> Pixels {
         px(self.tm.line_height)
     }
 
@@ -3129,10 +3129,9 @@ impl EditorView {
         // Only the sticky headers above the caret's line can stick over it (the
         // last frame's may belong to a scope the caret has left: Page Up from the
         // end of `main.rs` to line 5 keeps Fleet's one row of margin, M10).
-        let sticky = lh * self.sticky_rows.iter().filter(|r| **r < point.row).count() as f32;
-        let (above, below) = if height - self.top_inset
+        let covered = self.covered_top(point.row);
+        let (above, below) = if height - covered
             >= lh * (EDITOR_SCROLL_MARGIN_TOP_LINES + EDITOR_SCROLL_MARGIN_BOTTOM_LINES + 1.)
-                + sticky
         {
             (
                 lh * EDITOR_SCROLL_MARGIN_TOP_LINES,
@@ -3141,14 +3140,21 @@ impl EditorView {
         } else {
             (px(0.), px(0.))
         };
-        // The find bar's band covers the view's top as sticky lines do.
-        let covered = sticky + self.top_inset;
+        // A code lens can share the viewport only if its code still fits.
+        let top = top.max(bottom - (height - covered).max(lh));
         if top < self.scroll_y + covered + above {
             self.scroll_y = (top - covered - above).max(self.min_scroll_y());
         } else if bottom + below > self.scroll_y + height {
             let max = self.max_scroll_y(cx);
             self.scroll_y = (bottom + below - height).min(max.max(bottom - height));
         }
+    }
+
+    fn covered_top(&self, row: usize) -> Pixels {
+        let lh = self.line_height();
+        let pinned = self.sticky_rows.iter().filter(|r| **r < row).count();
+        let count = header_limit(self.last_bounds.size.height, lh, pinned);
+        self.top_inset.max(lh * count as f32)
     }
 
     /// Sideways, without soft wrap: scrolls just enough for the caret to be
@@ -3213,7 +3219,7 @@ impl EditorView {
         let top = self.map.top(row);
         // A row under the find bar's band is out of view (Fleet scrolls a
         // match there into the band's room, M10 editor forms).
-        if top < self.scroll_y + self.top_inset || top + lh > self.scroll_y + height {
+        if top < self.scroll_y + self.covered_top(point.row) || top + lh > self.scroll_y + height {
             let max = self.max_scroll_y(cx);
             let above = self.top_inset + jump_offset(height - self.top_inset, lh, false);
             self.scroll_y = (top - above).clamp(self.min_scroll_y(), max);
@@ -6055,6 +6061,11 @@ fn file_status_margin(box_top: f32, margin: f32) -> (f32, f32) {
     }
 }
 
+fn header_limit(height: Pixels, line: Pixels, limit: usize) -> usize {
+    let above_caret = jump_offset(height, line, false);
+    limit.min((above_caret / line).floor() as usize)
+}
+
 fn jump_offset(height: Pixels, line: Pixels, preview: bool) -> Pixels {
     let anchor = if preview { GOTO_PREVIEW_ANCHOR } else { 0.5 };
     (height * anchor - line / 2.).max(px(0.))
@@ -8169,7 +8180,10 @@ impl Element for EditorElement {
                         preview_headers(target, lh, options.sticky_max),
                     )
                 } else {
-                    (first_row, options.sticky_max)
+                    (
+                        first_row,
+                        header_limit(bounds.size.height, lh, options.sticky_max),
+                    )
                 };
                 let heads = enclosing_heads(&doc_folds, head_row);
                 let heads: Vec<usize> = heads
@@ -10642,6 +10656,21 @@ mod tests {
         assert_eq!(page_rows(660., 22.), 30);
         assert_eq!(page_rows(10., 22.), 1);
         assert_eq!(page_rows(100., 0.), 1);
+    }
+
+    #[test]
+    fn pinned_headers_leave_the_middle_row_visible_in_short_panes() {
+        let line = px(40.);
+        for (height, expected) in [
+            (25., 0),
+            (89., 0),
+            (120., 1),
+            (156., 1),
+            (200., 2),
+            (509., 3),
+        ] {
+            assert_eq!(header_limit(px(height), line, 3), expected);
+        }
     }
 
     #[test]

@@ -881,6 +881,15 @@ struct FindLayout {
 }
 
 impl FindLayout {
+    fn inset(&self, height: f32, line: f32, replace: bool, m: &Metrics) -> f32 {
+        let band = find_band(self.stacked, replace, m);
+        if height >= band + line {
+            band
+        } else {
+            0.
+        }
+    }
+
     fn fit(w: f32, h: f32, host: Host, replace: bool, m: &Metrics) -> Self {
         let (natural, right, chevron) = if host == Host::Editor {
             (
@@ -1142,12 +1151,16 @@ impl FindBar {
                 )
                 .into_any_element();
         };
-        if let Some(editor) = &self.editor {
-            let top = px(find_band(layout.stacked, self.replace_shown, &m));
+        let outside = if let Some(editor) = &self.editor {
+            let line = editor.read(cx).line_height();
+            let inset = layout.inset(size.height.into(), line.into(), self.replace_shown, &m);
             editor.update(cx, |e, cx| {
-                e.set_find_inset(top, self.current.is_some(), cx)
+                e.set_find_inset(px(inset), self.current.is_some(), cx)
             });
-        }
+            inset == 0.
+        } else {
+            false
+        };
         let pair = |frame: Div, input: Div, buttons: Div| {
             let line = px(m.find_bar_height);
             if layout.stacked {
@@ -1240,15 +1253,26 @@ impl FindBar {
             .children(replace_row);
         let top = px(m.find_bar_top - m.find_bar_cover_top);
         let right = px(layout.right);
-        if layout.floating {
+        if layout.floating || outside {
             use gpui::{anchored, deferred, Anchor, AnchoredPositionMode};
+            let popup = anchored().position_mode(AnchoredPositionMode::Local);
+            let popup = if outside {
+                popup
+                    .anchor(Anchor::BottomRight)
+                    .attach(
+                        gpui::Bounds::new(point(px(0.), px(0.)), size),
+                        Anchor::TopRight,
+                    )
+                    .offset(point(-right, px(0.)))
+            } else {
+                popup
+                    .anchor(Anchor::TopRight)
+                    .position(point(size.width - right, top))
+            };
             div()
                 .size_full()
                 .child(deferred(
-                    anchored()
-                        .position_mode(AnchoredPositionMode::Local)
-                        .anchor(Anchor::TopRight)
-                        .position(point(size.width - right, top))
+                    popup
                         .snap_to_window_with_margin(px(m.find_bar_cover_left))
                         .child(
                             bar.pr(px(m.find_bar_cover_left))
@@ -1468,6 +1492,18 @@ mod tests {
         let tall = super::FindLayout::fit(388., 680., super::Host::Editor, true, &m);
         assert!(tall.stacked);
         assert!(!tall.floating);
+    }
+
+    #[test]
+    fn a_short_pane_leaves_a_full_text_line_even_when_find_fits_across() {
+        let m = super::Metrics::at(1.55);
+        for replace in [true, false] {
+            let bar = super::FindLayout::fit(820., 89., super::Host::Editor, replace, &m);
+            assert!(!bar.stacked);
+            assert_eq!(bar.inset(89., 40., replace, &m), 0.);
+            let full = super::find_band(false, replace, &m);
+            assert_eq!(bar.inset(full + 40., 40., replace, &m), full);
+        }
     }
 
     #[test]
