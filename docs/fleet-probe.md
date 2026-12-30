@@ -8586,7 +8586,8 @@ Its own values, all estimates; no size or colour was added:
 
 | What | Value |
 |---|---|
-| Header of counts and buttons, fleet skin (Tests, Problems; `rust_tools::header_form`) | the counts in words while they fit beside the buttons, else the bare numbers in their colours with the words in the tooltip; in the Tests tool, where not even those fit, the buttons in a second `breakpoints_header` row, `problems_tag_gap` apart when `debug_toolbar_gap` is too wide. The totals take what is left, cut with `…`, and go when not a letter fits |
+| Counts in Tests and Problems, fleet skin | Words while they fit beside the buttons, then numbers in their colours with the full labels in tooltips. Tests drops the time before hiding the total. |
+| Tests, fleet skin (`test_tool/layout.rs`) | In a narrow panel the output goes below the tree if both can show a full row. A short panel puts the actions beside the tree. A single visible row needs no indentation. More Actions keeps the run summary and commands available, with Stop or Rerun and Show Difference beside it when they fit. |
 | Problems row, fleet skin | the place whole; who reports it at most half of what is left, the message the rest (the tui row's rule) |
 | Problems header, tui skin | `[◉]` Show, `[◫]` Editor Preview, `[≡]` Sort by, then the counts as `✗ 2  ▲ 1  △ 3`, then the glyphs without brackets |
 | Snapshots row, tui skin | the files keep 8 cells before the time is cut; the time goes below 6 cells |
