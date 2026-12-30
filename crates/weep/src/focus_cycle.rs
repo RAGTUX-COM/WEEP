@@ -57,19 +57,23 @@ pub fn step(stops: &[FocusHandle], forward: bool, window: &mut Window, cx: &mut 
     let at = current(stops, window, cx);
     match next(at, stops.len(), forward) {
         Some(to) => {
-            stops[to].focus(window, cx);
-            request_reveal(&stops[to]);
-            // Drawn twice: a stop that was out of view (a row-scrolled tui
-            // page) is in the tree only from the next frame on, and what
-            // asks whether the focus is inside its component (the island's
-            // frame) reads the tree of the frame before. A next frame's
-            // callback runs before that frame is drawn, hence two.
-            window.refresh();
-            window.on_next_frame(|window, _| window.on_next_frame(|window, _| window.refresh()));
+            focus(&stops[to], window, cx);
             true
         }
         None => false,
     }
+}
+
+pub(crate) fn focus(handle: &FocusHandle, window: &mut Window, cx: &mut App) {
+    handle.focus(window, cx);
+    request_reveal(handle);
+    // Drawn twice: a stop that was out of view (a row-scrolled tui
+    // page) is in the tree only from the next frame on, and what
+    // asks whether the focus is inside its component (the island's
+    // frame) reads the tree of the frame before. A next frame's
+    // callback runs before that frame is drawn, hence two.
+    window.refresh();
+    window.on_next_frame(|window, _| window.on_next_frame(|window, _| window.refresh()));
 }
 
 /// `element` as a stop: it takes the focus on `handle` and `press` runs on

@@ -26,13 +26,14 @@
 //! (`docs/fleet-probe.md`). DataGrip's explorer gave the behaviour only:
 //! groups with counts, a column's type and default beside its name.
 
+mod start;
+
 use crate::actions::{DatabaseCopyConnection, DatabaseOpenConnections, DatabasePasteConnections};
 use crate::assets::icon;
 use crate::database_store::{
     Busy, ConnectionId, ConnectionInfo, ConnectionState, DatabaseStore, Scope, StoreEvent,
 };
 use crate::debug_tool::section_title;
-use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
 use crate::label::fitted;
 use crate::menu::MenuEntry;
@@ -1168,55 +1169,6 @@ pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     out
 }
 
-/// The tool with no connection to show: a quick add per driver (the
-/// form's rows, `weep_db::form::DRIVERS`), the import from DataGrip, and
-/// the connections file.
-fn nothing(tool: &Entity<DatabaseTool>) -> (EmptyState, Vec<EmptyButton>) {
-    let state = EmptyState {
-        icon: "weep/database",
-        glyph: "◆",
-        title: "Database",
-        description:
-            "Add a connection to see its tables here, or describe one in .weep/connections.json",
-        button: Some(EmptyButton {
-            id: "database-open-connections",
-            label: "Open Connections File",
-            chord: None,
-            on_click: Rc::new(|window, cx| {
-                window.dispatch_action(Box::new(DatabaseOpenConnections), cx)
-            }),
-        }),
-    };
-    let mut more: Vec<EmptyButton> = weep_db::form::DRIVERS
-        .iter()
-        .map(|row| {
-            let tool = tool.clone();
-            let driver = Driver::from(row.id.to_string());
-            EmptyButton {
-                id: row.id,
-                label: row.name,
-                chord: None,
-                on_click: Rc::new(move |_, cx| {
-                    let driver = driver.clone();
-                    tool.update(cx, |_, cx| {
-                        cx.emit(DatabaseToolEvent::NewConnection(Some(driver)))
-                    })
-                }),
-            }
-        })
-        .collect();
-    let import = tool.clone();
-    more.push(EmptyButton {
-        id: "database-import-datagrip",
-        label: "Import from DataGrip…",
-        chord: None,
-        on_click: Rc::new(move |_, cx| {
-            import.update(cx, |_, cx| cx.emit(DatabaseToolEvent::Import))
-        }),
-    });
-    (state, more)
-}
-
 /// What the tool asks of the workspace beside a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DatabaseToolEvent {
@@ -1754,14 +1706,14 @@ impl crate::list::ListKeys for DatabaseTool {
 
 impl Render for DatabaseTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = crate::list::keys(self.shell.list_root("DatabaseTool", cx), cx);
+        let root = self.shell.list_root("DatabaseTool", cx);
         let store = self.store.read(cx);
         let problems = store.problems();
         let connections = store.connections();
         if connections.is_empty() && problems.is_empty() {
-            let (state, more) = nothing(&cx.entity());
-            return self.shell.empty_actions(root, state, more, window, cx);
+            return start::connections(root, &self.shell, window, cx);
         }
+        let root = crate::list::keys(root, cx);
         let rows = tree_rows(&connections, &self.open);
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(rows, connections.len(), problems, window, cx)

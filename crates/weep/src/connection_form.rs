@@ -62,8 +62,7 @@ use weep_db::{
     Transactions,
 };
 
-/// The form's column (estimate: the Keymap tab's field is 556).
-pub const FORM_WIDTH: f32 = 560.;
+pub const FORM_WIDTH: f32 = LABEL_WIDTH + 480.;
 /// The label column (estimate: "Disconnect when idle" at 13 px).
 pub const LABEL_WIDTH: f32 = 150.;
 /// The tui skin's label column, in cells.

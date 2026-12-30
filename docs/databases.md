@@ -477,6 +477,9 @@ middle of a read is built and not tested.
   The arrow at the end of a table or view row opens its data without changing which columns
   are expanded. Open Data is also in the row menu (Shift+F10). Hover over a column for its
   constraints, default and key roles, or over a connection for the server and link details.
+  With no connections, click a driver to start a connection or move through the choices
+  with the arrows or Tab, then press Enter or Space. The last two choices open the
+  connections file or import from DataGrip.
 - **Actions**: Connect, Disconnect, Refresh, Cancel, Test Connection (a notification: what
   answered and how fast), Copy Name, Copy Qualified Name (quoted, after its schema and DuckDB's
   database; a column after its table; a key, a check or a trigger has none; tested), Open

@@ -152,9 +152,68 @@ fn button_frame(
         })
 }
 
-struct ButtonKeys {
+#[derive(Clone)]
+pub(crate) struct ButtonKeys {
     stops: Rc<[FocusHandle]>,
-    scroll: ScrollHandle,
+    pub(crate) scroll: ScrollHandle,
+}
+
+impl ButtonKeys {
+    pub(crate) fn new(
+        owner: &FocusHandle,
+        count: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let keys = window.use_keyed_state(("empty-actions", count), cx, |_, cx| ButtonKeys {
+            stops: std::iter::once(owner.clone())
+                .chain((0..count).map(|_| cx.focus_handle()))
+                .collect(),
+            scroll: ScrollHandle::new(),
+        });
+        keys.read(cx).clone()
+    }
+
+    pub(crate) fn bind<E: InteractiveElement>(&self, root: E) -> E {
+        let forward = self.stops.clone();
+        let backward = self.stops.clone();
+        root.on_action(move |_: &FocusNext, window, cx| {
+            focus_cycle::step(&forward, true, window, cx);
+        })
+        .on_action(move |_: &FocusPrev, window, cx| {
+            focus_cycle::step(&backward, false, window, cx);
+        })
+    }
+
+    pub(crate) fn list<E: InteractiveElement>(&self, root: E) -> E {
+        let stops = self.stops.clone();
+        crate::list::scroll_keys(self.bind(root), None, move |mv, window, cx| {
+            let items = &stops[1..];
+            let from = focus_cycle::current(items, window, cx);
+            if let Some(ix) = crate::list::step(from, items.len(), mv, items.len()) {
+                focus_cycle::focus(&items[ix], window, cx);
+            }
+        })
+    }
+
+    pub(crate) fn button(
+        &self,
+        index: usize,
+        b: EmptyButton,
+        margin: gpui::Pixels,
+        window: &Window,
+        frame: impl FnOnce(&EmptyButton, bool) -> gpui::Stateful<gpui::Div>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let owner = self.stops[0].clone();
+        let handle = &self.stops[index + 1];
+        let frame = frame(&b, handle.is_focused(window));
+        let press = move |window: &mut Window, cx: &mut App| {
+            owner.focus(window, cx);
+            (b.on_click)(window, cx);
+        };
+        focus_cycle::stop_with_margin(frame.relative(), handle, margin, press.clone())
+            .on_click(move |_, window, cx| press(window, cx))
+    }
 }
 
 impl<D: Into<SharedString>> EmptyState<D> {
@@ -174,22 +233,13 @@ impl<D: Into<SharedString>> EmptyState<D> {
         if count == 0 {
             return root.child(self.fleet(cx.global(), cx.global()));
         }
-        let keys = window.use_keyed_state(("empty-actions", count), cx, |_, cx| ButtonKeys {
-            stops: std::iter::once(owner.clone())
-                .chain((0..count).map(|_| cx.focus_handle()))
-                .collect(),
-            scroll: ScrollHandle::new(),
-        });
-        let keys = keys.read(cx);
-        let forward = keys.stops.clone();
-        let backward = keys.stops.clone();
-        root.on_action(move |_: &FocusNext, window, cx| {
-            focus_cycle::step(&forward, true, window, cx);
-        })
-        .on_action(move |_: &FocusPrev, window, cx| {
-            focus_cycle::step(&backward, false, window, cx);
-        })
-        .child(self.render_fleet(more, Some((keys, window)), cx.global(), cx.global()))
+        let keys = ButtonKeys::new(owner, count, window, cx);
+        keys.bind(root).child(self.render_fleet(
+            more,
+            Some((&keys, window)),
+            cx.global(),
+            cx.global(),
+        ))
     }
 
     fn render_fleet(
@@ -204,20 +254,13 @@ impl<D: Into<SharedString>> EmptyState<D> {
                 return button_frame(&b, false, theme, m)
                     .on_click(move |_, window, cx| (b.on_click)(window, cx));
             };
-            let owner = keys.stops[0].clone();
-            let handle = &keys.stops[index + 1];
-            let frame = button_frame(&b, handle.is_focused(window), theme, m);
-            let press = move |window: &mut Window, cx: &mut App| {
-                owner.focus(window, cx);
-                (b.on_click)(window, cx);
-            };
-            focus_cycle::stop_with_margin(
-                frame.relative(),
-                handle,
+            keys.button(
+                index,
+                b,
                 px(m.focus_outline + m.control_border),
-                press.clone(),
+                window,
+                |b, focused| button_frame(b, focused, theme, m),
             )
-            .on_click(move |_, window, cx| press(window, cx))
         };
         let scroll = keys.map(|(keys, _)| keys.scroll.clone());
         let title = self.title;
