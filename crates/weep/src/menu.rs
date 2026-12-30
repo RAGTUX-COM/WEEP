@@ -2301,11 +2301,8 @@ mod tests {
         let block = 2. * m.menu_separator_pad;
         assert_eq!(at(2, 1.), 28. + 1. + block);
         assert_eq!(at(4, 1.), 56. + 2. * (1. + block));
-        // Linux at scale 2: one device px, Fleet's 12.5 block (6 + 0.5 + 6).
-        if cfg!(target_os = "linux") {
-            assert_eq!(at(2, 0.5), 40.5);
-            assert_eq!(at(4, 0.5), 81.);
-        }
+        assert_eq!(at(2, 0.5), 28. + 0.5 + block);
+        assert_eq!(at(4, 0.5), 56. + 2. * (0.5 + block));
         // Zoom 1.1 at scale 2: nine 30.8 px rows are laid 31 each.
         let z = Metrics::at(1.1);
         let rows: Vec<MenuEntry> = (0..9).map(|i| row(&format!("{i}"))).collect();

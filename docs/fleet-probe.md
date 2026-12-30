@@ -9236,3 +9236,24 @@ At 200% in an 809 × 516 window, the dialog keeps two lines for
 conflicts and the buttons in view. With focus on a button, Page Up
 and Page Down scroll the conflicts. In the field those keys are still
 available to bind. Verified with 22 actions sharing the same prefix.
+
+### Shared desktop measurements, 30 December 2026
+
+WEEP now uses one set of logical sizes on Windows, macOS and Linux.
+For parts where the earlier probes disagreed, the reference is the
+Windows pass above. The earlier numbers describe those versions of
+Fleet. They no longer select different designs at compile time.
+
+The editor and tool tabs share a 4 px radius at 100% app zoom. The diff
+card and its change wash use 4 px as well. The top bar is 36 px high.
+The same calculations now round control edges, search insets, tabs,
+settings, tree rows, Git history and diff columns to device pixels. The
+default editor line spacing is 1.7. An explicit setting still wins.
+Inter labels use Medium and the same kerning setting. DirectWrite
+resolves the bundled Inter release under its own family name.
+
+For a reproducible check, run the theme tests on each host. Compare
+the same window size and zoom. At 150% zoom on a 2× screen, a 4 px
+corner spans 12 device pixels. Native glyph rasterisation, key names
+and the operating system's window controls are independent of these
+sizes.

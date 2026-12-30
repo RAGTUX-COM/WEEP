@@ -537,11 +537,7 @@ pub(super) fn commit_rows<'a, T: CommitList>(
     } else {
         m.git_sync_text_x
     };
-    let dot_top = if cfg!(target_os = "windows") {
-        m.windows_commit_dot_top(history, window.scale_factor())
-    } else {
-        (h - line - dot) / 2.
-    };
+    let dot_top = m.commit_dot_top(history, window.scale_factor());
     let color = match lane {
         Lane::History => theme.text_tertiary,
         Lane::Incoming => theme.git_branch_tag_remote_border,

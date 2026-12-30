@@ -534,7 +534,7 @@ fn windows_toolbar(mut m: Metrics, scale: f32) -> Metrics {
     let logo_left =
         snap(m.toolbar_pad_x + (m.toolbar_button - m.logo_size - m.logo_inset_right) / 2.);
     let separator_inset = snap(m.toolbar_separator_margin + m.toolbar_gap / 2.);
-    m.control_border = m.windows_control_border(scale);
+    m.control_border = m.control_border_at(scale);
     m.caption_button_width = snap(CAPTION_BUTTON_WIDTH);
     m.caption_glyph = snap(CAPTION_GLYPH);
     m.toolbar_gap = snap(m.toolbar_gap);

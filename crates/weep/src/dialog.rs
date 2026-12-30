@@ -672,8 +672,8 @@ impl Render for ConfirmDialog {
         }
         let theme = cx.global::<Theme>().clone();
         let mut m = Metrics::for_window(window, cx);
-        if cfg!(target_os = "windows") && self.field.is_some() {
-            m = m.windows_field_dialog(window.scale_factor());
+        if self.field.is_some() {
+            m = m.snap_field_dialog(window.scale_factor());
         }
         let entity = cx.entity();
         let viewport = window.viewport_size();
