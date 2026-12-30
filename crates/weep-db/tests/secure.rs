@@ -202,6 +202,7 @@ fn postgresql_encrypts_in_each_mode_and_says_what_is_wrong() {
     stop.join().unwrap();
     assert_eq!(e.kind, ErrorKind::Cancelled, "{e}");
     assert!(started.elapsed() < Duration::from_secs(10));
+    session.run("SELECT 1", 1).unwrap();
 
     // A worker says the encryption with its first event.
     let mut worker = Worker::spawn(

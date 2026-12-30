@@ -26,6 +26,7 @@ use futures::{FutureExt, TryStreamExt};
 use rustls::ClientConfig;
 use std::collections::HashMap;
 use std::error::Error as _;
+use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -182,25 +183,32 @@ impl Place {
 
     /// Asks the server to stop what the connection of `token` runs, over
     /// an encrypted socket where the session is encrypted.
-    async fn cancel(&self, token: &CancelToken) {
+    async fn cancel(&self, token: &CancelToken) -> io::Result<()> {
         let Ok(socket) = self.dial_in_time().await else {
-            return;
+            return Ok(());
         };
         let mut socket = match &self.tls {
             None => socket,
             Some((tls, config)) => match negotiate(socket, tls, config.clone()).await {
                 Ok(Negotiated::Encrypted(stream, _, _)) => stream,
-                Ok(Negotiated::Refused(socket)) => socket,
-                Err(_) => return,
+                _ => return Ok(()),
             },
         };
-        if token
+        token
             .cancel_query_raw(&mut socket, Bound(None))
             .await
-            .is_ok()
-        {
-            // PostgreSQL closes this socket once it has processed the cancel.
-            let _ = socket.read(&mut [0]).await;
+            .map_err(io::Error::other)?;
+        // PostgreSQL closes this socket once it has processed the cancel.
+        match socket.read(&mut [0]).await {
+            Ok(0) => Ok(()),
+            // Windows can report EOF on a TCP cancel as WSAECONNRESET (libpq, PQcancelPoll).
+            #[cfg(windows)]
+            Err(e) if self.tls.is_none() && e.kind() == io::ErrorKind::ConnectionReset => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected reply to PostgreSQL cancel",
+            )),
         }
     }
 
@@ -210,12 +218,12 @@ impl Place {
             let Ok(mut pending) = wire.cancelling.lock() else {
                 return;
             };
-            if !wire.busy() || pending.as_ref().is_some_and(|job| !job.is_finished()) {
+            if !wire.busy() || pending.is_some() {
                 return;
             }
             let (place, token) = (self.clone(), token.clone());
             *pending = Some(handle.spawn(async move {
-                let _ = tokio::time::timeout(CONNECT_TIMEOUT, place.cancel(&token)).await;
+                tokio::time::timeout(CONNECT_TIMEOUT, place.cancel(&token)).await?
             }));
         }))
     }
@@ -284,20 +292,15 @@ impl Frames {
                     let startup = !self.started;
                     let tag = if self.started { self.header[0] } else { 0 };
                     self.started = true;
-                    self.ready = tag == b'Z';
-                    let cycle = match self.backend {
-                        true => tag == b'Z',
-                        // The startup is answered by one too, after the
-                        // authentication.
-                        false => startup || matches!(tag, b'Q' | b'S'),
-                    };
-                    if cycle {
+                    self.ready = self.backend && tag == b'Z';
+                    if !self.backend && (startup || matches!(tag, b'Q' | b'S')) {
                         seen.cycles += 1;
                     }
                     self.have = 0;
                 }
             } else {
                 if self.ready {
+                    seen.cycles += 1;
                     seen.status = Some(bytes[at]);
                     self.ready = false;
                 }
@@ -310,6 +313,8 @@ impl Frames {
     }
 }
 
+type CancelRequest = tokio::task::JoinHandle<io::Result<()>>;
+
 /// What the sniffed socket has seen, shared with the session.
 #[derive(Debug, Default)]
 struct Wire {
@@ -319,7 +324,7 @@ struct Wire {
     asked: AtomicU64,
     /// ReadyForQuery messages received.
     answered: AtomicU64,
-    cancelling: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    cancelling: Mutex<Option<CancelRequest>>,
 }
 
 impl Wire {
@@ -367,10 +372,11 @@ impl AsyncWrite for Sniff {
             .wire
             .cancelling
             .lock()
-            .map_err(|_| std::io::Error::other("could not check for a pending cancel"))?;
+            .map_err(|_| io::Error::other("could not check for a pending cancel"))?;
         if let Some(job) = pending.as_mut() {
-            ready!(job.poll_unpin(cx)).map_err(std::io::Error::other)?;
+            let outcome = ready!(job.poll_unpin(cx));
             *pending = None;
+            outcome.map_err(io::Error::other)??;
         }
         let poll = Pin::new(&mut this.inner).poll_write(cx, buf);
         if let Poll::Ready(Ok(written)) = &poll {
@@ -1476,6 +1482,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_query_cannot_pass_an_unconfirmed_cancel() {
+        use tokio::io::AsyncWriteExt;
+        runtime().unwrap().block_on(async {
+            let (inner, mut server) = tokio::io::duplex(16);
+            let mut socket = Sniff {
+                inner: Box::new(inner),
+                read: Frames::backend(),
+                written: Frames::frontend(),
+                wire: Arc::new(Wire::default()),
+            };
+            let (send, receive) = futures::channel::oneshot::channel();
+            *socket.wire.cancelling.lock().unwrap() =
+                Some(tokio::spawn(async move { receive.await.unwrap() }));
+            assert!(socket.write_all(b"query").now_or_never().is_none());
+            send.send(Err(io::ErrorKind::TimedOut.into())).unwrap();
+            let error = socket.write_all(b"query").await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            drop(socket);
+            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+        });
+    }
+
+    #[test]
     fn frames_find_each_ready_for_query_and_what_asks_for_one() {
         // ReadyForQuery `T`, cut anywhere between reads.
         let mut backend = Vec::new();
@@ -1489,6 +1518,8 @@ mod tests {
             let mut frames = Frames::backend();
             let first = frames.feed(&backend[..cut]);
             let second = frames.feed(&backend[cut..]);
+            assert_eq!(first.cycles > 0, first.status.is_some(), "{cut}");
+            assert_eq!(second.cycles > 0, second.status.is_some(), "{cut}");
             assert_eq!(first.cycles + second.cycles, 2, "{cut}");
             assert_eq!(second.status.or(first.status), Some(b'E'), "{cut}");
         }
