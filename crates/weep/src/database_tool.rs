@@ -178,6 +178,17 @@ impl Node {
     pub fn is_table(&self) -> bool {
         matches!(self.path.last(), Some(Step::Table(_)))
     }
+
+    fn open_data(&self) -> Option<DatabaseToolEvent> {
+        let Step::Table(table) = self.path.last()? else {
+            return None;
+        };
+        Some(DatabaseToolEvent::OpenTable {
+            connection: self.connection.clone(),
+            schema: self.schema()?.to_owned(),
+            table: table.clone(),
+        })
+    }
 }
 
 /// What a row shows before its label.
@@ -1385,7 +1396,24 @@ impl DatabaseTool {
         cx.notify();
     }
 
-    /// Left folds the row (or goes to its parent), Right unfolds it.
+    fn collapse(&mut self, node: &Node, cx: &mut Context<Self>) {
+        if node.is_connection() {
+            self.awaiting.remove(&node.connection);
+        }
+        self.open.remove(node);
+        cx.notify();
+    }
+
+    fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.awaiting.clear();
+        self.open.clear();
+        if let Some(selected) = &mut self.selected {
+            selected.path.clear();
+            self.reveal = true;
+        }
+        cx.notify();
+    }
+
     fn left(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let Some(ix) = self.selected_ix(&rows) else {
@@ -1393,8 +1421,7 @@ impl DatabaseTool {
         };
         let row = &rows[ix];
         if row.is_open() {
-            self.open.remove(&row.node);
-            cx.notify();
+            self.collapse(&row.node, cx);
             return;
         }
         let depth = row.node.depth();
@@ -1405,11 +1432,16 @@ impl DatabaseTool {
 
     fn right(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
-        let Some(row) = self.selected_ix(&rows).map(|ix| &rows[ix]) else {
+        let Some(ix) = self.selected_ix(&rows) else {
             return;
         };
+        let row = &rows[ix];
         if row.open == Some(false) {
-            self.unfold(&row.node.clone(), cx);
+            self.unfold(&row.node, cx);
+        } else if let Some(child) = rows.get(ix + 1) {
+            if child.node.depth() > row.node.depth() {
+                self.select(child.node.clone(), cx);
+            }
         }
     }
 
@@ -1448,10 +1480,7 @@ impl DatabaseTool {
 
     fn toggle(&mut self, row: &Row, cx: &mut Context<Self>) {
         match row.open {
-            Some(true) => {
-                self.open.remove(&row.node);
-                cx.notify();
-            }
+            Some(true) => self.collapse(&row.node, cx),
             Some(false) => self.unfold(&row.node, cx),
             None => {}
         }
@@ -1472,17 +1501,9 @@ impl DatabaseTool {
                 return;
             }
         }
-        if row.node.is_table() {
-            if let (Some(schema), Some(table)) = (row.node.schema(), row.node.table()) {
-                cx.emit(DatabaseToolEvent::OpenTable {
-                    connection: id,
-                    schema: schema.to_string(),
-                    table: table.to_string(),
-                });
-            }
-            return;
-        }
-        if fold {
+        if let Some(request) = row.node.open_data() {
+            cx.emit(request);
+        } else if fold {
             self.toggle(row, cx);
         }
     }
@@ -1626,6 +1647,16 @@ impl DatabaseTool {
             return;
         };
         let mut entries = Vec::new();
+        if let Some(request) = row.node.open_data() {
+            let tool = cx.entity();
+            let mut entry = MenuEntry::custom("Open Data", move |_, cx| {
+                tool.update(cx, |_, cx| cx.emit(request.clone()));
+            });
+            if let MenuEntry::Item(row) = &mut entry {
+                row.shortcut = crate::keymap::hint_for(cx, "confirm").map(Into::into);
+            }
+            entries.push(entry);
+        }
         for verb in verbs(row, &info) {
             if matches!(verb, Verb::CopyName | Verb::Edit | Verb::ImportData) && !entries.is_empty()
             {
@@ -1636,10 +1667,20 @@ impl DatabaseTool {
         cx.emit(ToolEvent::menu(at, entries));
     }
 
+    fn more(&self, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
+        let entries = [Verb::OpenConnections, Verb::Import, Verb::Paste]
+            .into_iter()
+            .filter_map(|verb| MenuEntry::labelled(verb.label(), verb.id(), cx))
+            .collect();
+        cx.emit(ToolEvent::menu(at, entries));
+    }
+
     fn quick(&mut self, row: &Row, cx: &mut Context<Self>) {
-        self.selected = Some(row.node.clone());
+        self.select(row.node.clone(), cx);
         if let Some(verb) = row.quick {
             self.act(verb, cx);
+        } else if let Some(request) = row.node.open_data() {
+            cx.emit(request);
         }
     }
 }
@@ -1705,6 +1746,8 @@ impl crate::list::ListKeys for DatabaseTool {
         if let Some(ix) = self.selected_ix(&rows) {
             let at = self.shell.anchor.menu(window.mouse_position());
             self.row_menu(&rows[ix], at, cx);
+        } else {
+            self.more(window.mouse_position(), cx);
         }
     }
 }
@@ -1750,19 +1793,35 @@ impl DatabaseTool {
                     .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
             }
         }
-        let tool_button = |id: &'static str, path: &'static str, tip: &'static str| {
+        let can_refresh = selected.is_some() || count == 1;
+        let can_collapse = self.open.iter().any(Node::is_connection);
+        let control = |id: &'static str, path: &'static str, tip: &'static str, enabled: bool| {
+            let color = if enabled {
+                theme.icon_primary
+            } else {
+                theme.text_disabled
+            };
             div()
                 .id(id)
-                .size(px(m.run_tool_button))
-                .flex_shrink_0()
+                .h(px(m.run_tool_button))
+                .min_w(px(m.icon_size + 2. * m.control_border))
+                .max_w(px(m.run_tool_button))
+                .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(m.button_radius))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.ghost_hovered))
+                .when(enabled, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(theme.ghost_hovered))
+                })
                 .tooltip(Tooltip::text(tip))
-                .child(icon(path, m.icon_size, theme.icon_primary))
+                .child(icon(path, m.icon_size, color))
+        };
+        let more = crate::list::Anchor::default();
+        let refresh_tip = if can_refresh {
+            "Refresh"
+        } else {
+            "Select a connection to refresh"
         };
         let header = div()
             .flex_shrink_0()
@@ -1775,34 +1834,61 @@ impl DatabaseTool {
             .child(section_title("Connections", &theme))
             .child(
                 div()
+                    .flex_shrink_0()
                     .ml(px(m.breakpoints_count_gap))
+                    .mr(px(m.tree_icon_gap))
                     .text_color(theme.text_secondary)
                     .child(SharedString::from(count.to_string())),
             )
-            .child(div().flex_1())
             .child(
-                tool_button("database-new", "expui/general/add", "New Connection").on_click(
-                    cx.listener(|this, _, _, cx| {
+                control("database-new", "expui/general/add", "New Connection", true)
+                    .ml_auto()
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.act(Verb::New, cx);
-                    }),
-                ),
+                    })),
             )
             .child(
-                tool_button("database-refresh", "expui/general/refresh", "Refresh").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.act(Verb::Refresh, cx);
-                    }),
-                ),
-            )
-            .child(
-                tool_button(
-                    "database-edit",
-                    "expui/general/edit",
-                    "Open Connections File",
+                control(
+                    "database-refresh",
+                    "expui/general/refresh",
+                    refresh_tip,
+                    can_refresh,
                 )
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(DatabaseOpenConnections), cx)
+                .when(can_refresh, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        this.act(Verb::Refresh, cx);
+                    }))
                 }),
+            )
+            .child(
+                control(
+                    "database-collapse",
+                    "expui/general/collapseAll",
+                    "Collapse All",
+                    can_collapse,
+                )
+                .when(can_collapse, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| {
+                        this.shell.focus_handle().focus(window, cx);
+                        this.collapse_all(cx);
+                    }))
+                }),
+            )
+            .child(
+                control(
+                    "database-more",
+                    "expui/general/moreHorizontal",
+                    "More Actions",
+                    true,
+                )
+                .relative()
+                .child(more.child())
+                .on_click(cx.listener(
+                    move |this, e: &gpui::ClickEvent, window, cx| {
+                        this.shell.focus_handle().focus(window, cx);
+                        this.more(more.menu(e.position()), cx);
+                    },
+                )),
             );
         let said = problems.into_iter().enumerate().map(|(ix, text)| {
             div()
@@ -2071,8 +2157,12 @@ fn fleet_row(
         )
     });
     let group: SharedString = format!("database-row-{ix}").into();
-    let quick = row.quick.map(|verb| {
-        let (path, _, tip) = quick_look(verb);
+    let button = if row.node.is_table() {
+        Some(("weep/open-in-panel", "Open Data"))
+    } else {
+        row.quick.map(quick_look).map(|(path, _, tip)| (path, tip))
+    };
+    let quick = button.map(|(path, tip)| {
         let (e, r) = (entity.clone(), row.clone());
         div()
             .id(ElementId::NamedInteger("database-quick".into(), ix as u64))
@@ -2088,14 +2178,19 @@ fn fleet_row(
                 d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.))
             })
             .tooltip(Tooltip::text(tip))
-            .on_click(move |_, _, cx| {
+            .on_click(move |event, window, cx| {
                 cx.stop_propagation();
-                e.update(cx, |this, cx| this.quick(&r, cx));
+                if event.click_count() == 1 {
+                    e.update(cx, |this, cx| {
+                        this.shell.focus_handle().focus(window, cx);
+                        this.quick(&r, cx)
+                    });
+                }
             })
             .child(icon(
                 path,
                 m.icon_size,
-                if verb == Verb::Connect {
+                if row.quick == Some(Verb::Connect) {
                     theme.icon_green
                 } else {
                     theme.icon_primary
@@ -2537,6 +2632,24 @@ mod tests {
         source.state = ConnectionState::Failed("Missing file".into());
         let rows = tree_rows(&[source], &BTreeSet::new());
         assert_eq!(rows[0].caption(), "Missing file");
+    }
+
+    #[test]
+    fn only_a_table_or_view_requests_rows_from_its_own_schema() {
+        let source = info("shop", ConnectionState::Connected, Some(shop()));
+        let db = std::slice::from_ref(&source);
+        let requests: Vec<_> = tree_rows(db, &open_all(db))
+            .iter()
+            .filter_map(|row| row.node.open_data())
+            .collect();
+        assert_eq!(
+            requests,
+            ["orders", "customers", "customer_totals"].map(|name| DatabaseToolEvent::OpenTable {
+                connection: id("shop"),
+                schema: "main".into(),
+                table: name.into(),
+            })
+        );
     }
 
     #[test]

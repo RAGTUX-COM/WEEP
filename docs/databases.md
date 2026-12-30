@@ -471,7 +471,12 @@ middle of a read is built and not tested.
   with counts (Tables, Views, Routines, Sequences), a table's parts (Columns, Keys, Foreign Keys,
   Indexes, Checks, Triggers) and their rows, in the file tree's row form. A right-click menu and
   the file tree's keys; a double click or Enter on a closed connection opens it, on a table or a
-  view shows its rows (step 5).
+  view shows its rows (step 5). Right opens a branch, then moves to its first child.
+  Left folds it or returns to its parent. In the Fleet skin, Collapse All keeps the current
+  connection selected. More Actions holds the connections file, import and paste commands.
+  The arrow at the end of a table or view row opens its data without changing which columns
+  are expanded. Open Data is also in the row menu (Shift+F10). Hover over a column for its
+  constraints, default and key roles, or over a connection for the server and link details.
 - **Actions**: Connect, Disconnect, Refresh, Cancel, Test Connection (a notification: what
   answered and how fast), Copy Name, Copy Qualified Name (quoted, after its schema and DuckDB's
   database; a column after its table; a key, a check or a trigger has none; tested), Open
