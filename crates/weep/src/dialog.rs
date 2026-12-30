@@ -397,6 +397,18 @@ pub(crate) fn button_frame(
         .hover(move |s| s.bg(bg_hovered))
 }
 
+pub(crate) fn tool_button(
+    id: &'static str,
+    padding: f32,
+    focused: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<gpui::Div> {
+    button_frame(id, ButtonKind::Secondary, focused, theme, m)
+        .px(px(padding - m.control_border))
+        .active(|s| s.bg(theme.button_secondary_bg_pressed))
+}
+
 pub fn check_box(on: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
     crate::checkbox::square(on.into(), true, theme, m)
 }

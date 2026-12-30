@@ -122,24 +122,25 @@ fn arrangement(height: f32, content: f32, m: &Metrics) -> Arrangement {
 
 /// The Debug tool's "Add Watch" form: a 24 px `button.secondary`, 8 in
 /// each side; the chord one Inter space after the label.
-fn button_frame(b: &EmptyButton, theme: &Theme, m: &Metrics) -> gpui::Div {
-    div()
+fn button_frame(
+    b: &EmptyButton,
+    focused: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<gpui::Div> {
+    crate::dialog::tool_button(b.id, m.debug_add_watch_pad_x, focused, theme, m)
+        .h(gpui::auto())
         .min_w_0()
         .max_w_full()
         .min_h(px(m.button_height))
-        .px(px(m.debug_add_watch_pad_x))
-        .py(px((m.button_height - m.empty_panel_text_line) / 2.))
+        .py(px(
+            (m.button_height - m.empty_panel_text_line) / 2. - m.control_border
+        ))
         .line_height(px(m.empty_panel_text_line))
-        .flex()
+        .whitespace_normal()
         .flex_wrap()
-        .items_center()
-        .flex_shrink_0()
+        .justify_start()
         .gap(px(m.run_popup_button_chord_gap))
-        .rounded(px(m.button_radius))
-        .bg(theme.button_secondary_bg)
-        .text_color(theme.button_secondary_text)
-        .cursor_pointer()
-        .hover(|s| s.bg(theme.button_secondary_bg_hovered))
         .child(wrapped(b.label, None).max_w_full())
         .when_some(b.chord.clone(), |d, chord| {
             d.child(
@@ -151,10 +152,7 @@ fn button_frame(b: &EmptyButton, theme: &Theme, m: &Metrics) -> gpui::Div {
 }
 
 fn fleet_button(b: EmptyButton, theme: &Theme, m: &Metrics) -> gpui::Stateful<gpui::Div> {
-    button_frame(&b, theme, m)
-        .id(b.id)
-        .active(|s| s.bg(theme.button_secondary_bg_pressed))
-        .on_click(move |_, window, cx| (b.on_click)(window, cx))
+    button_frame(&b, false, theme, m).on_click(move |_, window, cx| (b.on_click)(window, cx))
 }
 
 impl<D: Into<SharedString>> EmptyState<D> {
@@ -173,7 +171,7 @@ impl<D: Into<SharedString>> EmptyState<D> {
         let tertiary = theme.text_tertiary;
         let (measure_button, button) = self
             .button
-            .map(|b| (button_frame(&b, theme, m), fleet_button(b, theme, m)))
+            .map(|b| (button_frame(&b, false, theme, m), fleet_button(b, theme, m)))
             .unzip();
         let more = (!more.is_empty()).then(|| {
             div()
