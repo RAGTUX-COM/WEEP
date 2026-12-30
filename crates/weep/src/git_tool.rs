@@ -2373,13 +2373,13 @@ impl AuthorFilter {
     }
 }
 
-/// The path chip's recent scopes: `scope` first, once, at most ten.
+/// Keep the root in the ten recent scopes so the path filter can be cleared.
 fn remember_scope(recent: &mut Vec<Option<PathBuf>>, scope: Option<PathBuf>) {
     recent.retain(|s| *s != scope);
     recent.insert(0, scope);
     if recent.len() > 10 {
-        if let Some(oldest) = recent.iter().rposition(Option::is_some) {
-            recent.remove(oldest);
+        if let Some(oldest_path) = recent.iter().rposition(Option::is_some) {
+            recent.remove(oldest_path);
         }
     }
 }

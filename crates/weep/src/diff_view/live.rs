@@ -76,7 +76,6 @@ impl DiffView {
         let visible = &self.expanded;
         self.loaded.retain(|key, _| visible.contains(key));
         self.rows.retain(|key, _| visible.contains(key));
-        self.changes.retain(|key, _| visible.contains(key));
         self.docs.shown.retain(|key, _| visible.contains(key));
         self.merges.retain(|key, _| visible.contains(key));
         self.merge_editors.retain(|key, _| visible.contains(key));

@@ -469,8 +469,6 @@ pub struct DiffView {
     sources: Vec<DiffSource>,
     expanded: OpenCards,
     rows: HashMap<String, CardRows>,
-    /// The open cards' changes, by key, in the order of the rows' `hunk`.
-    changes: HashMap<String, Vec<Change>>,
     /// The open cards of conflicted files shown in three panes, by key.
     merges: HashMap<String, MergeCard>,
     /// The editors on the conflicted cards' results, by key (the results
@@ -586,14 +584,19 @@ impl DiffStops {
     }
 }
 
+#[derive(PartialEq)]
+struct DisplayedDiff {
+    changes: Vec<Change>,
+    revert_texts: Option<(String, String)>,
+}
+
 /// The tab follows the open documents, as Fleet's does: a card shows a
 /// file's document when one is open, so a change reverted from the card
 /// (an edit of the document) leaves it at once, unsaved (hunk-05).
 #[derive(Default)]
 struct DocTexts {
     live: HashMap<PathBuf, String>,
-    /// The two texts each repository card's rows were built from, by key.
-    shown: HashMap<String, (String, String)>,
+    shown: HashMap<String, DisplayedDiff>,
     /// The change last clicked, `(card, change)`: what the `git/revert`
     /// chord reverts while the tab has the focus.
     current: Option<(usize, usize)>,
@@ -607,11 +610,21 @@ impl DocTexts {
         }
     }
 
-    fn remember(&mut self, ix: usize, key: &str, texts: (String, String), same_ranges: bool) {
-        if !same_ranges || self.shown.get(key) != Some(&texts) {
-            self.forget(ix, key);
-            self.shown.insert(key.to_owned(), texts);
+    fn remember(&mut self, ix: usize, key: String, diff: DisplayedDiff) {
+        if self.current.is_some_and(|(card, _)| card == ix)
+            && (diff.revert_texts.is_none() || self.shown.get(&key) != Some(&diff))
+        {
+            self.current = None;
         }
+        self.shown.insert(key, diff);
+    }
+
+    fn revert_texts(&self, key: &str) -> Option<&(String, String)> {
+        self.shown.get(key)?.revert_texts.as_ref()
+    }
+
+    fn change(&self, key: &str, hunk: usize) -> Option<&Change> {
+        self.shown.get(key)?.changes.get(hunk)
     }
 }
 
@@ -649,7 +662,6 @@ impl DiffView {
             sources: Vec::new(),
             expanded: OpenCards::default(),
             rows: HashMap::new(),
-            changes: HashMap::new(),
             merges: HashMap::new(),
             merge_editors: HashMap::new(),
             open_documents: None,
@@ -1064,7 +1076,6 @@ impl DiffView {
             // The result so far is the document of these stages.
             let card = self.merge_card(&key, conflict, language, cx);
             self.rows.remove(&key);
-            self.changes.remove(&key);
             self.docs.forget(ix, &key);
             self.merges.insert(key, card);
             return;
@@ -1072,7 +1083,6 @@ impl DiffView {
         let Some((old, new, hunks)) = self.texts(ix) else {
             if self.loaded.get(&key).is_some_and(Result::is_err) {
                 self.rows.remove(&key);
-                self.changes.remove(&key);
                 self.merges.remove(&key);
                 self.merge_editors.remove(&key);
                 self.docs.forget(ix, &key);
@@ -1099,7 +1109,7 @@ impl DiffView {
                 gutter::mark_rows(current, &changes, index, disk.as_deref(), new.as_deref());
             }
             if let (Some((a, b)), Some(CardRows::Split(prior))) =
-                (self.docs.shown.get(&key), self.rows.get(&key))
+                (self.docs.revert_texts(&key), self.rows.get(&key))
             {
                 let target = self
                     .reading
@@ -1114,14 +1124,15 @@ impl DiffView {
             }
         }
         self.rows.insert(key.clone(), rows);
-        match (old, new) {
-            (Some(old), Some(new)) if self.sources[ix].entry.is_some() => {
-                let same_ranges = self.changes.get(&key) == Some(&changes);
-                self.docs.remember(ix, &key, (old, new), same_ranges);
-            }
-            _ => self.docs.forget(ix, &key),
-        }
-        self.changes.insert(key, changes);
+        let revert_texts = old.zip(new).filter(|_| self.sources[ix].entry.is_some());
+        self.docs.remember(
+            ix,
+            key,
+            DisplayedDiff {
+                changes,
+                revert_texts,
+            },
+        );
     }
 
     fn comparison(
@@ -1272,7 +1283,7 @@ impl DiffView {
         }) && source.path.is_some()
             && !self.merging()
             && self.loaded_file(&source.key).is_ok()
-            && self.docs.shown.contains_key(&source.key)
+            && self.docs.revert_texts(&source.key).is_some()
     }
 
     /// The old side's "»": change `change` of card `ix` reverted in the
@@ -1285,8 +1296,8 @@ impl DiffView {
         let source = &self.sources[ix];
         let (Some(path), Some((old, new)), Some(change)) = (
             source.path.clone(),
-            self.docs.shown.get(&source.key),
-            self.changes.get(&source.key).and_then(|c| c.get(change)),
+            self.docs.revert_texts(&source.key),
+            self.docs.change(&source.key, change),
         ) else {
             return;
         };
@@ -1359,9 +1370,8 @@ impl DiffView {
             return Err("Save the file before staging this change");
         }
         match self
-            .changes
-            .get(&source.key)
-            .and_then(|changes| changes.get(hunk))
+            .docs
+            .change(&source.key, hunk)
             .and_then(|change| diff.staging(change))
         {
             Some(Staging::Staged) => Ok(CheckState::All),
@@ -1382,10 +1392,7 @@ impl DiffView {
         let (Some(entry), Ok(shown), Some(change)) = (
             source.entry.clone(),
             loaded.index.as_ref().cloned(),
-            self.changes
-                .get(&source.key)
-                .and_then(|changes| changes.get(hunk))
-                .cloned(),
+            self.docs.change(&source.key, hunk).cloned(),
         ) else {
             return;
         };
@@ -3497,17 +3504,29 @@ mod tests {
     #[test]
     fn revert_selection_belongs_to_the_displayed_text_and_ranges() {
         let mut docs = DocTexts::default();
-        let texts = || ("a".into(), "b".into());
-        docs.remember(0, "f", texts(), false);
+        let card = |text: &str, end: usize| DisplayedDiff {
+            changes: vec![Change {
+                old: 0..1,
+                new: 0..end,
+            }],
+            revert_texts: Some(("a".into(), text.into())),
+        };
+        docs.remember(0, "f".into(), card("b", 1));
         docs.current = Some((0, 0));
-        docs.remember(1, "g", texts(), false);
-        docs.remember(0, "f", texts(), true);
+        docs.remember(1, "g".into(), card("b", 1));
+        docs.remember(0, "f".into(), card("b", 1));
         assert_eq!(docs.current, Some((0, 0)));
-        docs.remember(0, "f", ("a".into(), "c".into()), true);
+        docs.remember(0, "f".into(), card("c\nd", 1));
         assert_eq!(docs.current, None);
         docs.current = Some((0, 0));
-        docs.remember(0, "f", ("a".into(), "c".into()), false);
+        docs.remember(0, "f".into(), card("c\nd", 2));
         assert_eq!(docs.current, None);
+        assert_eq!(docs.change("f", 0).unwrap().new, 0..2);
+        docs.current = Some((0, 0));
+        docs.forget(0, "f");
+        assert_eq!(docs.current, None);
+        assert!(docs.change("f", 0).is_none());
+        assert!(docs.revert_texts("f").is_none());
     }
 
     #[test]

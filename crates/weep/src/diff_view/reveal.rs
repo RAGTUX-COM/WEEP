@@ -37,12 +37,12 @@ impl DiffView {
         if self.reads.loading(key) {
             return;
         }
-        if let (Some(lines), Some(CardRows::Split(rows)), Some(changes)) = (
+        if let (Some(lines), Some(CardRows::Split(rows)), Some(diff)) = (
             self.pending.hunk.take(),
             self.rows.get(key),
-            self.changes.get(key),
+            self.docs.shown.get(key),
         ) {
-            rows.viewport.hunk.set(rows.hunk_rows(changes, lines));
+            rows.viewport.hunk.set(rows.hunk_rows(&diff.changes, lines));
         }
     }
 }
