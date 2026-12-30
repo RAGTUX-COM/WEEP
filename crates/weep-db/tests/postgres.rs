@@ -513,6 +513,16 @@ fn pages_and_cancel(server: &Server) {
     };
     assert!(!result.more, "exactly the limit is not more");
 
+    let page = rows_limited(&mut session, "select generate_series(1, 11)", 10);
+    assert!(page.more);
+    session
+        .run("select pg_sleep(0.2)", 1)
+        .expect("cutting a finished result must not cancel the next statement");
+    session.canceller().cancel();
+    session
+        .run("select pg_sleep(0.2)", 1)
+        .expect("cancelling while idle must not cancel the next statement");
+
     // One that writes runs to its end whatever the page: nothing is undone.
     session
         .run("create table app.log (n integer)", 500)
