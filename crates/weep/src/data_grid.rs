@@ -67,6 +67,7 @@ use crate::actions::{
 };
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
+use crate::label::{count_badge, fitted};
 use crate::scrollbar::{scrollbar, EmptyView};
 use crate::settings::AppSettings;
 use crate::skin::{self, Skin};
@@ -238,6 +239,48 @@ impl Geo {
     /// A column of `chars` characters.
     fn width(&self, chars: usize) -> f32 {
         chars as f32 * self.char_w + self.pad_l + self.pad_r
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Footer {
+    button: f32,
+    gap: f32,
+    compact: bool,
+}
+
+impl Footer {
+    fn fit(width: f32, geo: Geo, zoom: f32, label: &str, editable: bool) -> Self {
+        let button = GRID_FOOTER_BUTTON * zoom;
+        let gap = GRID_FOOTER_PAD * zoom;
+        if geo.tui {
+            return Self {
+                button,
+                gap: geo.char_w,
+                compact: false,
+            };
+        }
+        let icons = if editable { 10. } else { 6. };
+        let words = if editable {
+            "999 changes".len() + "Submit".len()
+        } else {
+            0
+        };
+        let full = icons * button + (label.chars().count() + words) as f32 * geo.char_w + 6. * gap;
+        if width >= full {
+            return Self {
+                button,
+                gap,
+                compact: false,
+            };
+        }
+        let text = if editable { 7. } else { 4. } * geo.char_w;
+        let room = (width - text - 3. * gap) / icons;
+        Self {
+            button: room.clamp(button - gap, button),
+            gap: gap / 4.,
+            compact: true,
+        }
     }
 }
 
@@ -1376,9 +1419,19 @@ impl DataGrid {
     }
 
     /// The paging controls, the rows shown, the sort's note and Export.
-    fn footer(&self, geo: Geo, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> gpui::Div {
+    fn footer(
+        &self,
+        size: gpui::Size<Pixels>,
+        geo: Geo,
+        theme: &Theme,
+        m: &Metrics,
+        entity: &Entity<Self>,
+    ) -> gpui::Div {
         let paging = self.grid.paging;
-        let entity = cx.entity();
+        let label = SharedString::from(paging.label());
+        let editable = self.edit.as_ref().is_some_and(|e| e.target.is_ok());
+        let layout = Footer::fit(size.width.into(), geo, m.zoom, &label, editable);
+        let gap = layout.gap;
         let button =
             |id: &'static str,
              glyph: &'static str,
@@ -1405,7 +1458,8 @@ impl DataGrid {
                         .w(px(geo.char_w * (glyph.chars().count() + 2) as f32))
                         .child(SharedString::from(glyph)),
                     false => base
-                        .size(px(GRID_FOOTER_BUTTON * m.zoom))
+                        .w(px(layout.button))
+                        .h(px(GRID_FOOTER_BUTTON * m.zoom))
                         .rounded(px(m.md_layout_radius))
                         .child(icon(icon_path, m.icon_size, color)),
                 };
@@ -1418,12 +1472,7 @@ impl DataGrid {
                 })
                 .tooltip(Tooltip::text(title))
             };
-        let label = SharedString::from(paging.label());
         let note = self.grid.sort_note().map(SharedString::from);
-        let gap = match geo.tui {
-            true => geo.char_w,
-            false => GRID_FOOTER_PAD * m.zoom,
-        };
         let pages = div()
             .flex()
             .flex_shrink_0()
@@ -1455,26 +1504,42 @@ impl DataGrid {
             // `1–500+`: a click counts the rows (the total only on asking).
             let counts = paging.more && paging.total.is_none();
             let entity = entity.clone();
+            let short = format!("#{}", paging.page + 1);
+            let tip = if counts {
+                format!("{label} · Count Rows")
+            } else {
+                label.to_string()
+            };
             div()
                 .id("grid-count")
-                .flex_shrink_0()
-                .child(label)
+                .min_w_0()
+                .overflow_hidden()
+                .map(|d| {
+                    if geo.tui {
+                        d.flex_shrink_0().child(label)
+                    } else {
+                        d.child(fitted(label).compact(Some(short.into())).vanishing())
+                    }
+                })
+                .tooltip(Tooltip::text(tip))
                 .when(counts, |d| {
                     d.cursor_pointer()
                         .hover(|s| s.text_color(theme.text_primary))
                         .on_click(move |_, _, cx| {
                             entity.update(cx, |this, cx| this.request(PageRequest::Count, cx))
                         })
-                        .tooltip(Tooltip::text("Count Rows"))
                 })
         };
         let note = note.map(|note| {
             div()
-                .flex_shrink_0()
+                .id("grid-sort-note")
+                .min_w_0()
+                .when(!geo.tui, |d| d.flex_1().overflow_hidden())
                 .text_color(theme.text_tertiary)
-                .child(note)
+                .tooltip(Tooltip::text(note.clone()))
+                .child(fitted(note).middle().vanishing())
         });
-        let edit = self.edit_buttons(geo, theme, m, cx);
+        let edit = self.edit_buttons(geo, theme, m, layout, entity);
         let export = button(
             "grid-export",
             "export",
@@ -1537,9 +1602,15 @@ impl DataGrid {
             .overflow_hidden()
             .child(pages)
             .child(count)
-            .children(note)
-            .child(div().flex_1())
-            .children(edit)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(note),
+            )
+            .child(div().flex().flex_shrink_0().items_center().children(edit))
             .child(button(
                 "grid-find",
                 "/",
@@ -2109,12 +2180,12 @@ impl DataGrid {
         geo: Geo,
         theme: &Theme,
         m: &Metrics,
-        cx: &Context<Self>,
+        layout: Footer,
+        entity: &Entity<Self>,
     ) -> Vec<gpui::AnyElement> {
         let Some(edit) = &self.edit else {
             return Vec::new();
         };
-        let entity = cx.entity();
         let tui = geo.tui;
         let icon_button =
             |id: &'static str,
@@ -2149,7 +2220,8 @@ impl DataGrid {
                         })
                         .child(SharedString::from(glyph)),
                     false => base
-                        .size(px(GRID_FOOTER_BUTTON * m.zoom))
+                        .w(px(layout.button))
+                        .h(px(GRID_FOOTER_BUTTON * m.zoom))
                         .rounded(px(m.md_layout_radius))
                         .when(on, |d| d.bg(theme.ghost_hovered))
                         .child(icon(path, m.icon_size, color)),
@@ -2164,30 +2236,29 @@ impl DataGrid {
                 .tooltip(Tooltip::text(title))
                 .into_any_element()
             };
-        let target = match &edit.target {
-            Ok(target) => target,
-            Err(why) => {
-                let why = SharedString::from(format!("Read-only: {why}"));
-                let lock = div()
-                    .id("grid-read-only")
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme.text_tertiary)
-                    .tooltip(Tooltip::text(why));
-                let lock = match tui {
-                    true => lock.h(px(geo.row_h)).child("read-only"),
-                    false => lock.size(px(GRID_FOOTER_BUTTON * m.zoom)).child(icon(
+        if let Err(why) = &edit.target {
+            let why = SharedString::from(format!("Read-only: {why}"));
+            let lock = div()
+                .id("grid-read-only")
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.text_tertiary)
+                .tooltip(Tooltip::text(why));
+            let lock = match tui {
+                true => lock.h(px(geo.row_h)).child("read-only"),
+                false => lock
+                    .w(px(layout.button))
+                    .h(px(GRID_FOOTER_BUTTON * m.zoom))
+                    .child(icon(
                         "expui/general/locked",
                         m.icon_size,
                         theme.icon_secondary,
                     )),
-                };
-                return vec![lock.into_any_element()];
-            }
-        };
-        let _ = target;
+            };
+            return vec![lock.into_any_element()];
+        }
         let pending = edit.changes.count();
         let busy = edit.submitting.is_some();
         let mut out = Vec::new();
@@ -2199,9 +2270,23 @@ impl DataGrid {
             };
             out.push(
                 div()
+                    .id("grid-pending")
                     .flex_shrink_0()
                     .text_color(theme.git_modified_text)
-                    .child(SharedString::from(words))
+                    .tooltip(Tooltip::text(words.clone()))
+                    .map(|d| {
+                        if layout.compact && !busy {
+                            d.child(
+                                count_badge(pending, theme, m).text_color(theme.git_modified_text),
+                            )
+                        } else {
+                            d.child(SharedString::from(if layout.compact {
+                                "…".into()
+                            } else {
+                                words
+                            }))
+                        }
+                    })
                     .into_any_element(),
             );
         }
@@ -2269,6 +2354,18 @@ impl DataGrid {
             out.push(submit.into_any_element());
             return out;
         }
+        if layout.compact {
+            out.push(icon_button(
+                "grid-submit",
+                "",
+                "weep/check",
+                "Submit the Changes (Ctrl+Enter)",
+                enabled,
+                false,
+                |this, window, cx| this.submit(&GridSubmit, window, cx),
+            ));
+            return out;
+        }
         let hovered = theme.ghost_hovered;
         let submit = div()
             .id("grid-submit")
@@ -2281,20 +2378,15 @@ impl DataGrid {
                 false => theme.text_disabled,
             })
             .tooltip(Tooltip::text("Submit the Changes (Ctrl+Enter)"))
-            .when(!tui, |d| {
-                d.h(px(GRID_FOOTER_BUTTON * m.zoom))
-                    .px(px(GRID_FOOTER_PAD * m.zoom))
-                    .rounded(px(m.md_layout_radius))
-                    .border(px(m.zoom.max(1.)))
-                    .border_color(match enabled {
-                        true => theme.border_focused,
-                        false => theme.separator,
-                    })
+            .h(px(GRID_FOOTER_BUTTON * m.zoom))
+            .px(px(GRID_FOOTER_PAD * m.zoom))
+            .rounded(px(m.md_layout_radius))
+            .border(px(m.zoom.max(1.)))
+            .border_color(match enabled {
+                true => theme.border_focused,
+                false => theme.separator,
             })
-            .child(match tui {
-                true => "[Submit]",
-                false => "Submit",
-            })
+            .child("Submit")
             .when(enabled, |d| {
                 let entity = entity.clone();
                 d.cursor_pointer()
@@ -2309,7 +2401,7 @@ impl DataGrid {
 
     /// The line under the grid that says why something was not done or
     /// how a submit ended, and the preview of the statements.
-    fn edit_area(&self, geo: Geo, theme: &Theme, m: &Metrics) -> Option<gpui::Div> {
+    fn edit_area(&self, geo: Geo, theme: &Theme, m: &Metrics, room: f32) -> Option<gpui::Div> {
         let edit = self.edit.as_ref()?;
         let preview = match edit.preview && edit.target.is_ok() {
             true => self.statements(),
@@ -2322,9 +2414,13 @@ impl DataGrid {
             true => geo.char_w,
             false => GRID_FOOTER_PAD * m.zoom,
         };
-        let line_h = match geo.tui {
-            true => geo.row_h,
-            false => geo.row_h - 2. * GRID_ROW_PAD * m.zoom,
+        let tight = !geo.tui && room < geo.row_h + pad;
+        let line_h = if geo.tui {
+            geo.row_h
+        } else if tight {
+            GRID_FOOTER_BUTTON * m.zoom
+        } else {
+            geo.row_h - 2. * GRID_ROW_PAD * m.zoom
         };
         let width = f32::from(self.scroll.bounds().size.width);
         let cols = (((width - 2. * pad) / geo.char_w).floor() as usize).max(8);
@@ -2380,7 +2476,7 @@ impl DataGrid {
                 .flex_shrink_0()
                 .w_full()
                 .px(px(pad))
-                .when(!geo.tui, |d| d.py(px(pad / 2.)))
+                .when(!tight, |d| d.py(px(pad / 2.)))
                 .border_t(px(m.zoom.max(1.)))
                 .border_color(theme.separator)
                 .overflow_hidden()
@@ -2814,9 +2910,8 @@ impl Render for DataGrid {
         } else {
             self.detail(geo, &theme, &m)
         };
-        let edit_area = self.edit_area(geo, &theme, &m);
         let overlay = self.editor_overlay(&laid, &theme, &m);
-        let footer = self.footer(geo, &theme, &m, cx);
+        let host = cx.entity();
         self.laid = Some(laid);
         let body = div()
             .relative()
@@ -2911,10 +3006,40 @@ impl Render for DataGrid {
             .flex_col()
             .font(gpui::font(theme.mono_font.clone()))
             .text_size(px(geo.font_size))
-            .child(body)
-            .children(detail)
-            .children(edit_area)
-            .child(footer);
+            .child(gpui::container_query(move |size, _, cx| {
+                let grid = host.read(cx);
+                let theme = cx.global::<Theme>();
+                let footer = grid.footer(size, geo, theme, &m, &host);
+                let content = div().size_full().flex().flex_col().child(body);
+                let room = f32::from(size.height) - GRID_FOOTER_HEIGHT * m.zoom;
+                let spare = room - geo.header_h - geo.row_h - geo.bar_h;
+                let edit_area = grid.edit_area(geo, theme, &m, spare);
+                if geo.tui {
+                    return content.children(detail).children(edit_area).child(footer);
+                }
+                let line = (GRID_FOOTER_BUTTON + 1.) * m.zoom;
+                let max = if edit_area.is_some() {
+                    spare.max(line).min(room)
+                } else {
+                    spare
+                };
+                content
+                    .when(
+                        max >= line && (detail.is_some() || edit_area.is_some()),
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("grid-details")
+                                    .flex_shrink_0()
+                                    .max_h(px(max))
+                                    .overflow_y_scroll()
+                                    .children(edit_area)
+                                    .children(detail),
+                            )
+                        },
+                    )
+                    .child(footer)
+            }));
         div()
             .size_full()
             .flex()
@@ -2981,6 +3106,24 @@ mod tests {
             offsets: grid::column_offsets(&[geo.width(5), geo.width(10), geo.width(5)]),
             number_w: geo.width(2),
             rows: 10,
+        }
+    }
+
+    #[test]
+    fn page_and_edit_actions_fit_a_narrow_footer() {
+        for zoom in [0.8, 1., 1.55, 1.7] {
+            let g = Geo {
+                char_w: 9. * zoom,
+                ..geo()
+            };
+            for width in [225., 245., 300., 350., 410.] {
+                let f = Footer::fit(width * zoom, g, zoom, "2,001–2,024 of 2,024", true);
+                assert!(f.compact);
+                let controls = 10. * f.button + 5. * f.gap + GRID_FOOTER_PAD * zoom;
+                assert!(controls + 4. * g.char_w <= width * zoom + 1.);
+                assert!(f.button >= 16. * zoom - 0.1);
+            }
+            assert!(!Footer::fit(700. * zoom, g, zoom, "1–500+", true).compact);
         }
     }
 
