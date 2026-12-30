@@ -1159,6 +1159,14 @@ it. WEEP uses it for the Debugger Console. Both toolbars dispatch
 `debug/console/jump-to-tool` and use the same session state for Resume,
 Pause and the three steps.
 
+On a narrow Debug tool WEEP keeps Resume or Pause and Stop in reach.
+The overflow menu and Shift+F10 on a process or frame offer the full
+list. On variables Shift+F10 opens the row menu. In a short window the
+sections give up padding first. Each list has a scrollbar. Names and
+values take priority over type names, and hovering shows the full text.
+These are WEEP layout choices, checked with breakpoints at 105%, 115%,
+155% and 170%.
+
 ## Twenty-first pass: macOS, batch 13 replayed after the corrections (2026-11-05)
 
 The corrections from the twentieth pass (commit 6f2bca7: five agents, one per
