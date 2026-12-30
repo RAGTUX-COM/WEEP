@@ -1167,6 +1167,12 @@ values take priority over type names, and hovering shows the full text.
 These are WEEP layout choices, checked with breakpoints at 105%, 115%,
 155% and 170%.
 
+The WEEP console shows the `?` prefix for expressions in the input, wraps long
+expressions and uses the selected frame's language when they are sent.
+The input shrinks to a third of a short panel, with room for one line.
+Stop takes precedence over an adapter's exit code in the status. On
+Windows LLDB reported zero even when stopped on a breakpoint.
+
 ## Twenty-first pass: macOS, batch 13 replayed after the corrections (2026-11-05)
 
 The corrections from the twentieth pass (commit 6f2bca7: five agents, one per

@@ -390,6 +390,7 @@ pub struct Evaluation {
     /// As typed (trimmed), the `?` kept: what the block shows and rerun sends.
     pub input: String,
     pub command: bool,
+    pub language: Option<weep_syntax::Language>,
     pub started: std::time::Instant,
     /// Set with the answer.
     pub elapsed: Option<std::time::Duration>,
@@ -2991,9 +2992,18 @@ impl DebugSession {
     fn send_console_line(&mut self, line: &str) -> Option<usize> {
         let input = ConsoleInput::classify(line)?;
         let ix = self.evaluations.len();
+        let language = match input {
+            ConsoleInput::Command(_) => None,
+            ConsoleInput::Expression(_) => self
+                .frames
+                .get(self.current_frame)
+                .and_then(|frame| frame.path.as_deref())
+                .and_then(weep_syntax::Language::from_path),
+        };
         self.evaluations.push(Evaluation {
             input: line.trim().to_string(),
             command: matches!(input, ConsoleInput::Command(_)),
+            language,
             started: std::time::Instant::now(),
             elapsed: None,
             answer: None,
@@ -4424,6 +4434,22 @@ note: run with `RUST_BACKTRACE=1`
         assert!(intro_lines(&attach).is_empty());
         assert_eq!(elapsed_text(std::time::Duration::from_micros(3400)), "3ms");
         assert_eq!(elapsed_text(std::time::Duration::from_millis(1250)), "1.2s");
+    }
+
+    #[test]
+    fn each_console_expression_keeps_the_language_of_its_frame() {
+        let mut s = DebugSession::new("x".into());
+        s.frames = vec![
+            named_frame(1, "harvest", Some("lib.cpp")),
+            named_frame(2, "main", Some("main.rs")),
+        ];
+        s.send_console_line("?total");
+        s.current_frame = 1;
+        s.send_console_line("?total");
+        s.send_console_line("frame variable");
+        assert_eq!(s.evaluations[0].language, Some(weep_syntax::Language::Cpp));
+        assert_eq!(s.evaluations[1].language, Some(weep_syntax::Language::Rust));
+        assert_eq!(s.evaluations[2].language, None);
     }
 
     #[test]
