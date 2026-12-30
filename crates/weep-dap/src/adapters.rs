@@ -456,6 +456,30 @@ pub fn rust_init_commands_for(sysroot: &Path, commit: Option<&str>) -> Vec<Strin
     if !lookup.is_file() {
         return out;
     }
+    let providers = std::fs::read_to_string(etc.join("lldb_providers.py")).unwrap_or_default();
+    // Rust's providers can be newer than LLDB's Python API. On LLDB 18
+    // request a synthetic view on a fresh value so the original stays raw.
+    if providers.contains(".GetSyntheticValue(") {
+        out.push(
+            "script def _weep_synthetic(v): s=v.GetNonSyntheticValue(); \
+             s.SetPreferSyntheticValue(True); return s if s.IsSynthetic() else lldb.SBValue()"
+                .into(),
+        );
+        out.push(
+            "script if not hasattr(lldb.SBValue, 'GetSyntheticValue'): \
+             lldb.SBValue.GetSyntheticValue = _weep_synthetic"
+                .into(),
+        );
+    }
+    // String and OsString need the pointee's load address, not the
+    // integer representation of a potentially tagged pointer.
+    if providers.contains(".GetValueAsAddress(") {
+        out.push(
+            "script if not hasattr(lldb.SBValue, 'GetValueAsAddress'): \
+             lldb.SBValue.GetValueAsAddress = lambda v: v.Dereference().GetLoadAddress()"
+                .into(),
+        );
+    }
     out.push(format!("command script import {}", quoted(&lookup)));
     let commands = etc.join("lldb_commands");
     if commands.is_file() {
@@ -639,6 +663,25 @@ mod tests {
         assert_eq!(got.len(), 3);
         assert!(got[1].starts_with("command source -s true \""));
         assert!(got[2].starts_with("settings append target.source-map /rustc/abc \""));
+    }
+
+    #[test]
+    fn old_lldb_fallbacks_follow_the_installed_rust_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let etc = dir.path().join("lib/rustlib/etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::write(etc.join("lldb_lookup.py"), "").unwrap();
+        let providers = etc.join("lldb_providers.py");
+        std::fs::write(&providers, "return child.GetNonSyntheticValue()").unwrap();
+        let ordinary = rust_init_commands_for(dir.path(), None);
+        std::fs::write(&providers, "return child.GetSyntheticValue()").unwrap();
+        let guarded = rust_init_commands_for(dir.path(), None);
+        assert_eq!(&guarded[2..], &ordinary);
+        assert!(guarded[1].contains("if not hasattr(lldb.SBValue, 'GetSyntheticValue')"));
+        std::fs::write(&providers, "return pointer.GetValueAsAddress()").unwrap();
+        let address = rust_init_commands_for(dir.path(), None);
+        assert_eq!(&address[1..], &ordinary);
+        assert!(address[0].contains("if not hasattr(lldb.SBValue, 'GetValueAsAddress')"));
     }
 
     #[test]

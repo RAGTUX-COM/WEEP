@@ -780,9 +780,9 @@ fn closing_an_attached_session_leaves_the_program_running() {
 }
 
 /// Starts `program`, attaches to it naming no folder for Rust's formatters
-/// and pauses it: the session, the process and the stopped thread, or none
-/// when the OS refused the attach.
-fn attach_and_pause(adapter: &AdapterCommand, program: &Path) -> Option<(Session, Reaped, i64)> {
+/// and pauses it. Bind the process before the session so unwinding drops
+/// the debugger before waiting for its stopped process on Windows.
+fn attach_and_pause(adapter: &AdapterCommand, program: &Path) -> Option<(Reaped, Session, i64)> {
     let child = Reaped(
         Command::new(program)
             .stdout(std::process::Stdio::null())
@@ -809,7 +809,7 @@ fn attach_and_pause(adapter: &AdapterCommand, program: &Path) -> Option<(Session
     }
     let thread = s.first_thread();
     let (_, thread) = s.paused(thread);
-    Some((s, child, thread))
+    Some((child, s, thread))
 }
 
 impl Session {
@@ -817,11 +817,13 @@ impl Session {
     fn lookup_loaded(&mut self) -> bool {
         let id = self.client.command(LOOKUP_LOADED, None);
         match self.ok(id) {
-            Response::Evaluate { result, .. } => match result.trim() {
-                "True" => true,
-                "False" => false,
-                other => panic!("{other:?}"),
-            },
+            Response::Evaluate { result, .. } => {
+                match result.trim().lines().next_back().unwrap_or("") {
+                    "True" => true,
+                    "False" => false,
+                    other => panic!("{other:?}"),
+                }
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -840,7 +842,7 @@ fn an_attach_to_a_rust_program_gets_the_formatters_unasked() {
     let Some((_dir, source, program)) = build_rust_from(RUST_SPIN_SOURCE) else {
         return;
     };
-    let Some((mut s, mut child, thread)) = attach_and_pause(&adapter, &program) else {
+    let Some((mut child, mut s, thread)) = attach_and_pause(&adapter, &program) else {
         return;
     };
     // The question's answer and the commands after it may still be on
@@ -877,15 +879,9 @@ fn an_attach_to_a_rust_program_gets_the_formatters_unasked() {
         .unwrap_or_else(|| panic!("no frame in the probe: {frames:#?}"));
     let locals = s.locals(frame.id);
     eprintln!("attached rust locals: {locals:#?}");
-    let greeting = locals
-        .iter()
-        .find(|v| v.name == "greeting")
-        .expect("greeting");
+    let greeting = local(&locals, "greeting");
     assert!(greeting.value.contains("hello"), "{greeting:?}");
-    let numbers = locals
-        .iter()
-        .find(|v| v.name == "numbers")
-        .expect("numbers");
+    let numbers = local(&locals, "numbers");
     assert!(numbers.value.contains("size=3"), "{numbers:?}");
     s.client.stop();
     s.terminated();
@@ -900,7 +896,7 @@ fn an_attach_to_a_c_program_loads_no_rust_formatters() {
     let Some((_dir, _source, program)) = build_c_from(C_SPIN_SOURCE) else {
         return;
     };
-    let Some((mut s, mut child, _thread)) = attach_and_pause(&adapter, &program) else {
+    let Some((mut child, mut s, _thread)) = attach_and_pause(&adapter, &program) else {
         return;
     };
     // LLDB answers in order and the question went out before the pause.
@@ -992,6 +988,19 @@ fn the_lldb_python_folder_stays_out_of_the_programs_path() {
     s.terminated();
 }
 
+// PDBs may give LLDB several locations for a local. The displayed name
+// then includes " @ main.rs:3", but evaluateName stays "answer".
+fn local<'a>(locals: &'a [weep_dap::Variable], name: &str) -> &'a weep_dap::Variable {
+    locals
+        .iter()
+        .find(|v| {
+            v.name == name
+                || (v.name.split_once(" @ ").is_some_and(|(n, _)| n == name)
+                    && v.evaluate_name.as_deref() == Some(name))
+        })
+        .unwrap_or_else(|| panic!("missing local {name}"))
+}
+
 #[test]
 fn rust_breakpoint_and_formatted_values() {
     let Some(adapter) = adapter() else { return };
@@ -1017,12 +1026,9 @@ fn rust_breakpoint_and_formatted_values() {
     assert_eq!(frame.line, RUST_PRINT_LINE);
     let locals = s.locals(frame.id);
     eprintln!("rust locals: {locals:#?}");
-    let answer = locals.iter().find(|v| v.name == "answer").expect("answer");
+    let answer = local(&locals, "answer");
     assert_eq!(answer.value, "42");
-    let greeting = locals
-        .iter()
-        .find(|v| v.name == "greeting")
-        .expect("greeting");
+    let greeting = local(&locals, "greeting");
     if weep_dap::rust_init_commands().is_empty() {
         eprintln!(
             "no Rust formatters in this toolchain: greeting = {}",
@@ -1143,7 +1149,7 @@ fn rust_expressions_through_lldb() {
 
     // lldb-dap's evaluateName of a Vec's element ("[0]->[0]") is dropped.
     let locals = s.locals(frame.id);
-    let points = locals.iter().find(|v| v.name == "points").expect("points");
+    let points = local(&locals, "points");
     assert_eq!(points.evaluate_name.as_deref(), Some("points"));
     let id = s.client.variables(points.variables_reference);
     if let Response::Variables { variables, .. } = s.ok(id) {
