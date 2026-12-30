@@ -7,7 +7,7 @@ mod common;
 #[path = "scratch/stop.rs"]
 mod stop;
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -263,7 +263,9 @@ fn connecting(server: &Server) {
     .err()
     .unwrap();
     assert_eq!(error.kind, ErrorKind::Other);
-    assert!(error.message.to_lowercase().contains("refused"), "{error}");
+    let cause = TcpStream::connect(("127.0.0.1", dead)).unwrap_err();
+    assert_eq!(cause.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert!(error.message.contains(&cause.to_string()), "{error}");
 
     // `require` against a server without encryption says so instead of
     // connecting in the clear (`tests/secure.rs` has the rest).
