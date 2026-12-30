@@ -40,7 +40,7 @@ pub use pull::{PendingPull, PullTarget};
 pub use push::PushPlan;
 pub use refs::{parse_refs, HistoryRef};
 pub use revert::RevertPlan;
-pub use revision::RevisionDiff;
+pub use revision::{RevisionDiff, MAX_REVISION_BYTES};
 pub use words::{line_pieces, word_diff, WordChange};
 
 /// What `git status` says about a file, folded to the states Fleet colours.
@@ -1639,7 +1639,7 @@ pub fn parse_status_entries(out: &[u8], root: &Path) -> Vec<StatusEntry> {
 enum IndexAction {
     Stage,
     Unstage,
-    Revert,
+    CheckRevert,
 }
 
 fn parent_names(path: &str) -> impl Iterator<Item = &str> {
@@ -1691,10 +1691,10 @@ impl Repo {
         } else {
             IndexAction::Unstage
         };
-        self.update_entries(entries, action)
+        self.apply_index_action(entries, action)
     }
 
-    fn update_entries(&self, entries: &[&StatusEntry], action: IndexAction) -> Result<()> {
+    fn apply_index_action(&self, entries: &[&StatusEntry], action: IndexAction) -> Result<()> {
         let paths: Vec<_> = entries.iter().map(|e| self.relative(&e.path)).collect();
         let old: Vec<_> = entries
             .iter()
@@ -1702,19 +1702,19 @@ impl Repo {
             .filter_map(|e| e.old_path.as_ref())
             .map(|p| self.relative(p))
             .collect();
-        self.update_index(&paths, &old, action)
+        self.apply_index_paths(&paths, &old, action)
     }
 
     /// `git add` on the paths (the Git tool's checkboxes).
     pub fn stage(&self, paths: &[PathBuf]) -> Result<()> {
         let rels: Vec<_> = paths.iter().map(|p| self.relative(p)).collect();
-        self.update_index(&rels, &[], IndexAction::Stage)
+        self.apply_index_paths(&rels, &[], IndexAction::Stage)
     }
 
     /// `git reset` on the paths.
     pub fn unstage(&self, paths: &[PathBuf]) -> Result<()> {
         let rels: Vec<_> = paths.iter().map(|p| self.relative(p)).collect();
-        self.update_index(&rels, &[], IndexAction::Unstage)
+        self.apply_index_paths(&rels, &[], IndexAction::Unstage)
     }
 
     // Include each top-level path once. Limiting Git to a/b alone would
@@ -1732,7 +1732,7 @@ impl Repo {
                 }
                 args
             }
-            IndexAction::Unstage | IndexAction::Revert => vec![
+            IndexAction::Unstage | IndexAction::CheckRevert => vec![
                 LITERAL,
                 "diff",
                 "--cached",
@@ -1752,51 +1752,20 @@ impl Repo {
         git(&self.root, &query)
     }
 
-    // Even literal pathspecs recurse into directories. Check the entire
-    // selection, including both sides of renames, before writing the index.
-    fn update_index(&self, paths: &[String], old: &[String], action: IndexAction) -> Result<()> {
+    fn apply_index_paths(
+        &self,
+        paths: &[String],
+        old: &[String],
+        action: IndexAction,
+    ) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
         }
-        let selected: HashSet<_> = paths.iter().chain(old).map(String::as_str).collect();
-        for path in &selected {
-            check_file_name(path)?;
-        }
-        let parents: HashSet<_> = selected.iter().flat_map(|p| parent_names(p)).collect();
-        let out = self.index_candidates(&selected, action)?;
-        let mut fields = std::str::from_utf8(&out)?.split_terminator('\0');
-        let mut sources: HashSet<_> = old.iter().map(String::as_str).collect();
-        while let Some(field) = fields.next() {
-            let (path, deleted) = match action {
-                IndexAction::Stage => (field, false),
-                IndexAction::Unstage | IndexAction::Revert => {
-                    (fields.next().context("Missing Git path")?, field == "D")
-                }
-            };
-            if deleted {
-                sources.remove(path);
-            }
-            if selected.contains(path) {
-                if deleted && action == IndexAction::Revert {
-                    self.check_revert_path(&self.root.join(path), true)?;
-                }
-                continue;
-            }
-            anyhow::ensure!(
-                (deleted || !parents.contains(path))
-                    && !parent_names(path).any(|p| selected.contains(p)),
-                "This would also change '{}'. Review and select both paths.",
-                path
-            );
-        }
-        if let Some(path) = sources.iter().next() {
-            anyhow::bail!("Rename source '{}' changed. Refresh the file list.", path);
-        }
+        self.check_index_paths(paths, old, action)?;
         let mut args = match action {
             IndexAction::Stage => vec![LITERAL, "add"],
             IndexAction::Unstage => vec![LITERAL, "reset", "--quiet"],
-            // The actual checkout updates both the index and the work tree.
-            IndexAction::Revert => return Ok(()),
+            IndexAction::CheckRevert => return Ok(()),
         };
         let names = paths.iter().chain(old).map(String::as_str);
         if paths_fit_args(names.clone()) {
@@ -1813,6 +1782,51 @@ impl Repo {
             input.push(0);
         }
         git_stdin(&self.root, &args, &input)
+    }
+
+    // Even literal pathspecs recurse into directories. Check the entire
+    // selection, including both sides of renames, before writing the index.
+    fn check_index_paths(
+        &self,
+        paths: &[String],
+        old: &[String],
+        action: IndexAction,
+    ) -> Result<()> {
+        let selected: HashSet<_> = paths.iter().chain(old).map(String::as_str).collect();
+        for path in &selected {
+            check_file_name(path)?;
+        }
+        let parents: HashSet<_> = selected.iter().flat_map(|p| parent_names(p)).collect();
+        let out = self.index_candidates(&selected, action)?;
+        let mut fields = std::str::from_utf8(&out)?.split_terminator('\0');
+        let mut sources: HashSet<_> = old.iter().map(String::as_str).collect();
+        while let Some(field) = fields.next() {
+            let (path, deleted) = match action {
+                IndexAction::Stage => (field, false),
+                IndexAction::Unstage | IndexAction::CheckRevert => {
+                    (fields.next().context("Missing Git path")?, field == "D")
+                }
+            };
+            if deleted {
+                sources.remove(path);
+            }
+            if selected.contains(path) {
+                if deleted && action == IndexAction::CheckRevert {
+                    self.check_revert_path(&self.root.join(path), true)?;
+                }
+                continue;
+            }
+            anyhow::ensure!(
+                (deleted || !parents.contains(path))
+                    && !parent_names(path).any(|p| selected.contains(p)),
+                "This would also change '{}'. Review and select both paths.",
+                path
+            );
+        }
+        if let Some(path) = sources.iter().next() {
+            anyhow::bail!("Rename source '{}' changed. Refresh the file list.", path);
+        }
+        Ok(())
     }
 
     /// `git commit -m` with what the index holds.
@@ -3089,6 +3103,22 @@ mod tests {
             assert_eq!(t.index("draft"), TEN);
             assert_ne!(t.repo.root.join("original").exists(), rename);
         }
+    }
+
+    #[test]
+    fn reverting_no_files_keeps_unrelated_staged_and_unstaged_edits() {
+        let Some(t) = TestRepo::new(&[("a", "base")]) else {
+            return;
+        };
+        t.write("a", "index");
+        t.git(&["add", "a"]);
+        t.write("a", "worktree");
+        t.repo.set_staging(&[], false).unwrap();
+        t.repo.prepare_revert(vec![]).unwrap().apply().unwrap();
+        t.repo.stage(&[]).unwrap();
+        t.repo.unstage(&[]).unwrap();
+        assert_eq!(t.index("a"), "index");
+        assert_eq!(t.read("a"), "worktree");
     }
 
     #[test]

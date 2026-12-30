@@ -198,7 +198,7 @@ impl Workspace {
         let path = doc.path.as_ref()?;
         if !in_repository(&repo.root, path)
             || doc.too_big().is_some()
-            || doc.buffer.rope().len_bytes() as u64 > weep_search::grep::BIG_FILE_BYTES
+            || doc.buffer.rope().len_bytes() as u64 > weep_git::MAX_REVISION_BYTES
         {
             return None;
         }

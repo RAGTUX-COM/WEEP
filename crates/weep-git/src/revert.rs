@@ -122,7 +122,8 @@ impl RevertPlan {
             .iter()
             .filter(|e| !matches!(e.status, Status::Untracked | Status::Ignored))
             .collect();
-        repo.update_entries(&tracked, IndexAction::Revert)?;
+        // Checkout below updates both the index and the work tree.
+        repo.apply_index_action(&tracked, IndexAction::CheckRevert)?;
         for entry in &self.entries {
             let path = &entry.path;
             repo.check_revert_path(path, entry.status == Status::Deleted)?;

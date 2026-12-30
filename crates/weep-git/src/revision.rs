@@ -3,7 +3,8 @@ use anyhow::{ensure, Context, Result};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum size of either side of a file comparison, including unsaved edits.
+pub const MAX_REVISION_BYTES: u64 = 4 * 1024 * 1024;
 
 fn full_branch_ref(name: &str) -> bool {
     name.starts_with("refs/heads/") || name.starts_with("refs/remotes/")
@@ -255,7 +256,10 @@ impl Repo {
             Some(id) => self.tree_bytes(id, self.revision_relative(path)?)?,
             None => self.working_bytes(path)?,
         };
-        ensure!(bytes.len() as u64 <= MAX_BYTES, "File exceeds 4 MiB");
+        ensure!(
+            bytes.len() as u64 <= MAX_REVISION_BYTES,
+            "File exceeds 4 MiB"
+        );
         ensure!(!bytes.contains(&0), "Cannot display a binary file");
         String::from_utf8(bytes).context("File is not UTF-8 text")
     }
@@ -279,7 +283,7 @@ impl Repo {
         );
         let blob = fields.next().context("Missing blob ID")?;
         let size = fields.next().context("Missing blob size")?.parse::<u64>()?;
-        ensure!(size <= MAX_BYTES, "File exceeds 4 MiB");
+        ensure!(size <= MAX_REVISION_BYTES, "File exceeds 4 MiB");
         self.blob(blob)
     }
 
@@ -491,9 +495,12 @@ impl Repo {
     fn working_bytes(&self, path: &Path) -> Result<Vec<u8>> {
         self.revision_edit_metadata(path)?;
         let file = std::fs::File::open(path)?;
-        ensure!(file.metadata()?.len() <= MAX_BYTES, "File exceeds 4 MiB");
+        ensure!(
+            file.metadata()?.len() <= MAX_REVISION_BYTES,
+            "File exceeds 4 MiB"
+        );
         let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        file.take(MAX_REVISION_BYTES + 1).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 }
@@ -900,7 +907,7 @@ mod tests {
         t.write("binary", "a\0b");
         std::fs::File::create(t.repo.root.join("large"))
             .unwrap()
-            .set_len(MAX_BYTES + 1)
+            .set_len(MAX_REVISION_BYTES + 1)
             .unwrap();
         t.git(&["add", "-A"]);
         let live = t.repo.compare_commit(&id, true).unwrap();
@@ -999,7 +1006,7 @@ mod tests {
         check("UTF-8");
         std::fs::File::create(&entry.path)
             .unwrap()
-            .set_len(MAX_BYTES + 1)
+            .set_len(MAX_REVISION_BYTES + 1)
             .unwrap();
         check("4 MiB");
     }
