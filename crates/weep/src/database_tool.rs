@@ -610,7 +610,7 @@ fn ordered(catalog: &Catalog) -> Vec<&Schema> {
     user.into_iter().chain(system).collect()
 }
 
-fn column_row(node: Node, table: &Table, column: &Column) -> Row {
+fn column_row(node: Node, table: &Table, column: &Column, driver: &Driver) -> Row {
     let primary = table
         .primary_key()
         .is_some_and(|key| key.columns.contains(&column.name));
@@ -626,8 +626,11 @@ fn column_row(node: Node, table: &Table, column: &Column) -> Row {
         Mark::Column
     };
     let mut row = Row::new(node, mark, &column.name).note(column_note(column));
-    if !column.type_name.is_empty() && row.note != column.type_name {
-        row.brief = Some(column.type_name.clone());
+    let kind = column.type_name.as_str();
+    if let (Driver::Postgresql, Some(size)) = (driver, kind.strip_prefix("character varying")) {
+        row.brief = Some(format!("varchar{size}"));
+    } else if !kind.is_empty() && row.note != kind {
+        row.brief = Some(kind.to_owned());
     }
     if primary || foreign.is_some() {
         let mut tip = format!("{} {}", column.name, row.note);
@@ -643,7 +646,13 @@ fn column_row(node: Node, table: &Table, column: &Column) -> Row {
     row
 }
 
-fn table_rows(rows: &mut Vec<Row>, at: &Node, table: &Table, open: &BTreeSet<Node>) {
+fn table_rows(
+    rows: &mut Vec<Row>,
+    at: &Node,
+    table: &Table,
+    driver: &Driver,
+    open: &BTreeSet<Node>,
+) {
     for part in Part::ALL {
         let count = part_len(table, part);
         if count == 0 {
@@ -662,7 +671,7 @@ fn table_rows(rows: &mut Vec<Row>, at: &Node, table: &Table, open: &BTreeSet<Nod
         for ix in 0..count {
             let item = node.child(Step::Item(ix));
             rows.push(match part {
-                Part::Columns => column_row(item, table, &table.columns[ix]),
+                Part::Columns => column_row(item, table, &table.columns[ix], driver),
                 Part::Keys => {
                     let key = &table.keys[ix];
                     let (label, note) = key_texts(key);
@@ -747,7 +756,7 @@ fn schema_rows(
             let is_open = row.is_open();
             rows.push(row);
             if is_open {
-                table_rows(rows, &node, table, open);
+                table_rows(rows, &node, table, &info.driver, open);
             }
         }
     }
@@ -2571,6 +2580,35 @@ mod tests {
         assert!(foreign.tip.as_ref().unwrap().contains("customers (id)"));
         assert_eq!(column("status").caption(), "TEXT");
         assert_eq!(column("status").note, "TEXT = 'new'");
+    }
+
+    #[test]
+    fn postgres_columns_use_the_short_type_from_query_output() {
+        let mut catalog = shop();
+        let orders = &mut catalog.schemas[0].tables[0];
+        orders
+            .columns
+            .push(column("fruit", "character varying(56)"));
+        orders
+            .columns
+            .push(column("aliases", "character varying[]"));
+        let mut source = info("shop", ConnectionState::Connected, Some(catalog));
+        let rows = |source: &ConnectionInfo| {
+            let db = std::slice::from_ref(source);
+            tree_rows(db, &open_all(db))
+        };
+        let fruit = |row: &&Row| row.label == "fruit";
+        assert_eq!(
+            rows(&source).iter().find(fruit).unwrap().caption(),
+            "character varying(56)"
+        );
+        source.driver = Driver::Postgresql;
+        let rows = rows(&source);
+        let fruit = rows.iter().find(fruit).unwrap();
+        assert_eq!(fruit.caption(), "varchar(56)");
+        assert_eq!(fruit.note, "character varying(56)");
+        let aliases = rows.iter().find(|row| row.label == "aliases").unwrap();
+        assert_eq!(aliases.caption(), "varchar[]");
     }
 
     #[test]
