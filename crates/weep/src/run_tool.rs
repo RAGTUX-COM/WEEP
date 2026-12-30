@@ -1910,10 +1910,12 @@ impl RunView {
             (format!("exit {code}"), color)
         };
         if let Some(session) = &self.debug {
-            return match session.read(cx).state {
+            let session = session.read(cx);
+            return match session.state {
+                _ if session.stopped_by_user() => ("stopped".into(), theme.text_secondary),
                 SessionState::Exited(Some(code)) => exited(code),
-                SessionState::Failed(_) => ("failed".into(), theme.text_dangerous),
-                _ => ("stopped".into(), theme.text_secondary),
+                _ if session.failed() => ("failed".into(), theme.text_dangerous),
+                _ => ("finished".into(), theme.text_secondary),
             };
         }
         match self.end {

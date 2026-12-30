@@ -870,13 +870,6 @@ fn console_kind(category: OutputCategory) -> ConsoleKind {
     }
 }
 
-/// The console's line when the debuggee exits (estimate: the run tool
-/// prints no exit line, batch 11; IntelliJ's debugger console does, in
-/// these words).
-fn exit_line(code: i64) -> String {
-    format!("Process finished with exit code {code}")
-}
-
 /// The console's cap, oldest lines dropped first (estimate: the run tool
 /// keeps everything; a debuggee in a loop can print without end).
 const CONSOLE_LIMIT: usize = 20_000;
@@ -984,10 +977,6 @@ pub struct DebugSession {
     origin: Option<Origin>,
     /// A restart waits for the stop to end the session.
     restart_pending: bool,
-    /// Web pack: the user asked for the stop ([`DebugSession::stop`]), and
-    /// whether the adapter tells an exit code when the debuggee ends by
-    /// itself (`Client::gives_exit_code`): an end without a code is a
-    /// failure when it was stopped, or when a code was due.
     stop_asked: bool,
     exit_code_due: bool,
     _pump: Option<Task<()>>,
@@ -1420,6 +1409,10 @@ impl DebugSession {
                     for event in events {
                         match event {
                             weep_run::Event::Line(line) | weep_run::Event::Stderr(line) => {
+                                if this.stop_asked {
+                                    this.push_output(RunLineKind::Stdout, line);
+                                    continue;
+                                }
                                 if said.is_none() {
                                     said = prelude.words.as_ref().and_then(|w| w(&line));
                                 }
@@ -1457,6 +1450,10 @@ impl DebugSession {
                                 this.host = None;
                                 this._port_wait = None;
                                 if started {
+                                    continue;
+                                }
+                                if this.stop_asked {
+                                    this.finish_stop(cx);
                                     continue;
                                 }
                                 if code != Some(0) {
@@ -1514,7 +1511,7 @@ impl DebugSession {
         self._port_wait = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(PORT_LOOK).await;
             let go = this.update(cx, |this, cx| {
-                if this.build.is_none() || this.state.is_over() {
+                if this.build.is_none() || this.state.is_over() || this.stop_asked {
                     return false;
                 }
                 if !(wait.taken)() {
@@ -1540,6 +1537,10 @@ impl DebugSession {
         cx: &mut Context<Self>,
     ) {
         if self.state.is_over() {
+            return;
+        }
+        if self.stop_asked {
+            self.finish_stop(cx);
             return;
         }
         if code != Some(0) {
@@ -2021,7 +2022,12 @@ impl DebugSession {
             Event::Exited(code) => {
                 if !self.state.is_over() {
                     self.flush_partial();
-                    self.push_line(ConsoleKind::Console, exit_line(code));
+                    if !self.stop_asked {
+                        self.push_line(
+                            ConsoleKind::Console,
+                            format!("Process finished with exit code {code}"),
+                        );
+                    }
                     self.state = SessionState::Exited(Some(code));
                 }
                 Effects::default()
@@ -2030,7 +2036,7 @@ impl DebugSession {
                 if self.ended {
                     return Effects::default();
                 }
-                if self.state == SessionState::Starting {
+                if self.state == SessionState::Starting && !self.stop_asked {
                     // A failed launch: `Error("launch: ...")`, then this.
                     self.state =
                         SessionState::Failed(self.last_error.take().unwrap_or_else(|| {
@@ -2505,6 +2511,9 @@ impl DebugSession {
     /// The session is over: what is left of the output, the verdicts cleared.
     fn finish(&mut self) -> Effects {
         self.ended = true;
+        if self.stop_asked {
+            self.push_line(ConsoleKind::Console, "Debug session stopped".into());
+        }
         // A prelude's process that waits for a debugger which never came
         // (the attach failed) would wait on: it goes with the session.
         if matches!(self.state, SessionState::Failed(_)) {
@@ -2643,11 +2652,15 @@ impl DebugSession {
             None => {
                 // An adapter still starting is dropped with what it started.
                 self._starting = None;
-                self.state = SessionState::Exited(None);
-                let effects = self.finish();
-                self.apply(effects, cx);
+                self.finish_stop(cx);
             }
         }
+    }
+
+    fn finish_stop(&mut self, cx: &mut Context<Self>) {
+        self.state = SessionState::Exited(None);
+        let effects = self.finish();
+        self.apply(effects, cx);
     }
 
     /// Ends the process the session started, as far as the user's Stop
@@ -2660,15 +2673,14 @@ impl DebugSession {
             self.build.is_some(),
             self.host.is_some(),
         );
+        self.stop_asked |= ends != StopEnds::Nothing;
         match ends {
-            // Its exit fails the session ("The build was stopped").
             StopEnds::Prelude => {
                 if let Some(build) = &self.build {
                     build.kill();
                 }
             }
             StopEnds::SessionAndHost | StopEnds::Host => {
-                self.stop_asked = true;
                 if let Some(host) = &self.host {
                     host.kill();
                 }
@@ -2677,8 +2689,7 @@ impl DebugSession {
                     self.state = SessionState::Exited(None);
                 }
             }
-            StopEnds::Session => self.stop_asked = true,
-            StopEnds::Nothing => {}
+            StopEnds::Session | StopEnds::Nothing => {}
         }
         ends
     }
@@ -2775,13 +2786,15 @@ impl DebugSession {
         }
     }
 
-    /// The session ended badly: it never started, the debuggee exited with
-    /// a non-zero code, or it ended without one (stopped): the run tab's
-    /// icon takes the error badge (batch 13: after Stop).
+    pub fn stopped_by_user(&self) -> bool {
+        self.stop_asked && self.state.is_over()
+    }
+
     pub fn failed(&self) -> bool {
         match self.state {
             SessionState::Failed(_) => true,
-            SessionState::Exited(None) => self.stop_asked || self.exit_code_due,
+            SessionState::Exited(_) if self.stop_asked => false,
+            SessionState::Exited(None) => self.exit_code_due,
             SessionState::Exited(code) => code != Some(0),
             _ => false,
         }
@@ -3450,7 +3463,7 @@ mod tests {
         assert!(s.state.is_over() && s.running() && !s.failed());
         assert!(!s.host.as_ref().unwrap().exited());
         assert_eq!(s.stop_process(), StopEnds::Host);
-        assert!(s.failed(), "stopped by the user");
+        assert!(s.stopped_by_user() && !s.failed());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut exited = false;
         while !exited && std::time::Instant::now() < deadline {
@@ -3554,12 +3567,41 @@ mod tests {
     }
 
     #[test]
+    fn explicit_stop_is_neutral_even_when_the_adapter_reports_a_code() {
+        for code in [None, Some(0), Some(1)] {
+            let mut s = DebugSession::new("x".into());
+            running(&mut s);
+            assert_eq!(s.stop_process(), StopEnds::Session);
+            assert!(!s.stopped_by_user());
+            if let Some(code) = code {
+                s.on_event(Event::Exited(code));
+            }
+            s.on_event(Event::Terminated);
+            assert_eq!(s.state, SessionState::Exited(code));
+            assert!(s.stopped_by_user() && !s.failed());
+            assert_eq!(
+                s.console.last().unwrap().text.as_str(),
+                "Debug session stopped"
+            );
+            assert!(!s.console.iter().any(|line| line.text.contains("exit code")));
+            s.reset();
+            s.on_event(Event::Exited(7));
+            assert!(!s.stopped_by_user() && s.failed());
+        }
+        let mut s = DebugSession::new("starting".into());
+        s.stop_process();
+        s.on_event(Event::Terminated);
+        assert_eq!(s.state, SessionState::Exited(None));
+        assert!(s.stopped_by_user() && !s.failed());
+    }
+
+    #[test]
     fn the_end_decides_the_error_badge() {
         let mut s = DebugSession::new("x".into());
         assert!(!s.failed());
         s.on_event(Event::Exited(9));
         s.on_event(Event::Terminated);
-        assert!(s.failed(), "a non-zero exit (Stop kills the debuggee)");
+        assert!(s.failed(), "a non-zero exit");
         let mut s = DebugSession::new("x".into());
         running(&mut s);
         s.on_event(Event::Terminated);

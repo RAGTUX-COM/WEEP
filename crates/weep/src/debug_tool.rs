@@ -868,6 +868,7 @@ pub fn status_text(session: &DebugSession) -> Option<(String, bool)> {
         SessionState::Stopped { .. } => return session.stop_text().map(|t| (t, true)),
         // Estimate: a process the session started runs on after its debuggee.
         SessionState::Exited(_) if session.running() => "Process finished; its run goes on".into(),
+        SessionState::Exited(_) if session.stopped_by_user() => "Debug session stopped".into(),
         SessionState::Exited(Some(code)) => format!("Process finished with exit code {code}"),
         SessionState::Exited(None) => "Process finished".into(),
         SessionState::Failed(e) => e.clone(),
