@@ -47,14 +47,15 @@ impl Workspace {
                     });
                 });
                 if let MenuEntry::Item(row) = &mut entry {
-                    row.extra.icon_room = true;
+                    let extra = row.extra_mut();
+                    extra.icon_room = true;
                     if pane.active == Some(ix) {
-                        row.extra.dot = Some(cx.global::<Theme>().border_focused);
+                        extra.dot = Some(cx.global::<Theme>().border_focused);
                     }
                     if let Some(file) = path {
                         let relative = file.strip_prefix(&self.root).unwrap_or(&file);
-                        row.extra.alias = Some(display_path(relative).into());
-                        row.extra.tooltip = row.extra.alias.clone();
+                        extra.alias = Some(display_path(relative).into());
+                        extra.tooltip = extra.alias.clone();
                     }
                     if tab.dirty {
                         row.shortcut = Some("Unsaved".into());

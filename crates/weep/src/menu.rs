@@ -45,7 +45,13 @@ pub struct MenuItem {
     /// run and debug icons, twenty-fourth pass).
     pub icon: Option<MenuIcon>,
     /// What else the row carries (the branch menu's rows).
-    pub extra: RowExtra,
+    pub extra: Rc<RowExtra>,
+}
+
+impl MenuItem {
+    pub fn extra_mut(&mut self) -> &mut RowExtra {
+        Rc::make_mut(&mut self.extra)
+    }
 }
 
 /// What a row carries besides its label (M10, the branch-menu lane: the
@@ -138,7 +144,7 @@ impl MenuEntry {
             enabled: true,
             on_select: None,
             icon: None,
-            extra: RowExtra::default(),
+            extra: Default::default(),
         }))
     }
 
@@ -154,7 +160,7 @@ impl MenuEntry {
             enabled: true,
             on_select: Some(Rc::new(f)),
             icon: None,
-            extra: RowExtra::default(),
+            extra: Default::default(),
         })
     }
 
@@ -176,7 +182,7 @@ impl MenuEntry {
             enabled: false,
             on_select: None,
             icon: None,
-            extra: RowExtra::default(),
+            extra: Default::default(),
         })
     }
 
@@ -205,7 +211,7 @@ impl MenuEntry {
     /// The row's extras, when it is a row.
     pub fn extra_mut(&mut self) -> Option<&mut RowExtra> {
         match self {
-            MenuEntry::Item(i) => Some(&mut i.extra),
+            MenuEntry::Item(i) => Some(i.extra_mut()),
             _ => None,
         }
     }
@@ -289,8 +295,10 @@ pub fn filter_entries(all: &[MenuEntry], query: &str) -> Vec<MenuEntry> {
                     out.push(head.clone_entry());
                 }
                 let mut row = entry.clone_entry();
-                if let Some(extra) = row.extra_mut() {
-                    extra.matches = matches;
+                if let MenuEntry::Item(item) = &mut row {
+                    if item.extra.matches != matches {
+                        item.extra_mut().matches = matches;
+                    }
                 }
                 out.push(row);
             }
@@ -1533,8 +1541,8 @@ impl Render for ContextMenu {
                         }
                     };
                     let extra = match entry {
-                        MenuEntry::Item(i) => i.extra.clone(),
-                        _ => RowExtra::default(),
+                        MenuEntry::Item(i) => i.extra.as_ref(),
+                        _ => &RowExtra::default(),
                     };
                     let selected = self.selected == Some(ix);
                     let entity = entity.clone();
@@ -2002,8 +2010,8 @@ impl ContextMenu {
                 };
                 let selected = self.selected == Some(ix);
                 let extra = match entry {
-                    MenuEntry::Item(i) => i.extra.clone(),
-                    _ => RowExtra::default(),
+                    MenuEntry::Item(i) => i.extra.as_ref(),
+                    _ => &RowExtra::default(),
                 };
                 let entity = entity.clone();
                 // The "⋮" in a cell at the row's end while the row is
@@ -2273,13 +2281,20 @@ mod tests {
 
     #[test]
     fn a_tool_matches_its_alias_without_highlighting_unrelated_letters() {
+        let highlight = |entry: &MenuEntry| match entry {
+            MenuEntry::Item(row) => row.extra.matches.first().cloned(),
+            _ => panic!("expected tool"),
+        };
         let mut history = MenuEntry::custom("History", |_, _| {});
         history.extra_mut().unwrap().alias = Some("Git History".into());
         let all = [MenuEntry::custom("Git", |_, _| {}), history];
-        let mut filtered = filter_entries(&all, "git");
-        assert_eq!(labels(&filtered), ["Git", "History"]);
-        assert!(filtered[1].extra_mut().unwrap().matches.is_empty());
-        assert_eq!(labels(&filter_entries(&all, "ist")), ["History"]);
+        let aliases = filter_entries(&all, "git");
+        assert_eq!(labels(&aliases), ["Git", "History"]);
+        let named = filter_entries(&all, "ist");
+        assert_eq!(labels(&named), ["History"]);
+        assert_eq!(highlight(&named[0]), Some(1..4));
+        assert!(highlight(&aliases[1]).is_none());
+        assert!(highlight(&filter_entries(&all, "")[1]).is_none());
     }
 
     #[test]

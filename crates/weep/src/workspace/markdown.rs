@@ -1067,9 +1067,10 @@ impl Workspace {
                 });
             });
             if let MenuEntry::Item(row) = &mut entry {
-                row.extra.icon_room = true;
+                let extra = row.extra_mut();
+                extra.icon_room = true;
                 if toggle == active {
-                    row.extra.dot = Some(cx.global::<Theme>().border_focused);
+                    extra.dot = Some(cx.global::<Theme>().border_focused);
                 }
             }
             entries.push(entry);

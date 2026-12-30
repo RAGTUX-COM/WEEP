@@ -58,7 +58,7 @@ impl Workspace {
                         row.shortcut = Some("Move here".into());
                     }
                     if tool == Tool::History {
-                        row.extra.alias = Some("Git History".into());
+                        row.extra_mut().alias = Some("Git History".into());
                     }
                 }
                 entry

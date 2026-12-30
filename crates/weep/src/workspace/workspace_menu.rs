@@ -60,10 +60,10 @@ fn title_row(label: &str, shortcut: Option<String>) -> MenuEntry {
         enabled: false,
         on_select: None,
         icon: None,
-        extra: RowExtra {
+        extra: Rc::new(RowExtra {
             title: true,
             ..RowExtra::default()
-        },
+        }),
     })
 }
 
