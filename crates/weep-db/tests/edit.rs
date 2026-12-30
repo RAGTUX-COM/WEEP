@@ -129,6 +129,51 @@ fn what_is_editable(session: &mut Session, driver: &Driver) {
         "select items.id, items.name, other.id from items join other on other.item = items.id",
         "more than one table",
     );
+    for sql in [
+        "select i.id, i.name from items i left join other o on i.id = o.item",
+        "select i.id from items i join items j on i.id = j.id",
+        "select i.id, i.name from items i, other o where i.id = o.item",
+    ] {
+        read_only(session, driver, sql, "more than one table");
+    }
+    read_only(
+        session,
+        driver,
+        "select id, count(*) from items group /* a */ by id",
+        "grouped",
+    );
+    read_only(
+        session,
+        driver,
+        "select i.id, sum(o.item) from items i join other o on i.id = o.item group by i.id",
+        "grouped",
+    );
+    let (_, named) = target(
+        session,
+        driver,
+        "select i.id as \"JOIN\", i.name, 'GROUP BY' as words from items i /* JOIN */ order by i.name, i.id",
+    );
+    assert_eq!(named.unwrap_or_else(|e| panic!("{driver:?}: {e}")).key, [0]);
+    if matches!(driver, Driver::Sqlite | Driver::Postgresql) {
+        read_only(
+            session,
+            driver,
+            "select * from (select id, count(*) as n from items group by id) q",
+            "grouped",
+        );
+        read_only(
+            session,
+            driver,
+            "with q as (select i.id from items i join other o on i.id = o.item) select * from q",
+            "more than one table",
+        );
+        let (_, single) = target(
+            session,
+            driver,
+            "select id, name from items where id in (select item from other group by item)",
+        );
+        assert_eq!(single.unwrap().key, [0]);
+    }
     read_only(
         session,
         driver,
