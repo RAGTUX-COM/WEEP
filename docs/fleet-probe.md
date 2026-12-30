@@ -9343,3 +9343,13 @@ In the bundled light theme a secondary button has a transparent fill and
 relies on its border. The same frame now draws those buttons, Run and
 Debug in the chooser, and Add Watch. Two dark-theme window captures
 matched their previous images after the border change.
+
+### Connection form in split panes, 30 December 2026
+
+WEEP on Windows at 155%, 995 × 645. With Files, Database and the bottom
+pane open, the tab body measured 301 × 150. A fixed label column left
+about 18 px for Name. WEEP now puts labels above fields until the pane
+can fit the label, a full Settings control and both dialog insets. Chips
+and buttons wrap. Tab from the name to the SQLite path and Shift+Tab
+back to Test Connection reveal the focused control. The file stays
+visible when the pane grows. These are WEEP layout choices.

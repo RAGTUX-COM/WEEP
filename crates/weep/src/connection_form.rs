@@ -43,12 +43,13 @@ use crate::database_store::{ConnectionId, DatabaseStore, Scope, StoreEvent};
 use crate::dialog::{self, ButtonKind};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
 use crate::input::{InputEvent, TextInput};
+use crate::label::wrapped;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, PathPromptOptions, ScrollHandle, SharedString, Subscription, Task,
-    Window,
+    Focusable, FontWeight, PathPromptOptions, Pixels, ScrollHandle, SharedString, Size,
+    Subscription, Task, Window,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -972,14 +973,15 @@ fn ssh_of(open: &Open) -> Option<weep_db::Ssh> {
 /// A chip's look in the Fleet skin: the Settings scope chip's.
 fn chip_look(on: bool, focused: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
     let d = div()
-        .h(px(m.settings_control_height))
+        .min_h(px(m.settings_control_height))
+        .max_w_full()
         .px(px(m.button_pad_x + m.text_button_pad_x))
         .flex()
         .items_center()
         .flex_shrink_0()
         .rounded(px(m.button_radius))
-        .border_1()
-        .whitespace_nowrap()
+        .border(px(m.control_border))
+        .whitespace_normal()
         .cursor_pointer();
     let d = if on {
         d.border_color(theme.tab_border_selected_focused)
@@ -1018,7 +1020,7 @@ impl ConnectionForm {
         row = if tui {
             row.gap_x(px(cell.w))
         } else {
-            row.gap(px(m.settings_scope_chip_gap))
+            row.w_full().min_w_0().gap(px(m.settings_scope_chip_gap))
         };
         for (ix, label) in labels.into_iter().enumerate() {
             let name = names[ix];
@@ -1031,13 +1033,14 @@ impl ConnectionForm {
             } else {
                 chip_look(ix == on, focused, &theme, &m)
                     .id(ElementId::Name(name.into()))
-                    .child(SharedString::from(label))
+                    .child(wrapped(SharedString::from(label), None))
             };
-            row = row.child(focus_cycle::stop(
+            row = row.child(focus_cycle::stop_with_margin(
                 chip.on_click(move |_, _, cx| {
                     click.update(cx, |this, cx| this.edit(|d| pick(d, ix), cx))
                 }),
                 &handle,
+                px(if tui { 0. } else { m.focus_outline }),
                 move |_, cx| press.update(cx, |this, cx| this.edit(|d| pick(d, ix), cx)),
             ));
         }
@@ -1074,7 +1077,8 @@ impl ConnectionForm {
         } else {
             div()
                 .id(ElementId::Name(name.into()))
-                .h(px(m.settings_control_height))
+                .min_h(px(m.settings_control_height))
+                .max_w_full()
                 .flex()
                 .items_center()
                 .gap(px(m.dialog_check_gap))
@@ -1086,18 +1090,25 @@ impl ConnectionForm {
                     &theme,
                     &m,
                 ))
-                .child(label)
+                .child(wrapped(label, None))
         };
-        focus_cycle::stop(
+        focus_cycle::stop_with_margin(
             line.on_click(move |_, _, cx| click.update(cx, |this, cx| this.edit(toggle, cx))),
             &handle,
+            px(if tui { 0. } else { m.focus_outline }),
             move |_, cx| press.update(cx, |this, cx| this.edit(toggle, cx)),
         )
         .into_any_element()
     }
 
     /// A text field in its frame.
-    fn field(&mut self, which: Input, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn field(
+        &mut self,
+        which: Input,
+        layout: &FormLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tui = Skin::current(cx) == Skin::Tui;
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
@@ -1139,16 +1150,20 @@ impl ConnectionForm {
             .items_center()
             .rounded(px(m.input_radius))
             .bg(theme.input_bg)
-            .border_1()
+            .border(px(m.control_border))
             .border_color(border)
             .when(focused, |d| {
                 d.child(dialog::focus_ring(
-                    px(1.),
+                    px(m.control_border),
                     m.focus_outline,
                     m.input_radius,
                     outline,
                 ))
             })
+            .child(focus_cycle::reveal_with_margin(
+                &handle,
+                px(layout.field_margin),
+            ))
             .child(div().flex_1().min_w_0().h_full().child(input))
             .into_any_element()
     }
@@ -1180,74 +1195,33 @@ impl ConnectionForm {
                 cell,
             )
         } else {
-            dialog::button(
-                ElementId::Name(name.into()),
-                label.into(),
-                kind,
-                focused,
-                &theme,
-                &m,
-            )
+            dialog::button_frame(name, kind, focused, &theme, &m)
+                .h(gpui::auto())
+                .min_h(px(m.button_height))
+                .max_w_full()
+                .child(wrapped(label, None))
         };
-        focus_cycle::stop(
+        focus_cycle::stop_with_margin(
             b.on_click(move |_, _, cx| click.update(cx, press)),
             &handle,
+            px(if tui { 0. } else { m.focus_outline }),
             move |_, cx| key.update(cx, press),
         )
         .into_any_element()
     }
 
-    /// A labelled row.
-    fn row(&self, label: &str, control: AnyElement, cx: &App) -> AnyElement {
-        let theme = cx.global::<Theme>();
-        let m = cx.global::<Metrics>();
-        if Skin::current(cx) == Skin::Tui {
-            let cell = Cell::current(cx);
-            return div()
-                .min_h(px(cell.h))
-                .flex()
-                .child(
-                    div()
-                        .w(cell.cols(LABEL_COLS))
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_color(theme.text_secondary)
-                        .child(SharedString::from(skin::fit_text(label, LABEL_COLS - 1))),
-                )
-                .child(div().flex_1().min_w_0().child(control))
-                .into_any_element();
-        }
-        div()
-            .min_h(px(m.settings_row))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .w(px(LABEL_WIDTH * m.zoom))
-                    .flex_shrink_0()
-                    .pr(px(m.settings_label_gap))
-                    .text_color(theme.text_secondary)
-                    .child(SharedString::from(label.to_string())),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .child(control),
-            )
-            .into_any_element()
-    }
-
     /// A field with the browse button after it.
-    fn file_row(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn file_row(
+        &mut self,
+        layout: &FormLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tui = Skin::current(cx) == Skin::Tui;
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let cell = Cell::current(cx);
-        let field = self.field(Input::File, window, cx);
+        let field = self.field(Input::File, layout, window, cx);
         let handle = self.stop_handle("form-browse", cx);
         let focused = self.is_focused(&handle, window);
         let (click, key) = (cx.entity(), cx.entity());
@@ -1275,9 +1249,10 @@ impl ConnectionForm {
                 .child(icon("weep/folder-outline", m.icon_size, theme.icon_primary));
             focus_cycle::ring(d.relative(), focused, m.button_radius, &theme, &m)
         };
-        let browse = focus_cycle::stop(
+        let browse = focus_cycle::stop_with_margin(
             browse.on_click(move |_, _, cx| click.update(cx, |this, cx| this.browse(cx))),
             &handle,
+            px(if tui { 0. } else { m.focus_outline }),
             move |_, cx| key.update(cx, |this, cx| this.browse(cx)),
         );
         let gap = if tui {
@@ -1338,12 +1313,116 @@ fn save_at(ix: usize) -> SavePassword {
     ][ix.min(2)]
 }
 
+struct FormLayout {
+    stacked: bool,
+    inset: f32,
+    top: f32,
+    field_margin: f32,
+}
+
+impl FormLayout {
+    fn fit(width: f32, height: f32, m: &Metrics) -> Self {
+        let stacked = width < LABEL_WIDTH * m.zoom + m.settings_control_width + 2. * m.dialog_pad;
+        let inset = if stacked {
+            m.settings_card_pad
+        } else {
+            m.dialog_pad
+        };
+        let short = height
+            < m.settings_field_top + m.dialog_title_line + m.dialog_title_gap + 2. * m.settings_row;
+        let top = if short {
+            m.settings_card_pad
+        } else {
+            m.settings_field_top
+        };
+        let ring = m.control_border + m.focus_outline;
+        let margin = if stacked {
+            m.settings_label_line + m.settings_scope_chip_gap + ring
+        } else {
+            ring
+        };
+        let field_margin = margin.min(((height - m.settings_control_height) / 2.).max(0.));
+        Self {
+            stacked,
+            inset,
+            top,
+            field_margin,
+        }
+    }
+
+    /// A labelled row.
+    fn row(&self, label: &'static str, control: AnyElement, cx: &App) -> AnyElement {
+        let theme = cx.global::<Theme>();
+        let m = cx.global::<Metrics>();
+        if Skin::current(cx) == Skin::Tui {
+            let cell = Cell::current(cx);
+            return div()
+                .min_h(px(cell.h))
+                .flex()
+                .child(
+                    div()
+                        .w(cell.cols(LABEL_COLS))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(skin::fit_text(label, LABEL_COLS - 1))),
+                )
+                .child(div().flex_1().min_w_0().child(control))
+                .into_any_element();
+        }
+        let row = div().flex().flex_shrink_0().min_w_0();
+        let caption = wrapped(label, None)
+            .text_color(theme.text_secondary)
+            .line_height(px(m.settings_label_line));
+        let content = div().flex().items_center().min_w_0().child(control);
+        if self.stacked {
+            row.flex_col()
+                .mb(px(m.settings_label_gap))
+                .gap(px(m.settings_scope_chip_gap))
+                .when(!label.is_empty(), |d| d.child(caption))
+                .child(content.w_full())
+        } else {
+            row.min_h(px(m.settings_row))
+                .items_center()
+                .child(
+                    caption
+                        .w(px(LABEL_WIDTH * m.zoom))
+                        .flex_shrink_0()
+                        .pr(px(m.settings_label_gap)),
+                )
+                .child(content.flex_1())
+        }
+        .into_any_element()
+    }
+}
+
 impl Render for ConnectionForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if Skin::current(cx) == Skin::Tui {
+            return self.render_form(Size::default(), window, cx);
+        }
+        let form = cx.entity();
+        gpui::container_query(move |size, window, cx| {
+            form.update(cx, |this, cx| this.render_form(size, window, cx))
+        })
+        .size_full()
+        .into_any_element()
+    }
+}
+
+impl ConnectionForm {
+    fn render_form(
+        &mut self,
+        size: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tui = Skin::current(cx) == Skin::Tui;
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let cell = Cell::current(cx);
+        let layout = FormLayout::fit(size.width.into(), size.height.into(), &m);
         self.order.clear();
         let draft = self.draft.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -1360,19 +1439,16 @@ impl Render for ConnectionForm {
                 .child(SharedString::from(title))
                 .into_any_element()
         } else {
-            div()
-                .h(px(m.dialog_title_line))
+            wrapped(SharedString::from(title), None)
+                .line_height(px(m.dialog_title_line))
                 .mb(px(m.dialog_title_gap))
-                .flex()
-                .items_center()
                 .text_size(px(m.dialog_title_font))
                 .text_color(theme.text_primary)
-                .child(SharedString::from(title))
                 .into_any_element()
         });
 
-        let name = self.field(Input::Name, window, cx);
-        rows.push(self.row("Name", name, cx));
+        let name = self.field(Input::Name, &layout, window, cx);
+        rows.push(layout.row("Name", name, cx));
 
         let labels: Vec<String> = DRIVERS
             .iter()
@@ -1390,7 +1466,7 @@ impl Render for ConnectionForm {
             window,
             cx,
         );
-        rows.push(self.row("Driver", drivers, cx));
+        rows.push(layout.row("Driver", drivers, cx));
 
         let by = self.chips(
             &BY_CHIPS,
@@ -1400,16 +1476,16 @@ impl Render for ConnectionForm {
             window,
             cx,
         );
-        rows.push(self.row("Connect by", by, cx));
+        rows.push(layout.row("Connect by", by, cx));
 
         let file = draft.is_file();
         if draft.by_url {
-            let url = self.field(Input::Url, window, cx);
-            rows.push(self.row("URL", url, cx));
+            let url = self.field(Input::Url, &layout, window, cx);
+            rows.push(layout.row("URL", url, cx));
         } else if file {
             if !draft.memory {
-                let file_row = self.file_row(window, cx);
-                rows.push(self.row("File", file_row, cx));
+                let file_row = self.file_row(&layout, window, cx);
+                rows.push(layout.row("File", file_row, cx));
             }
             let memory = self.check(
                 "form-memory",
@@ -1422,20 +1498,20 @@ impl Render for ConnectionForm {
                 window,
                 cx,
             );
-            rows.push(self.row(if draft.memory { "File" } else { "" }, memory, cx));
+            rows.push(layout.row(if draft.memory { "File" } else { "" }, memory, cx));
         } else {
             for (which, label) in [
                 (Input::Host, "Host"),
                 (Input::Port, "Port"),
                 (Input::Database, "Database"),
             ] {
-                let field = self.field(which, window, cx);
-                rows.push(self.row(label, field, cx));
+                let field = self.field(which, &layout, window, cx);
+                rows.push(layout.row(label, field, cx));
             }
         }
         if !file {
-            let user = self.field(Input::User, window, cx);
-            rows.push(self.row("User", user, cx));
+            let user = self.field(Input::User, &layout, window, cx);
+            rows.push(layout.row("User", user, cx));
             let pgpass = draft.row().is_some_and(|row| row.pgpass);
             let mut labels = vec!["Password".to_string(), "None".to_string()];
             if pgpass {
@@ -1455,10 +1531,10 @@ impl Render for ConnectionForm {
                 window,
                 cx,
             );
-            rows.push(self.row("Authentication", auth, cx));
+            rows.push(layout.row("Authentication", auth, cx));
             if draft.auth == Auth::Password {
-                let password = self.field(Input::Password, window, cx);
-                rows.push(self.row("Password", password, cx));
+                let password = self.field(Input::Password, &layout, window, cx);
+                rows.push(layout.row("Password", password, cx));
                 let on = match draft.save_password {
                     SavePassword::Forever => 0,
                     SavePassword::UntilRestart => 1,
@@ -1476,7 +1552,7 @@ impl Render for ConnectionForm {
                     window,
                     cx,
                 );
-                rows.push(self.row("Keep the password", save, cx));
+                rows.push(layout.row("Keep the password", save, cx));
             }
 
             // Encryption, in the words of the driver's own client.
@@ -1501,15 +1577,15 @@ impl Render for ConnectionForm {
                 window,
                 cx,
             );
-            rows.push(self.row("Encryption", ssl, cx));
+            rows.push(layout.row("Encryption", ssl, cx));
             if draft.ssl_mode != SslMode::Disable {
                 for (which, label) in [
                     (Input::SslCa, "CA file"),
                     (Input::SslCert, "Client certificate"),
                     (Input::SslKey, "Client key"),
                 ] {
-                    let field = self.field(which, window, cx);
-                    rows.push(self.row(label, field, cx));
+                    let field = self.field(which, &layout, window, cx);
+                    rows.push(layout.row(label, field, cx));
                 }
             }
 
@@ -1522,15 +1598,15 @@ impl Render for ConnectionForm {
                 window,
                 cx,
             );
-            rows.push(self.row("SSH", ssh, cx));
+            rows.push(layout.row("SSH", ssh, cx));
             if draft.ssh {
                 for (which, label) in [
                     (Input::SshHost, "SSH host"),
                     (Input::SshPort, "SSH port"),
                     (Input::SshUser, "SSH user"),
                 ] {
-                    let field = self.field(which, window, cx);
-                    rows.push(self.row(label, field, cx));
+                    let field = self.field(which, &layout, window, cx);
+                    rows.push(layout.row(label, field, cx));
                 }
                 let on = SshAuth::ALL
                     .iter()
@@ -1547,13 +1623,13 @@ impl Render for ConnectionForm {
                     window,
                     cx,
                 );
-                rows.push(self.row("SSH authentication", auth, cx));
+                rows.push(layout.row("SSH authentication", auth, cx));
                 if draft.ssh_auth == SshAuth::Key {
-                    let key = self.field(Input::SshKey, window, cx);
-                    rows.push(self.row("SSH key file", key, cx));
+                    let key = self.field(Input::SshKey, &layout, window, cx);
+                    rows.push(layout.row("SSH key file", key, cx));
                 }
-                let local = self.field(Input::SshLocalPort, window, cx);
-                rows.push(self.row("Local port", local, cx));
+                let local = self.field(Input::SshLocalPort, &layout, window, cx);
+                rows.push(layout.row("Local port", local, cx));
             }
         }
 
@@ -1571,7 +1647,7 @@ impl Render for ConnectionForm {
             window,
             cx,
         );
-        rows.push(self.row("Transactions", tx, cx));
+        rows.push(layout.row("Transactions", tx, cx));
         let read_only = self.check(
             "form-read-only",
             "Read-only",
@@ -1580,9 +1656,9 @@ impl Render for ConnectionForm {
             window,
             cx,
         );
-        rows.push(self.row("", read_only, cx));
-        let idle = self.field(Input::AutoDisconnect, window, cx);
-        rows.push(self.row("Disconnect when idle (s)", idle, cx));
+        rows.push(layout.row("", read_only, cx));
+        let idle = self.field(Input::AutoDisconnect, &layout, window, cx);
+        rows.push(layout.row("Disconnect when idle (s)", idle, cx));
         let place = self.chips(
             &PLACE_CHIPS,
             vec!["This workspace".into(), "Every workspace".into()],
@@ -1597,7 +1673,7 @@ impl Render for ConnectionForm {
             window,
             cx,
         );
-        rows.push(self.row("Kept for", place, cx));
+        rows.push(layout.row("Kept for", place, cx));
 
         // What is wrong, then what was done.
         let mut lines: Vec<(String, gpui::Hsla)> = self
@@ -1661,16 +1737,16 @@ impl Render for ConnectionForm {
             })
             .flex()
             .items_center()
+            .when(!tui, |d| d.flex_wrap())
             .gap(px(gap))
             .child(save)
             .child(test)
             .child(div().flex_1())
             .children(delete);
         let said = lines.into_iter().map(|(text, color)| {
-            div()
+            wrapped(SharedString::from(text), None)
                 .when(!tui, |d| d.mt(px(m.dialog_check_gap)))
                 .text_color(color)
-                .child(SharedString::from(text))
         });
 
         let column = div()
@@ -1690,13 +1766,16 @@ impl Render for ConnectionForm {
                 .w(px(FORM_WIDTH * m.zoom))
                 .max_w_full()
                 .mx_auto()
-                .pt(px(m.settings_field_top))
-                .pb(px(m.settings_field_top))
+                .py(px(layout.top))
         };
+        if !tui && self.scroll.bounds().size != size {
+            if let Some(active) = self.order.iter().find(|h| h.is_focused(window)) {
+                focus_cycle::request_reveal(active);
+            }
+        }
         div()
             .id("connection-form")
-            // A pane narrower than the column keeps a margin each side.
-            .when(!tui, |d| d.px(px(m.dialog_pad)))
+            .when(!tui, |d| d.px(px(layout.inset)))
             .key_context("ConnectionForm")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::focus_next))
@@ -1710,6 +1789,7 @@ impl Render for ConnectionForm {
             .child(focus_cycle::scrolls(&self.scroll))
             .child(column)
             .child(focus_cycle::scrolls_end())
+            .into_any_element()
     }
 }
 
@@ -1717,6 +1797,45 @@ impl Render for ConnectionForm {
 mod tests {
     use super::*;
     use weep_db::form::Shape;
+
+    #[test]
+    fn narrow_connection_panes_keep_the_whole_name_field() {
+        let m = Metrics::at(1.55);
+        let layout = FormLayout::fit(301., 150., &m);
+        assert!(layout.stacked);
+        assert!(301. - 2. * layout.inset > LABEL_WIDTH * m.zoom);
+        let bottom = layout.top
+            + m.dialog_title_line
+            + m.dialog_title_gap
+            + m.settings_label_line
+            + m.settings_scope_chip_gap
+            + m.settings_control_height
+            + m.focus_outline
+            + m.control_border;
+        assert!(bottom <= 150.);
+        assert!(layout.field_margin >= m.settings_label_line + m.settings_scope_chip_gap);
+    }
+
+    #[test]
+    fn form_switches_columns_at_the_control_width_and_bounds_the_focus_margin() {
+        for zoom in [0.8, 1., 1.2, 1.55, 1.7, 2.] {
+            let m = Metrics::at(zoom);
+            let wide = FORM_WIDTH * zoom + 2. * m.dialog_pad;
+            let fit = FormLayout::fit(wide, 700. * zoom, &m);
+            assert!(!fit.stacked);
+            assert_eq!(fit.inset, m.dialog_pad);
+            assert_eq!(fit.top, m.settings_field_top);
+            for h in [0., m.settings_control_height, 52. * zoom, 88. * zoom] {
+                let narrow = FormLayout::fit(260. * zoom, h, &m);
+                assert!(narrow.stacked);
+                assert!(narrow.field_margin >= 0.);
+                assert!(
+                    2. * narrow.field_margin + m.settings_control_height
+                        <= h.max(m.settings_control_height) + 0.01
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_connection_says_what_answered() {
