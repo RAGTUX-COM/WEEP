@@ -20,11 +20,8 @@
 //! right click and the `weep/database/*` actions act on the selected row
 //! ([`verbs`], tested).
 //!
-//! Fleet has no such tool. The rows are the file tree's (its pitch, inset,
-//! indent and washes), the header the Breakpoints tool's, the empty tool
-//! Fleet's; the words, the icons and the panel are WEEP's own, estimates
-//! (`docs/fleet-probe.md`). DataGrip's explorer gave the behaviour only:
-//! groups with counts, a column's type and default beside its name.
+//! Fleet has no database explorer. WEEP uses the Files row height and
+//! half its indent to leave room for column types (`docs/fleet-probe.md`).
 
 mod start;
 
@@ -396,9 +393,6 @@ fn said(parent: &Node, text: &str) -> Row {
         .dim(true)
 }
 
-/// How an open connection reaches its server, as its row says it in
-/// short: `TLS`, `SSH` or `TLS, SSH` (the tooltip has the version and the
-/// host, [`connection_tip`]).
 fn short_link(info: &ConnectionInfo) -> Option<String> {
     let server = info.server.as_ref()?;
     let parts: Vec<&str> = [
@@ -411,72 +405,68 @@ fn short_link(info: &ConnectionInfo) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// A connected row's tooltip where its note shortens how it is reached:
-/// the name, the server and the whole link (`TLS 1.3, SSH bastion`).
-pub fn connection_tip(info: &ConnectionInfo) -> Option<String> {
-    if info.state != ConnectionState::Connected {
-        return None;
-    }
-    let server = info.server.as_ref()?;
-    let link = server.link()?;
-    let what = format!("{} {}", server.product, server.version)
-        .trim()
-        .to_string();
-    Some(format!("{}: {what}, {link}", info.name))
-}
-
-/// A connection row's note: what the connection is, or what went wrong.
-pub fn connection_note(info: &ConnectionInfo) -> (String, Tone) {
-    let server = || match &info.server {
+fn connection_row(info: &ConnectionInfo) -> Row {
+    let mut row = Row::new(Node::connection(&info.id), Mark::Connection, &info.name);
+    row.quick = Some(quick_verb(info));
+    let live = info.state == ConnectionState::Connected;
+    let driver = info.driver.name();
+    let server = match &info.server {
         Some(server) if !server.product.is_empty() => {
             format!("{} {}", server.product, server.version)
                 .trim()
-                .to_string()
+                .to_owned()
         }
-        _ => info.driver.name().to_string(),
+        _ => driver.to_owned(),
     };
-    // How the open connection reaches its server, in short: `TLS`, `SSH`
-    // (the panel is narrow; the tooltip says it whole).
-    let link = || {
-        short_link(info)
-            .map(|link| format!(", {link}"))
-            .unwrap_or_default()
-    };
-    match &info.state {
-        ConnectionState::Failed(message) => (first_line(message), Tone::Error),
-        ConnectionState::Connecting => ("connecting…".to_string(), Tone::Normal),
-        ConnectionState::Connected => match (info.busy, &info.read_error) {
-            (Busy::Reading, _) => (format!("{}{}, reading…", server(), link()), Tone::Normal),
-            (Busy::Running, _) => (format!("{}{}, running…", server(), link()), Tone::Normal),
-            (Busy::Idle, Some(error)) => (first_line(error), Tone::Error),
-            (Busy::Idle, None) => (format!("{}{}", server(), link()), Tone::Normal),
-        },
-        ConnectionState::Disconnected => (server(), Tone::Normal),
-    }
-}
-
-fn connection_caption(info: &ConnectionInfo) -> String {
-    if info.state == ConnectionState::Connected {
-        match info.busy {
-            Busy::Reading => return "reading…".into(),
-            Busy::Running => return "running…".into(),
-            Busy::Idle => {
-                if let Some(link) = short_link(info) {
-                    return link;
-                }
-            }
+    if live {
+        if let Some(link) = info.server.as_ref().and_then(|s| s.link()) {
+            row.tip = Some(format!("{}: {server}, {link}", info.name));
         }
     }
-    let driver = info.driver.name();
-    let named = info
-        .name
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|part| part.eq_ignore_ascii_case(driver));
-    if named {
-        String::new()
-    } else {
-        driver.to_owned()
+    let failure = match &info.state {
+        ConnectionState::Connecting => return row.note("connecting…"),
+        ConnectionState::Failed(message) => Some(message),
+        ConnectionState::Connected if info.busy == Busy::Idle => info.read_error.as_ref(),
+        _ => None,
+    };
+    if let Some(message) = failure {
+        row.tone = Tone::Error;
+        row.note = first_line(message);
+        if let Some(tip) = &mut row.tip {
+            *tip = format!("{} · {tip}", row.note);
+        }
+        return row;
     }
+    row.note = server;
+    if live {
+        if let Some(link) = short_link(info) {
+            row.note.push_str(", ");
+            row.note.push_str(&link);
+            row.brief = Some(link);
+        }
+        let activity = match info.busy {
+            Busy::Reading => Some("reading…"),
+            Busy::Running => Some("running…"),
+            Busy::Idle => None,
+        };
+        if let Some(activity) = activity {
+            row.note.push_str(", ");
+            row.note.push_str(activity);
+            row.brief = Some(activity.into());
+        }
+    }
+    if row.brief.is_none() {
+        let named = info
+            .name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|part| part.eq_ignore_ascii_case(driver));
+        if named {
+            row.brief = Some(String::new());
+        } else if row.note != driver {
+            row.brief = Some(driver.to_owned());
+        }
+    }
+    row
 }
 
 fn first_line(text: &str) -> String {
@@ -803,17 +793,8 @@ fn schema_rows(
 pub fn tree_rows(connections: &[ConnectionInfo], open: &BTreeSet<Node>) -> Vec<Row> {
     let mut rows = Vec::new();
     for info in connections {
-        let node = Node::connection(&info.id);
-        let (note, tone) = connection_note(info);
-        let mut row = Row::new(node.clone(), Mark::Connection, &info.name)
-            .note(note)
-            .folds(open);
-        row.tone = tone;
-        if tone != Tone::Error && info.state != ConnectionState::Connecting {
-            row.brief = Some(connection_caption(info));
-        }
-        row.quick = Some(quick_verb(info));
-        row.tip = connection_tip(info);
+        let row = connection_row(info).folds(open);
+        let node = row.node.clone();
         let is_open = row.is_open();
         rows.push(row);
         if !is_open {
@@ -1746,7 +1727,9 @@ impl DatabaseTool {
             }
         }
         let can_refresh = selected.is_some() || count == 1;
-        let can_collapse = self.open.iter().any(Node::is_connection);
+        let can_collapse = rows
+            .iter()
+            .any(|row| row.node.is_connection() && row.is_open());
         let control = |id: &'static str, path: &'static str, tip: &'static str, enabled: bool| {
             let color = if enabled {
                 theme.icon_primary
@@ -2521,19 +2504,19 @@ mod tests {
             tunnel: Some("bastion".into()),
         });
         // The row says it short, the tooltip whole (the panel is narrow).
-        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2, TLS, SSH");
-        assert_eq!(connection_caption(&open), "TLS, SSH");
+        assert_eq!(connection_row(&open).note, "PostgreSQL 17.2, TLS, SSH");
+        assert_eq!(connection_row(&open).caption(), "TLS, SSH");
         assert_eq!(
-            connection_tip(&open).as_deref(),
+            connection_row(&open).tip.as_deref(),
             Some("vault: PostgreSQL 17.2, TLS 1.3, SSH bastion")
         );
         open.busy = Busy::Reading;
         assert_eq!(
-            connection_note(&open).0,
+            connection_row(&open).note,
             "PostgreSQL 17.2, TLS, SSH, reading…"
         );
         open.server.as_mut().unwrap().tunnel = None;
-        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2, TLS, reading…");
+        assert_eq!(connection_row(&open).note, "PostgreSQL 17.2, TLS, reading…");
         let rows = tree_rows(std::slice::from_ref(&open), &BTreeSet::new());
         assert_eq!(
             rows[0].tip.as_deref(),
@@ -2541,27 +2524,39 @@ mod tests {
         );
         // Closed, the server is what it was; how it was reached is not said.
         open.state = ConnectionState::Disconnected;
-        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2");
-        assert_eq!(connection_tip(&open), None);
+        assert_eq!(connection_row(&open).note, "PostgreSQL 17.2");
+        assert_eq!(connection_row(&open).tip, None);
         // In the clear: nothing more to say.
         open.state = ConnectionState::Connected;
         open.busy = Busy::Idle;
         open.server.as_mut().unwrap().tls = None;
-        assert_eq!(connection_tip(&open), None);
+        assert_eq!(connection_row(&open).tip, None);
     }
 
     #[test]
-    fn short_captions_keep_keys_types_and_connection_errors_distinct() {
-        let mut source = info("Orchard SQLite", ConnectionState::Connected, Some(shop()));
-        source.server = Some(ServerInfo {
-            product: "SQLite".into(),
-            version: "3.50.2".into(),
+    fn catalog_errors_remain_readable_when_the_server_has_link_details() {
+        let mut open = info("inventory", ConnectionState::Connected, None);
+        open.server = Some(ServerInfo {
+            product: "PostgreSQL".into(),
+            version: "17.2".into(),
+            tls: Some("TLS 1.3".into()),
             ..ServerInfo::default()
         });
+        let message = "Access denied while reading the inventory schema";
+        open.read_error = Some(message.into());
+        let rows = tree_rows(&[open], &BTreeSet::new());
+        assert_eq!(rows[0].tone, Tone::Error);
+        assert_eq!(rows[0].caption(), message);
+        let tip = rows[0].tip.as_deref().unwrap();
+        assert!(tip.contains(message), "{tip}");
+        assert!(tip.contains("TLS 1.3"), "{tip}");
+    }
+
+    #[test]
+    fn column_captions_show_types_and_keep_key_details_on_hover() {
+        let source = info("shop", ConnectionState::Connected, Some(shop()));
         let db = std::slice::from_ref(&source);
         let rows = tree_rows(db, &open_all(db));
-        assert_eq!(rows[0].caption(), "");
-        assert_eq!(rows[0].note, "SQLite 3.50.2");
         let column = |name: &str| rows.iter().find(|r| r.label == name).unwrap();
         let primary = column("id");
         assert_eq!(primary.mark, Mark::PrimaryColumn);
@@ -2576,10 +2571,24 @@ mod tests {
         assert!(foreign.tip.as_ref().unwrap().contains("customers (id)"));
         assert_eq!(column("status").caption(), "TEXT");
         assert_eq!(column("status").note, "TEXT = 'new'");
+    }
+
+    #[test]
+    fn short_captions_drop_repeated_driver_names_and_keep_errors() {
+        let mut source = info("Orchard SQLite", ConnectionState::Connected, None);
+        source.server = Some(ServerInfo {
+            product: "SQLite".into(),
+            version: "3.50.2".into(),
+            ..ServerInfo::default()
+        });
+        let db = std::slice::from_ref(&source);
+        let rows = tree_rows(db, &open_all(db));
+        assert_eq!(rows[0].caption(), "");
+        assert_eq!(rows[0].note, "SQLite 3.50.2");
         source.name = "SQLiteBackup".into();
-        assert_eq!(connection_caption(&source), "SQLite");
+        assert_eq!(connection_row(&source).caption(), "SQLite");
         source.busy = Busy::Reading;
-        assert_eq!(connection_caption(&source), "reading…");
+        assert_eq!(connection_row(&source).caption(), "reading…");
         source.busy = Busy::Idle;
         source.state = ConnectionState::Failed("Missing file".into());
         let rows = tree_rows(&[source], &BTreeSet::new());

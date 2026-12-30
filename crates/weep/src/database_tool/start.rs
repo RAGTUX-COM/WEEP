@@ -69,7 +69,7 @@ pub(super) fn connections(
 
     let keys = ButtonKeys::new(&shell.focus_handle(), DRIVERS.len() + 2, window, cx);
     let theme = cx.global::<Theme>();
-    let m = cx.global::<Metrics>();
+    let m = *cx.global::<Metrics>();
     let row = |index, button, path: &'static str, color, detail: Option<String>| {
         keys.button(index, button, px(m.focus_outline), window, |b, focused| {
             let item = div()
@@ -101,7 +101,7 @@ pub(super) fn connections(
                             .child(fitted(text).hide_if_cut()),
                     )
                 });
-            focus_cycle::ring(item, focused, m.tree_row_radius, theme, m)
+            focus_cycle::ring(item, focused, m.tree_row_radius, theme, &m)
         })
     };
     let drivers: Vec<_> = DRIVERS
@@ -138,9 +138,7 @@ pub(super) fn connections(
     let title = section_title("New Connection", theme);
     let separator = theme.separator;
     let scroll = keys.scroll.clone();
-    let metrics = *m;
     let content = gpui::container_query(move |size, _, _| {
-        let m = metrics;
         let gap = 2. * m.tree_row_inset;
         let rows = drivers.len() + 2;
         let regular = m.breakpoints_top
@@ -191,6 +189,6 @@ pub(super) fn connections(
         &keys.scroll,
         m.scrollbar_thumb,
         theme,
-        m,
+        &m,
     ))
 }

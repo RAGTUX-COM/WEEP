@@ -1676,10 +1676,10 @@ showed once they met, and the pass over both.
   while it is open, so an agent's `create_connection` (or a paste, or a hand edit) no longer
   leaves it on "No connection"; a file opened afterwards is not guessed for, and the memory goes
   with the file's last editor (a preview tab another file replaces is closed).
-- **The tree's note of an open connection is short** (`database_tool.rs`' `short_link`,
-  `connection_tip`): "PostgreSQL 17.12, TLS, SSH" in the row, "vault via bastion: PostgreSQL
-  17.12, TLS 1.3, SSH bastion" in its tooltip; the tui skin's rows got the tooltip too (a note
-  its cells cut, or one that says less than the whole).
+- **Connection details** (`database_tool.rs`, `connection_row`). The Fleet skin shows
+  “TLS, SSH” on the row. The TUI also shows the server name and version. Hover for
+  the TLS version and SSH host in either skin. If reading the catalog fails, the
+  tooltip shows the error before the link details.
 - **`import_file` and `list_objects` by a schema's name**: on PostgreSQL and DuckDB a schema's
   key is `database:schema`; a tool given `public` read no schema and found its tables missing,
   so `import_file` into an existing table said "there is no table" (found by the test below). A
