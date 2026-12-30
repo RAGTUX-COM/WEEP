@@ -518,9 +518,7 @@ impl TodoTool {
                     .mt(px(m.search_results_top))
                     .px(px(m.panel_pad_x))
                     .overflow_hidden()
-                    .when(cfg!(windows), |d| {
-                        d.line_height(theme.search_line_height(window))
-                    })
+                    .line_height(theme.search_line_height(window))
                     .when(!self.tree.rows.is_empty(), |d| {
                         d.child(list)
                             .child(crate::scrollbar::top_fade(&base, &theme, &m))

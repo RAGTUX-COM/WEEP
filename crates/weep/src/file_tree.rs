@@ -1723,7 +1723,7 @@ impl FileTree {
                                 .whitespace_nowrap()
                                 .text_color(text_color)
                                 .when(cut, |d| d.opacity(0.5))
-                                .font_weight(if is_root && cfg!(target_os = "windows") {
+                                .font_weight(if is_root {
                                     gpui::FontWeight::SEMIBOLD
                                 } else {
                                     crate::theme::UI_LABEL_WEIGHT

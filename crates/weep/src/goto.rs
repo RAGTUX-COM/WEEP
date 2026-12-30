@@ -2702,10 +2702,9 @@ impl Render for GotoPanel {
                                             .size_full()
                                             .overflow_y_scroll()
                                             .track_scroll(&self.scroll)
-                                            .when(
-                                                cfg!(windows) && self.mode == GotoMode::TextSearch,
-                                                |d| d.line_height(theme.search_line_height(window)),
-                                            )
+                                            .when(self.mode == GotoMode::TextSearch, |d| {
+                                                d.line_height(theme.search_line_height(window))
+                                            })
                                             .flex()
                                             .flex_col()
                                             .children(rows),

@@ -384,11 +384,7 @@ impl Render for SelectorPopup {
                     popup_list(
                         div()
                             .id("selector-rows")
-                            .px(px(if cfg!(target_os = "windows") {
-                                m.panel_pad_x
-                            } else {
-                                m.goto_pad
-                            } - 1.))
+                            .px(px(m.panel_pad_x - 1.))
                             .pb(px(m.run_popup_bottom_pad))
                             .flex()
                             .flex_col()

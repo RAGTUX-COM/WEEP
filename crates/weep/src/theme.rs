@@ -1361,6 +1361,7 @@ pub mod metrics {
     /// search field, 6, a separator, 6, 28 px rows with an 8 px left pad, a 16 px
     /// icon and a 4 px gap. Width 166, height capped at 316.67 (estimate: fixed).
     pub const POPUP_RADIUS: f32 = 6.;
+    pub const POPUP_BORDER: f32 = 1.;
     pub const POPUP_PAD: f32 = 6.;
     pub const POPUP_FIELD_HEIGHT: f32 = 24.;
     pub const POPUP_ROW_HEIGHT: f32 = 28.;
@@ -1552,7 +1553,6 @@ pub mod metrics {
     /// "⋮" (more-02: 24.5).
     pub const MENU_MORE_BUTTON: f32 = 20.;
     pub const MENU_MORE_RADIUS: f32 = 4.;
-    pub const MENU_DOT: f32 = 4.67;
     pub const MENU_DOT_SLOT: f32 = 20.;
     pub const MENU_DETAIL_GAP: f32 = 4.;
     pub const MENU_MORE_GAP: f32 = 24.;
@@ -2870,7 +2870,6 @@ scaled_metrics!(
     menu_header_height = MENU_HEADER_HEIGHT,
     menu_more_button = MENU_MORE_BUTTON,
     menu_more_radius = MENU_MORE_RADIUS,
-    menu_dot = MENU_DOT,
     menu_detail_gap = MENU_DETAIL_GAP,
     menu_dot_slot = MENU_DOT_SLOT,
     menu_more_gap = MENU_MORE_GAP,
@@ -5133,18 +5132,6 @@ impl Theme {
             key = parent;
         }
         None
-    }
-}
-
-/// A popup's, menu's or dropdown list's border: one device pixel on Linux
-/// (Fleet 1.48 at scale 2 draws 0.5: the workbench pass, and the Settings
-/// pass of 2026-12-18 on the gear menu and the dropdown list), 1 px
-/// elsewhere, as the Windows passes measured.
-pub fn popup_border(window: &Window) -> Pixels {
-    if cfg!(target_os = "linux") {
-        px(1. / window.scale_factor().max(1.))
-    } else {
-        px(1.)
     }
 }
 

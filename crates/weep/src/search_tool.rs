@@ -1246,9 +1246,7 @@ impl Render for SearchTool {
             .child(crate::focus_cycle::scrolls_end())
             .child(
                 div()
-                    .when(cfg!(windows), |d| {
-                        d.line_height(theme.search_line_height(window))
-                    })
+                    .line_height(theme.search_line_height(window))
                     .relative()
                     .flex_1()
                     .min_h(px(results))

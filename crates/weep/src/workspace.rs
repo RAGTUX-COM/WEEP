@@ -4811,7 +4811,7 @@ impl Workspace {
         let panel = &self.panel(side).halves[h];
         let entity = cx.entity();
         let panel_focused = self.half_holds_focus(side, h, window, cx);
-        let inset = if cfg!(windows) && window.scale_factor() == 1. {
+        let inset = if window.scale_factor() == 1. {
             (m.island_margin + m.panel_pad_x).round() - m.island_margin.round()
         } else {
             m.panel_pad_x

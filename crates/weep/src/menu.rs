@@ -22,7 +22,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::list::Move;
 use crate::scrollbar::{menu_scrollbar, popup_list, scrolling_list};
 use crate::skin::{self, Cell, Skin};
-use crate::theme::{Metrics, Theme};
+use crate::theme::{metrics::POPUP_BORDER, Metrics, Theme};
 use std::rc::Rc;
 
 use gpui::{
@@ -433,8 +433,6 @@ pub struct ContextMenu {
     /// Where the last frame put the menu, for placing a submenu and for
     /// telling a click on the submenu from a click outside.
     laid: Bounds<Pixels>,
-    /// The frame's border as of the last frame (`theme::popup_border`).
-    border: f32,
     /// The window's device pixels per pixel as of the last frame: rows are
     /// laid on whole device pixels (`offset_of`).
     scale: f32,
@@ -512,7 +510,6 @@ impl ContextMenu {
             return_focus,
             child: None,
             laid: Bounds::default(),
-            border: 1.,
             scale: 1.,
             scroll: ScrollHandle::new(),
             tui_scroll: skin::RowScroll::default(),
@@ -1132,7 +1129,7 @@ impl ContextMenu {
             &self.entries,
             ix,
             row,
-            self.separator_line(),
+            POPUP_BORDER,
             self.scale,
             m,
         ))
@@ -1145,7 +1142,7 @@ impl ContextMenu {
         if filter.search_row {
             // remote-01: the frame's pad, the 24 px row, the pad, a rule,
             // the pad, then the rows; the pad under them.
-            let top = 3. * m.popup_pad + m.popup_field_height + 1.;
+            let top = 3. * m.popup_pad + m.popup_field_height + POPUP_BORDER;
             return Some((top, m.popup_pad));
         }
         let top = m.filter_menu_pad + m.filter_menu_field_height + m.filter_menu_field_gap;
@@ -1162,35 +1159,16 @@ impl ContextMenu {
         self.filter.as_ref().is_some_and(|f| !f.search_row)
     }
 
-    /// With the Windows and Linux skins a plain menu's pad starts at the
-    /// outer edge. The border occupies part of it, not another two pixels.
     fn edge(&self) -> f32 {
-        if cfg!(target_os = "linux")
-            || (cfg!(target_os = "windows")
-                && (self.filter.is_none() || self.tools_dropdown().is_some()))
-        {
+        if self.filter.is_none() || self.tools_dropdown().is_some() {
             0.
         } else {
-            1.
-        }
-    }
-
-    /// A separator's line: one device px on Linux (`theme::popup_border`,
-    /// as of the last frame), 1 px elsewhere (`MENU_SEPARATOR_PAD`).
-    fn separator_line(&self) -> f32 {
-        if cfg!(target_os = "linux") {
-            self.border
-        } else {
-            1.
+            POPUP_BORDER
         }
     }
 
     fn separator_inset(&self, m: &Metrics) -> f32 {
-        if cfg!(any(target_os = "linux", target_os = "windows")) {
-            (m.menu_separator_inset - m.popup_pad - self.edge()).max(0.)
-        } else {
-            0.
-        }
+        (m.menu_separator_inset - m.popup_pad - self.edge()).max(0.)
     }
 
     /// The menu's height at the current metrics, its frame included, to
@@ -1390,12 +1368,8 @@ impl ContextMenu {
             2. * self.edge()
         };
         let width = widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad + border + section_indent);
-        if cfg!(target_os = "windows") {
-            let scale = window.scale_factor();
-            (width * scale).ceil() / scale
-        } else {
-            width
-        }
+        let scale = window.scale_factor();
+        (width * scale).ceil() / scale
     }
 }
 
@@ -1408,11 +1382,10 @@ impl Render for ContextMenu {
         let mut m = Metrics::for_menu(window, cx);
         let entity = cx.entity();
         let viewport = window.viewport_size();
-        self.border = f32::from(crate::theme::popup_border(window));
         self.scale = window.scale_factor();
         // The pads inside the border, so the rows keep their place from
         // the frame's outer edge (`edge`).
-        let inner = self.edge() - self.border;
+        let inner = self.edge() - POPUP_BORDER;
         let mut gap = 0.;
         let tools = self.tools_dropdown().is_some();
         if let Some(dropdown) = &self.dropdown {
@@ -1475,12 +1448,7 @@ impl Render for ContextMenu {
             }
         }
         self.laid = frame;
-        let (separator_line, separator_inset) = (self.separator_line(), self.separator_inset(&m));
-        let separator_color = if cfg!(any(target_os = "linux", target_os = "windows")) {
-            theme.popup_border
-        } else {
-            theme.popup_separator
-        };
+        let separator_inset = self.separator_inset(&m);
         let rows = self
             .entries
             .iter()
@@ -1490,9 +1458,9 @@ impl Render for ContextMenu {
                     .id(ElementId::NamedInteger("menu-sep".into(), ix as u64))
                     .my(px(m.menu_separator_pad))
                     .mx(px(separator_inset))
-                    .h(px(separator_line))
+                    .h(px(POPUP_BORDER))
                     .flex_shrink_0()
-                    .bg(separator_color)
+                    .bg(theme.popup_border)
                     .into_any_element(),
                 // The hint sits on a row's 28 px line but its box ends
                 // `menu_hint_height` down, the line running into the
@@ -1610,13 +1578,7 @@ impl Render for ContextMenu {
                                 .flex()
                                 .items_center()
                                 .when_some(extra.dot, |slot, color| {
-                                    if cfg!(target_os = "windows") {
-                                        slot.child(icon("weep/git-dot", m.icon_size, color))
-                                    } else {
-                                        slot.justify_center().child(
-                                            div().size(px(m.menu_dot)).rounded_full().bg(color),
-                                        )
-                                    }
+                                    slot.child(icon("weep/git-dot", m.icon_size, color))
                                 })
                         });
                     let label_color = extra
@@ -1766,9 +1728,9 @@ impl Render for ContextMenu {
                     .child(
                         div()
                             .my(px(m.popup_pad))
-                            .h(px(1.))
-                            .mx(px(self.separator_inset(&m)))
-                            .bg(separator_color),
+                            .h(px(POPUP_BORDER))
+                            .mx(px(separator_inset))
+                            .bg(theme.popup_border),
                     );
             }
             let focused = filter.input.read(cx).is_focused(window);
@@ -1825,13 +1787,13 @@ impl Render for ContextMenu {
             .map(|d| match pads {
                 Some(_) if !self.boxed_filter() => d.p(px(m.popup_pad + inner)),
                 Some((_, bottom)) => d
-                    .pt(px(m.filter_menu_pad - self.border))
-                    .pb(px(bottom - self.border))
-                    .px(px(m.popup_pad - self.border)),
+                    .pt(px(m.filter_menu_pad - POPUP_BORDER))
+                    .pb(px(bottom - POPUP_BORDER))
+                    .px(px(m.popup_pad - POPUP_BORDER)),
                 None => d.p(px(m.popup_pad + inner)),
             })
             .rounded(px(m.popup_radius))
-            .map(|d| crate::theme::with_border(d, px(self.border)))
+            .map(|d| crate::theme::with_border(d, px(POPUP_BORDER)))
             .border_color(theme.popup_border)
             .bg(theme.popup_bg)
             .map(|d| theme.ui_text(d))

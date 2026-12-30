@@ -3454,16 +3454,9 @@ impl Workspace {
             };
             point(cell.cols(lead), crate::toolbar::tui_height(window, cx))
         } else {
-            // On Linux Fleet's menu hangs from the toolbar's bottom edge
-            // (the menu look probe, 2026-12-18), elsewhere 2 px below it.
-            let below = if cfg!(target_os = "linux") {
-                0.
-            } else {
-                m.popup_offset_y
-            };
             point(
                 px(m.toolbar_pad_x + m.toolbar_button + m.toolbar_gap),
-                px(m.toolbar_height + below),
+                px(m.toolbar_height + m.popup_offset_y),
             )
         };
         let focus = window.focused(cx);

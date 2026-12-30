@@ -19,7 +19,7 @@ use crate::settings_schema::{
     global_sections, option_label, values_equal, Group, Item, Kind, Section,
 };
 use crate::skin::{self, Cell, Skin};
-use crate::theme::metrics::SETTINGS_OPTIONS_ROWS;
+use crate::theme::metrics::{POPUP_BORDER, SETTINGS_OPTIONS_ROWS};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, DispatchPhase,
@@ -625,9 +625,6 @@ pub struct SettingsView {
     focused_reset: Option<&'static str>,
     /// The text field with the focus, for its ring.
     focused_field_now: Option<&'static str>,
-    /// One device pixel, a popup's border on Linux (`theme::popup_border`),
-    /// as of the last frame.
-    hairline: f32,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
@@ -751,7 +748,6 @@ impl SettingsView {
             reset_focus: HashMap::new(),
             focused_reset: None,
             focused_field_now: None,
-            hairline: 1.,
             tui_grid: Rc::new(std::cell::Cell::new((0, 0))),
             tui_bars: Default::default(),
             tui_scroll: skin::RowScroll::default(),
@@ -2754,8 +2750,7 @@ impl SettingsView {
             })
             .collect();
         // The frame, its pads and the rows that show.
-        let border = self.hairline;
-        let height = 2. * border + 2. * m.settings_options_pad + height;
+        let height = 2. * POPUP_BORDER + 2. * m.settings_options_pad + height;
         let gap = px(m.settings_options_gap);
         let control_height = px(m.settings_control_height);
         let control_width = px(m.settings_control_width);
@@ -2769,7 +2764,7 @@ impl SettingsView {
                 .py(px(m.settings_options_pad))
                 .px(px(m.settings_options_pad_x))
                 .rounded(px(m.popup_radius))
-                .map(|d| crate::theme::with_border(d, px(border)))
+                .map(|d| crate::theme::with_border(d, px(POPUP_BORDER)))
                 .border_color(theme.popup_border)
                 .bg(theme.popup_bg)
                 .shadow(vec![BoxShadow {
@@ -3094,7 +3089,6 @@ impl Render for SettingsView {
         self.formatting_present = self.formatting.as_ref().map(|f| f(cx)).unwrap_or_default();
         self.lookups_present = self.lookups.as_ref().map(|f| f(cx)).unwrap_or_default();
         let count = (!self.query.is_empty()).then(|| self.total_count());
-        self.hairline = f32::from(crate::theme::popup_border(window));
         if Skin::current(cx) == Skin::Tui {
             return self
                 .render_tui(count, &theme, &m, window, cx)
@@ -3161,7 +3155,7 @@ impl Render for SettingsView {
             .text_color(theme.text_primary)
             // Fleet puts the odd pixel on the left. The spacer shrinks to zero
             // before the column gives up any of its width.
-            .when(cfg!(windows) && window.scale_factor() == 1., |d| {
+            .when(window.scale_factor() == 1., |d| {
                 d.child(div().w(px(1.)).min_w_0())
             })
             .child(
