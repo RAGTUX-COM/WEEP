@@ -122,14 +122,19 @@ pub struct Row {
     pub chevron: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum LoadError {
+    Unsupported,
+    Failed,
+}
+
 /// The tree of calls, from one function.
 #[derive(Clone, Debug)]
 pub struct HierarchyTree {
     pub direction: Direction,
     pub nodes: Vec<Node>,
     selected: usize,
-    /// The root's level could not be asked for or was refused.
-    pub unanswered: bool,
+    failure: Option<LoadError>,
     /// The other direction was asked first and held nothing.
     pub other_empty: bool,
 }
@@ -149,7 +154,7 @@ impl HierarchyTree {
                 loading: true,
                 repeat: false,
             }],
-            unanswered: false,
+            failure: None,
             other_empty: false,
         }
     }
@@ -161,11 +166,14 @@ impl HierarchyTree {
         if root.loading || !root.children.as_ref().is_some_and(|c| c.is_empty()) {
             return None;
         }
-        if self.unanswered {
-            return Some("The language server did not answer".to_string());
-        }
         let name = &root.item.name;
         let noun = self.direction.noun().to_lowercase();
+        if let Some(error) = self.failure {
+            return Some(match error {
+                LoadError::Unsupported => format!("Server does not provide {noun}"),
+                LoadError::Failed => format!("Could not load {noun}"),
+            });
+        }
         Some(if self.other_empty {
             let other = self.direction.other().noun().to_lowercase();
             format!("No {other} or {noun} of {name}")
@@ -266,9 +274,11 @@ impl HierarchyTree {
     }
 
     /// The asking failed: `ix` is shown with no children.
-    pub fn failed(&mut self, ix: usize) {
+    pub fn failed(&mut self, ix: usize, error: LoadError) {
+        if ix == 0 && self.nodes[ix].loading {
+            self.failure = Some(error);
+        }
         self.loaded(ix, Vec::new());
-        self.unanswered |= ix == 0;
     }
 
     fn call_sites(&self, ix: usize) -> impl Iterator<Item = (&Uri, LspRange)> {
@@ -433,18 +443,18 @@ impl HierarchyTool {
         self.fallback = true;
     }
 
-    /// The answer for `node`'s children, `None` when the asking failed.
+    /// The answer for `node`'s children.
     pub fn loaded(
         &mut self,
         generation: u64,
         node: usize,
-        calls: Option<Vec<Call>>,
+        calls: Result<Vec<Call>, LoadError>,
         cx: &mut Context<Self>,
     ) {
         if generation != self.generation {
             return;
         }
-        if std::mem::take(&mut self.fallback) && calls.as_ref().is_some_and(|c| c.is_empty()) {
+        if std::mem::take(&mut self.fallback) && calls.as_ref().is_ok_and(|c| c.is_empty()) {
             if let Some(item) = self.tree.as_ref().map(|t| t.root().clone()) {
                 self.show(item, Direction::Supertypes, cx);
                 if let Some(tree) = &mut self.tree {
@@ -455,8 +465,8 @@ impl HierarchyTool {
         }
         if let Some(tree) = &mut self.tree {
             match calls {
-                Some(calls) => tree.loaded(node, calls),
-                None => tree.failed(node),
+                Ok(calls) => tree.loaded(node, calls),
+                Err(error) => tree.failed(node, error),
             }
             cx.notify();
         }
@@ -1242,7 +1252,7 @@ mod tests {
         );
         // A failed level shows as empty, without a chevron.
         tree.expand(1);
-        tree.failed(1);
+        tree.failed(1, LoadError::Failed);
         assert_eq!(tree.rows()[1].chevron, None);
         assert_eq!(place(tree.root()), "main.rs:31");
         assert_eq!(Direction::Callers.other(), Direction::Callees);
@@ -1305,10 +1315,13 @@ mod tests {
             Some("No subtypes or supertypes of Square")
         );
         let mut tree = HierarchyTree::new(leaf.clone(), Direction::Callers);
-        tree.failed(0);
+        tree.failed(0, LoadError::Failed);
+        assert_eq!(tree.note().as_deref(), Some("Could not load callers"));
+        let mut tree = HierarchyTree::new(leaf.clone(), Direction::Callees);
+        tree.failed(0, LoadError::Unsupported);
         assert_eq!(
             tree.note().as_deref(),
-            Some("The language server did not answer")
+            Some("Server does not provide callees")
         );
         // A root with rows has no note, nor a deeper node's failure.
         let mut tree = HierarchyTree::new(leaf.clone(), Direction::Supertypes);
@@ -1320,7 +1333,7 @@ mod tests {
             }],
         );
         tree.expand(1);
-        tree.failed(1);
+        tree.failed(1, LoadError::Failed);
         assert_eq!(tree.note(), None);
 
         use weep_lsp::lsp_types::SymbolKind as K;

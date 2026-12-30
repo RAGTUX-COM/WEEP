@@ -381,6 +381,7 @@ pub(super) struct SmartMode {
     /// M9: the server (its row's id and root) that prepared the call
     /// hierarchy shown: its items are that server's to expand.
     hierarchy: Option<(&'static str, PathBuf)>,
+    hierarchy_request: u64,
     list: Option<Entity<ListPopup>>,
     list_targets: Vec<(PathBuf, Range<usize>)>,
     /// The inline usages: the editor they are laid in and the panel.
@@ -438,6 +439,7 @@ impl SmartMode {
             marks: Default::default(),
             rename: Default::default(),
             hierarchy: None,
+            hierarchy_request: 0,
             list: None,
             list_targets: Vec::new(),
             usages: None,
