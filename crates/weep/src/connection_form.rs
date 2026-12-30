@@ -23,7 +23,7 @@
 //! - **Options**: transactions, read-only, the idle disconnect; and where
 //!   the connection is kept (the workspace's file or WEEP's config folder).
 //! - **Test Connection** opens the form's values on the side, saved or not,
-//!   and says what answered under the buttons. **Save** writes the shared
+//!   and shows the result in the form. **Save** writes the shared
 //!   file and its `.local` twin through `weep_db::form::save` (only what
 //!   differs from the default; every key the form does not show kept).
 //!   **Delete** asks first (the workspace's question).
@@ -76,6 +76,7 @@ pub const FIELD_COLS: usize = 48;
 pub enum ConnectionFormEvent {
     /// Saved: the files changed (the tools' visibility follows them).
     Saved(ConnectionId),
+    Invalid(FocusHandle),
     /// Delete was pressed: the workspace asks first.
     Delete(ConnectionId),
     /// Test Connection's tunnel needs a passphrase or a password: the
@@ -90,7 +91,10 @@ pub enum ConnectionFormEvent {
     /// Test Connection's SSH host is not in the user's known hosts: the
     /// workspace asks the connect's question and answers with
     /// [`ConnectionForm::host_answered`].
-    HostKey { name: String, message: String },
+    HostKey {
+        name: String,
+        message: String,
+    },
 }
 
 /// A Test Connection that waits for the user's answer to a question.
@@ -163,6 +167,15 @@ impl Input {
         })
     }
 
+    fn correction(field: Field, draft: &Draft) -> Option<Self> {
+        if field == Field::SslCert && !draft.ssl_cert.trim().is_empty() {
+            return Some(Self::SslKey);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|input| input.field() == Some(field))
+    }
+
     /// The draft's text for this field.
     fn text(self, draft: &Draft) -> String {
         match self {
@@ -187,7 +200,7 @@ impl Input {
     }
 }
 
-/// The line under the buttons.
+/// The latest result for the current form values.
 #[derive(Clone, Debug, PartialEq)]
 enum Said {
     Testing,
@@ -196,21 +209,24 @@ enum Said {
     Error(String),
 }
 
-/// What Test Connection's answer says.
-pub fn tested_text(result: &Result<(ServerInfo, Duration), String>) -> String {
+pub(crate) fn server_reply(server: &ServerInfo, took: Duration) -> String {
+    let mut what = format!("{} {}", server.product, server.version)
+        .trim()
+        .to_string();
+    if let Some(link) = server.link() {
+        what = format!("{what} ({link})");
+    }
+    let elapsed = if took < Duration::from_micros(100) {
+        "<0.1".to_string()
+    } else {
+        format!("{:.1}", took.as_secs_f64() * 1000.)
+    };
+    format!("{what}, answered in {elapsed} ms")
+}
+
+fn tested_text(result: &Result<(ServerInfo, Duration), String>) -> String {
     match result {
-        Ok((server, took)) => {
-            let mut what = format!("{} {}", server.product, server.version)
-                .trim()
-                .to_string();
-            if let Some(link) = server.link() {
-                what = format!("{what} ({link})");
-            }
-            format!(
-                "Connected: {what}, answered in {:.1} ms",
-                took.as_secs_f64() * 1000.
-            )
-        }
+        Ok((server, took)) => format!("Connected: {}", server_reply(server, *took)),
         Err(error) => format!("Cannot connect: {error}"),
     }
 }
@@ -439,11 +455,12 @@ impl ConnectionForm {
 
     /// A field's text changed.
     fn typed(&mut self, which: Input, cx: &mut Context<Self>) {
-        let text = self.input_text(which, cx);
+        self.clear_result();
+        let text = || self.input_text(which, cx);
         match which {
-            Input::Password => return,
+            Input::Password => return cx.notify(),
             Input::Url => {
-                if let Some(password) = self.draft.set_url(&text) {
+                if let Some(password) = self.draft.set_url(&text()) {
                     self.inputs[&Input::Password]
                         .update(cx, |input, cx| input.set_text_at_end(&password, cx));
                     self.said = Some(Said::Error(
@@ -452,21 +469,21 @@ impl ConnectionForm {
                     ));
                 }
             }
-            Input::Name => self.draft.name = text,
-            Input::File => self.draft.file = text,
-            Input::Host => self.draft.host = text,
-            Input::Port => self.draft.port = text,
-            Input::Database => self.draft.database = text,
-            Input::User => self.draft.user = text,
-            Input::AutoDisconnect => self.draft.auto_disconnect = text,
-            Input::SslCa => self.draft.ssl_ca = text,
-            Input::SslCert => self.draft.ssl_cert = text,
-            Input::SslKey => self.draft.ssl_key = text,
-            Input::SshHost => self.draft.ssh_host = text,
-            Input::SshPort => self.draft.ssh_port = text,
-            Input::SshUser => self.draft.ssh_user = text,
-            Input::SshKey => self.draft.ssh_key = text,
-            Input::SshLocalPort => self.draft.ssh_local_port = text,
+            Input::Name => self.draft.name = text(),
+            Input::File => self.draft.file = text(),
+            Input::Host => self.draft.host = text(),
+            Input::Port => self.draft.port = text(),
+            Input::Database => self.draft.database = text(),
+            Input::User => self.draft.user = text(),
+            Input::AutoDisconnect => self.draft.auto_disconnect = text(),
+            Input::SslCa => self.draft.ssl_ca = text(),
+            Input::SslCert => self.draft.ssl_cert = text(),
+            Input::SslKey => self.draft.ssl_key = text(),
+            Input::SshHost => self.draft.ssh_host = text(),
+            Input::SshPort => self.draft.ssh_port = text(),
+            Input::SshUser => self.draft.ssh_user = text(),
+            Input::SshKey => self.draft.ssh_key = text(),
+            Input::SshLocalPort => self.draft.ssh_local_port = text(),
         }
         if matches!(
             which,
@@ -490,6 +507,7 @@ impl ConnectionForm {
             Some(new) => {
                 self.gone = false;
                 if new != self.base {
+                    self.clear_result();
                     self.draft.rebase(&self.base, &new);
                     self.base = new;
                     self.show_draft(cx);
@@ -497,6 +515,7 @@ impl ConnectionForm {
             }
             None => {
                 if !self.gone {
+                    self.clear_result();
                     self.gone = true;
                     cx.notify();
                 }
@@ -505,11 +524,35 @@ impl ConnectionForm {
     }
 
     fn edit(&mut self, change: impl FnOnce(&mut Draft), cx: &mut Context<Self>) {
+        self.clear_result();
         change(&mut self.draft);
         if !self.problems.is_empty() {
             self.problems = self.draft.check();
         }
         self.show_draft(cx);
+    }
+
+    fn clear_result(&mut self) {
+        self.testing = None;
+        self.waiting = None;
+        self.said = None;
+    }
+
+    fn validate(&mut self, cx: &mut Context<Self>) -> bool {
+        self.clear_result();
+        self.problems = self.draft.check();
+        let Some(problem) = self.problems.first() else {
+            return true;
+        };
+        if Skin::current(cx) != Skin::Tui {
+            if let Some(input) = Input::correction(problem.field, &self.draft) {
+                let handle = self.inputs[&input].read(cx).focus_handle(cx);
+                focus_cycle::request_reveal(&handle);
+                cx.emit(ConnectionFormEvent::Invalid(handle));
+            }
+        }
+        cx.notify();
+        false
     }
 
     // ---- the buttons ----------------------------------------------------
@@ -536,13 +579,13 @@ impl ConnectionForm {
 
     /// Test Connection: the form's values opened on the side, saved or not.
     fn test(&mut self, cx: &mut Context<Self>) {
-        self.problems = self.draft.check();
-        if !self.problems.is_empty() {
-            cx.notify();
+        if !self.validate(cx) {
             return;
         }
         let (base, local, read_root) = self.base_row(cx);
         let Some(files) = self.store.read(cx).files(scope_of(self.draft.place)) else {
+            self.said = Some(Said::Error("WEEP has no config folder here".to_string()));
+            cx.notify();
             return;
         };
         let (connection, local) = match self.draft.apply(&base, &local, &read_root, &files.root) {
@@ -622,7 +665,6 @@ impl ConnectionForm {
             ssh_secret,
             home: Some(files.root.clone()),
         };
-        self.waiting = None;
         self.said = Some(Said::Testing);
         cx.notify();
         self.testing = Some(cx.spawn(async move |this, cx| {
@@ -796,10 +838,7 @@ impl ConnectionForm {
     /// Save: the files written, the password kept where the connection
     /// says, the form now the connection's.
     fn save(&mut self, cx: &mut Context<Self>) {
-        self.problems = self.draft.check();
-        if !self.problems.is_empty() {
-            self.said = None;
-            cx.notify();
+        if !self.validate(cx) {
             return;
         }
         let place = self.draft.place;
@@ -997,10 +1036,6 @@ fn chip_look(on: bool, focused: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
 }
 
 impl ConnectionForm {
-    fn is_focused(&self, handle: &FocusHandle, window: &Window) -> bool {
-        handle.is_focused(window)
-    }
-
     /// A row of chips; `pick` runs with the index of the one clicked.
     #[allow(clippy::too_many_arguments)]
     fn chips(
@@ -1025,7 +1060,7 @@ impl ConnectionForm {
         for (ix, label) in labels.into_iter().enumerate() {
             let name = names[ix];
             let handle = self.stop_handle(name, cx);
-            let focused = self.is_focused(&handle, window);
+            let focused = handle.is_focused(window);
             let (click, press) = (cx.entity(), cx.entity());
             let chip = if tui {
                 let d = skin::toggle(ElementId::Name(name.into()), &label, ix == on, &theme, cell);
@@ -1061,7 +1096,7 @@ impl ConnectionForm {
         let theme = cx.global::<Theme>().clone();
         let m = Metrics::for_window(window, cx);
         let handle = self.stop_handle(name, cx);
-        let focused = self.is_focused(&handle, window);
+        let focused = handle.is_focused(window);
         let (click, press) = (cx.entity(), cx.entity());
         let line = if tui {
             let d = div()
@@ -1183,7 +1218,7 @@ impl ConnectionForm {
         let m = *cx.global::<Metrics>();
         let cell = Cell::current(cx);
         let handle = self.stop_handle(name, cx);
-        let focused = self.is_focused(&handle, window);
+        let focused = handle.is_focused(window);
         let (click, key) = (cx.entity(), cx.entity());
         let b = if tui {
             dialog::tui_button(
@@ -1223,7 +1258,7 @@ impl ConnectionForm {
         let cell = Cell::current(cx);
         let field = self.field(Input::File, layout, window, cx);
         let handle = self.stop_handle("form-browse", cx);
-        let focused = self.is_focused(&handle, window);
+        let focused = handle.is_focused(window);
         let (click, key) = (cx.entity(), cx.entity());
         let browse = if tui {
             dialog::tui_button(
@@ -1341,7 +1376,9 @@ impl FormLayout {
         } else {
             ring
         };
-        let field_margin = margin.min(((height - m.settings_control_height) / 2.).max(0.));
+        // reveal_shift aligns a tall target at the top. Keep the label above
+        // the field before spending any spare room below the focus ring.
+        let field_margin = margin.min((height - m.settings_control_height - ring).max(0.));
         Self {
             stacked,
             inset,
@@ -1402,16 +1439,91 @@ impl Render for ConnectionForm {
         if Skin::current(cx) == Skin::Tui {
             return self.render_form(Size::default(), window, cx);
         }
+        let theme = cx.global::<Theme>();
+        let m = cx.global::<Metrics>();
+        let messages = self.messages(theme);
         let form = cx.entity();
-        gpui::container_query(move |size, window, cx| {
+        let body = gpui::container_query(move |size, window, cx| {
             form.update(cx, |this, cx| this.render_form(size, window, cx))
-        })
-        .size_full()
-        .into_any_element()
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body.size_full())
+                    .child(crate::scrollbar::scrollbar(
+                        "connection-form-scroll",
+                        &self.scroll,
+                        m.scrollbar_thumb,
+                        theme,
+                        m,
+                    )),
+            )
+            .when(!messages.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("connection-result")
+                        .flex_shrink_0()
+                        .max_h(gpui::relative(0.5))
+                        .overflow_y_scroll()
+                        .bg(theme.background_secondary)
+                        .rounded_b(px(m.island_radius))
+                        .map(|d| theme.panel_text(d, None))
+                        .line_height(px(m.settings_label_line))
+                        .px(px(m.settings_card_pad))
+                        .child(
+                            div()
+                                .w(px(FORM_WIDTH * m.zoom))
+                                .max_w_full()
+                                .mx_auto()
+                                .py(px(m.settings_scope_chip_gap))
+                                .children(messages),
+                        ),
+                )
+            })
+            .into_any_element()
     }
 }
 
 impl ConnectionForm {
+    fn messages(&self, theme: &Theme) -> Vec<gpui::Div> {
+        // What is wrong, then what was done.
+        let mut lines: Vec<(String, gpui::Hsla)> = self
+            .problems
+            .iter()
+            .map(|p| (p.text.clone(), theme.text_dangerous))
+            .collect();
+        if self.gone {
+            lines.push((
+                "This connection is no longer in its file: Save adds it again".to_string(),
+                theme.text_secondary,
+            ));
+        }
+        match &self.said {
+            Some(Said::Testing) => lines.push(("Connecting…".into(), theme.text_secondary)),
+            Some(Said::Tested(result)) => lines.push((
+                tested_text(result),
+                if result.is_ok() {
+                    theme.text_secondary
+                } else {
+                    theme.text_dangerous
+                },
+            )),
+            Some(Said::Saved(text)) => lines.push((text.clone(), theme.text_secondary)),
+            Some(Said::Error(text)) => lines.push((text.clone(), theme.text_dangerous)),
+            None => {}
+        }
+        lines
+            .into_iter()
+            .map(|(text, color)| wrapped(SharedString::from(text), None).text_color(color))
+            .collect()
+    }
+
     fn render_form(
         &mut self,
         size: Size<Pixels>,
@@ -1578,7 +1690,13 @@ impl ConnectionForm {
                 cx,
             );
             rows.push(layout.row("Encryption", ssl, cx));
-            if draft.ssl_mode != SslMode::Disable {
+            if draft.ssl_mode != SslMode::Disable
+                || !draft.ssl_cert.is_empty()
+                || !draft.ssl_key.is_empty()
+                || [Input::SslCert, Input::SslKey]
+                    .iter()
+                    .any(|i| self.inputs[i].read(cx).focus_handle(cx).is_focused(window))
+            {
                 for (which, label) in [
                     (Input::SslCa, "CA file"),
                     (Input::SslCert, "Client certificate"),
@@ -1675,33 +1793,6 @@ impl ConnectionForm {
         );
         rows.push(layout.row("Kept for", place, cx));
 
-        // What is wrong, then what was done.
-        let mut lines: Vec<(String, gpui::Hsla)> = self
-            .problems
-            .iter()
-            .map(|p| (p.text.clone(), theme.text_dangerous))
-            .collect();
-        if self.gone {
-            lines.push((
-                "This connection is no longer in its file: Save adds it again".to_string(),
-                theme.text_secondary,
-            ));
-        }
-        match &self.said {
-            Some(Said::Testing) => lines.push(("Connecting…".into(), theme.text_secondary)),
-            Some(Said::Tested(result)) => lines.push((
-                tested_text(result),
-                if result.is_ok() {
-                    theme.text_secondary
-                } else {
-                    theme.text_dangerous
-                },
-            )),
-            Some(Said::Saved(text)) => lines.push((text.clone(), theme.text_secondary)),
-            Some(Said::Error(text)) => lines.push((text.clone(), theme.text_dangerous)),
-            None => {}
-        }
-
         let save = self.button(
             "form-save",
             "Save",
@@ -1743,18 +1834,12 @@ impl ConnectionForm {
             .child(test)
             .child(div().flex_1())
             .children(delete);
-        let said = lines.into_iter().map(|(text, color)| {
-            wrapped(SharedString::from(text), None)
-                .when(!tui, |d| d.mt(px(m.dialog_check_gap)))
-                .text_color(color)
-        });
-
         let column = div()
             .flex()
             .flex_col()
             .children(rows)
             .child(buttons)
-            .children(said);
+            .when(tui, |d| d.children(self.messages(&theme)));
         let column = if tui {
             column
                 .w(cell.cols(LABEL_COLS + FIELD_COLS + 4))
@@ -1778,6 +1863,7 @@ impl ConnectionForm {
             .when(!tui, |d| d.px(px(layout.inset)))
             .key_context("ConnectionForm")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|form, _: &crate::actions::Save, _, cx| form.save(cx)))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
             .size_full()
@@ -1829,12 +1915,44 @@ mod tests {
                 let narrow = FormLayout::fit(260. * zoom, h, &m);
                 assert!(narrow.stacked);
                 assert!(narrow.field_margin >= 0.);
-                assert!(
-                    2. * narrow.field_margin + m.settings_control_height
-                        <= h.max(m.settings_control_height) + 0.01
-                );
+                let ring = m.focus_outline + m.control_border;
+                let input = m.settings_control_height + ring;
+                assert!(narrow.field_margin + input <= h.max(input) + 0.01);
             }
         }
+    }
+
+    #[test]
+    fn the_label_and_input_stay_together_above_a_two_line_reply() {
+        let m = Metrics::at(1.55);
+        let height = 150. - 2. * (m.settings_label_line + m.settings_scope_chip_gap);
+        let margin = FormLayout::fit(301., height, &m).field_margin;
+        let shift = focus_cycle::reveal_shift(
+            200. - margin,
+            200. + m.settings_control_height + margin,
+            0.,
+            height,
+        );
+        let y = 200. + shift;
+        assert!(y >= m.settings_label_line + m.settings_scope_chip_gap);
+        assert!(y + m.settings_control_height + m.focus_outline <= height);
+    }
+
+    #[test]
+    fn a_failed_submit_targets_the_input_that_needs_correction() {
+        let mut draft = Draft::new(Driver::Sqlite, Place::Workspace);
+        let input = |d: &Draft| Input::correction(d.check()[0].field, d);
+        assert_eq!(input(&draft), Some(Input::File));
+
+        draft.set_driver(Driver::Postgresql);
+        draft.port = "65536".into();
+        assert_eq!(input(&draft), Some(Input::Port));
+        draft.port.clear();
+        draft.ssl_cert = "client.pem".into();
+        assert_eq!(input(&draft), Some(Input::SslKey));
+        draft.ssl_cert.clear();
+        draft.ssl_key = "private.pem".into();
+        assert_eq!(input(&draft), Some(Input::SslCert));
     }
 
     #[test]
@@ -1844,6 +1962,7 @@ mod tests {
             version: "17.2".into(),
             ..ServerInfo::default()
         };
+        assert!(server_reply(&server, Duration::from_micros(20)).ends_with("<0.1 ms"));
         assert_eq!(
             tested_text(&Ok((server, Duration::from_micros(1500)))),
             "Connected: PostgreSQL 17.2, answered in 1.5 ms"

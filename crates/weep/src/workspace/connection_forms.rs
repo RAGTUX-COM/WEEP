@@ -149,6 +149,7 @@ impl Workspace {
                 self.databases_indexed(cx);
                 cx.notify();
             }
+            ConnectionFormEvent::Invalid(handle) => self.focus_later(handle.clone(), cx),
             ConnectionFormEvent::Delete(id) => self.ask_delete_connection(id.clone(), cx),
             // Test Connection's questions are a connect's, through the same
             // dialogs (`workspace/databases.rs`).

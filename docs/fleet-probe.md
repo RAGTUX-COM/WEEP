@@ -9353,3 +9353,9 @@ can fit the label, a full Settings control and both dialog insets. Chips
 and buttons wrap. Tab from the name to the SQLite path and Shift+Tab
 back to Test Connection reveal the focused control. The file stays
 visible when the pane grows. These are WEEP layout choices.
+
+In the same pane, submitting a blank SQLite file or PostgreSQL port 65536
+moves focus to the field. Its label, the outline and the validation
+message all fit. The message area scrolls independently and takes at
+most half of the pane. Editing the form clears the old result. Saving
+from the focused field uses the same Save action as a file tab.
