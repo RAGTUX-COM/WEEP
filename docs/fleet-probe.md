@@ -9193,3 +9193,18 @@ lines, the last one and the exit code were visible together. Scrolling
 back to line 83 before a second batch arrived kept that line in place.
 Stop showed `stopped`. A program that exited with status 19 showed
 `exit 19` and an error badge.
+
+### Finding a setting by key, 30 December 2026
+
+WEEP also accepts a key copied from `settings.json`, including its quotes
+and trailing colon. A dotted prefix such as `editor.caret` finds the three
+editor caret controls. Typing `smooth cursor` highlights `smooth caret`.
+Labels, group names and page names keep Fleet's matching rules above.
+
+At 170% in a 770 × 570 window, the last line of “Enable smooth caret
+animation” fell below the viewport. In a short pane WEEP uses the
+separator gap for the tree and section heading, omits the extra top
+padding above the content and group title, and fits the group title
+to a control's height. These are WEEP estimates. The entire result,
+the tree and the reset button fit. Tab, Space, Shift+Tab and Space
+turned animation off and restored it in an isolated profile.

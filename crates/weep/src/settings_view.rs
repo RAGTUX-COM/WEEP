@@ -207,15 +207,64 @@ fn search_match(query: &str, text: &str) -> Option<Vec<std::ops::Range<usize>>> 
     Some(ranges)
 }
 
-/// Whether the search `query` finds a row labelled `label` in a group
-/// titled `title` of a section titled `section`: in any of the three (a
-/// title found shows its whole group or section, lane C: "applic" shows
-/// all of Application); never in a description or a key.
-fn found(query: &str, section: &str, title: Option<&str>, label: &str) -> bool {
-    query.trim().is_empty()
-        || search_match(query, label).is_some()
-        || title.is_some_and(|t| search_match(query, t).is_some())
-        || search_match(query, section).is_some()
+#[derive(Default)]
+struct SettingsQuery {
+    text: String,
+    alias: Option<String>,
+    labels: std::cell::RefCell<HashMap<&'static str, bool>>,
+}
+
+impl SettingsQuery {
+    fn new(input: &str) -> Self {
+        let text = input
+            .trim()
+            .trim_end_matches(':')
+            .trim_end()
+            .trim_matches('"');
+        let cursor = |word: &str| word.eq_ignore_ascii_case("cursor");
+        let alias = text.split_whitespace().any(cursor).then(|| {
+            text.split_whitespace()
+                .map(|w| if cursor(w) { "caret" } else { w })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        Self {
+            text: text.to_owned(),
+            alias,
+            ..Self::default()
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    fn ranges(&self, label: &str) -> Option<Vec<std::ops::Range<usize>>> {
+        search_match(&self.text, label).or_else(|| search_match(self.alias.as_ref()?, label))
+    }
+
+    fn matches(&self, section: &'static str, title: Option<&'static str>, item: &Item) -> bool {
+        if self.text.is_empty() {
+            return true;
+        }
+        let key = self.text.as_str();
+        if item.key.eq_ignore_ascii_case(key)
+            || (key.contains('.')
+                && item
+                    .key
+                    .get(..key.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(key)))
+        {
+            return true;
+        }
+        let mut labels = self.labels.borrow_mut();
+        let mut found = |text| {
+            *labels
+                .entry(text)
+                .or_insert_with(|| self.ranges(text).is_some())
+        };
+        found(item.label) || title.is_some_and(&mut found) || found(section)
+    }
 }
 
 fn selection_top(anchors: &HashMap<TreeRow, f32>, row: TreeRow, lead: f32, max: f32) -> f32 {
@@ -516,7 +565,7 @@ pub struct SettingsView {
     /// last answer; without it none does.
     lookups: Option<LookupsPresent>,
     lookups_present: Vec<&'static str>,
-    query: String,
+    query: SettingsQuery,
     root_name: SharedString,
     selected: TreeRow,
     /// The sections of the scope shown whose groups the page list hides
@@ -654,7 +703,7 @@ impl SettingsView {
         });
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Changed = event {
-                this.query = this.search.read(cx).text().to_string();
+                this.query = SettingsQuery::new(this.search.read(cx).text());
                 this.select_first_match(cx);
                 cx.notify();
             }
@@ -670,7 +719,7 @@ impl SettingsView {
             formatting_present: Vec::new(),
             lookups: None,
             lookups_present: Vec::new(),
-            query: String::new(),
+            query: SettingsQuery::default(),
             root_name: root_name.into(),
             selected: TreeRow::Section(0),
             collapsed: HashSet::new(),
@@ -740,7 +789,7 @@ impl SettingsView {
         self.tui_scroll.reset();
         self.tui_tree_scroll.reset();
         // The query stays (lane C) and picks its first group there too.
-        if !self.query.trim().is_empty() {
+        if !self.query.is_empty() {
             self.select_first_match(cx);
         }
         cx.notify();
@@ -756,7 +805,7 @@ impl SettingsView {
             [row, ..] => *row,
             [] => TreeRow::Section(0),
         };
-        if self.query.trim().is_empty() {
+        if self.query.is_empty() {
             self.selected = TreeRow::Section(0);
         } else {
             self.selected = first;
@@ -1051,8 +1100,6 @@ impl SettingsView {
         }
     }
 
-    /// Whether `item` of `group` in `section` shows: present, and the query
-    /// found in its label or in its group's or section's title (`found`).
     fn matches(&self, section: &Section, group: &Group, item: &Item) -> bool {
         if let Kind::Toolchain(kind) = item.kind {
             // A kind's row only while a file of it is in the workspace.
@@ -1068,7 +1115,7 @@ impl SettingsView {
         if crate::pack::is_lookups_key(item.key) && !self.lookups_present.contains(&item.key) {
             return false;
         }
-        found(&self.query, section.title, group.title, item.label)
+        self.query.matches(section.title, group.title, item)
     }
 
     fn count_in(&self, section: &Section, group: &Group) -> usize {
@@ -1127,7 +1174,7 @@ impl SettingsView {
     /// The gap under a card: less while searching (Fleet: 65 from a card's
     /// bottom to the next card's top, 55 in a search's results).
     fn card_gap(&self, m: &Metrics) -> f32 {
-        if self.query.trim().is_empty() {
+        if self.query.is_empty() {
             m.settings_card_gap
         } else {
             m.settings_card_gap_search
@@ -1135,9 +1182,9 @@ impl SettingsView {
     }
 
     fn clear_search(&mut self, cx: &mut Context<Self>) {
-        if !self.query.is_empty() {
+        if !self.search.read(cx).text().is_empty() {
             self.search.update(cx, |input, cx| input.set_text("", cx));
-            self.query.clear();
+            self.query = SettingsQuery::default();
             self.select_first_match(cx);
         }
     }
@@ -1157,7 +1204,7 @@ impl SettingsView {
         self.set_scope(Scope::Global, cx);
         self.search
             .update(cx, |input, cx| input.set_text_at_end(item.label, cx));
-        self.query = item.label.into();
+        self.query = SettingsQuery::new(item.label);
         self.select_first_match(cx);
         self.collapsed.remove(&self.selected.section());
         let handle = self.control_stop(item.key, cx);
@@ -1676,7 +1723,7 @@ impl SettingsView {
             let open = !self.collapsed.contains(&s);
             // A section's own count only while its groups do not show theirs.
             let groups_shown = titled && open;
-            let searching = !self.query.trim().is_empty();
+            let searching = !self.query.is_empty();
             rows.push(self.tree_row(
                 TreeRow::Section(s),
                 section.title,
@@ -1850,8 +1897,8 @@ impl SettingsView {
     /// (the text keeps its colour, lane C).
     fn highlighted(&self, text: &str, theme: &Theme) -> StyledText {
         let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
-        if !self.query.trim().is_empty() {
-            for range in search_match(&self.query, text).unwrap_or_default() {
+        if !self.query.is_empty() {
+            for range in self.query.ranges(text).unwrap_or_default() {
                 highlights.push((
                     range,
                     HighlightStyle {
@@ -2876,7 +2923,7 @@ impl SettingsView {
     fn focus_stops(&self, tui: &[(FocusHandle, usize)], cx: &App) -> Vec<FocusHandle> {
         let mut out = vec![self.search.read(cx).focus_handle(cx)];
         let tui_skin = Skin::current(cx) == Skin::Tui;
-        let empty = !self.query.trim().is_empty() && self.total_count() == 0;
+        let empty = !self.query.is_empty() && self.total_count() == 0;
         if !tui_skin {
             out.push(self.plugins_focus.clone());
         }
@@ -3046,7 +3093,7 @@ impl Render for SettingsView {
         self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
         self.formatting_present = self.formatting.as_ref().map(|f| f(cx)).unwrap_or_default();
         self.lookups_present = self.lookups.as_ref().map(|f| f(cx)).unwrap_or_default();
-        let count = (!self.query.trim().is_empty()).then(|| self.total_count());
+        let count = (!self.query.is_empty()).then(|| self.total_count());
         self.hairline = f32::from(crate::theme::popup_border(window));
         if Skin::current(cx) == Skin::Tui {
             return self
@@ -3080,6 +3127,11 @@ impl Render for SettingsView {
             m.settings_field_top = m.settings_separator_gap;
             m.settings_scope_gap = m.settings_separator_gap;
             m.settings_empty_top = m.settings_separator_gap;
+            m.settings_content_top = 0.;
+            m.settings_tree_top = m.settings_separator_gap;
+            m.settings_title_top = m.settings_separator_gap;
+            m.settings_group_top = 0.;
+            m.settings_group_title_line = m.settings_control_height;
         }
         div()
             .relative()
@@ -4417,24 +4469,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn select_default_profile_leaves_only_the_terminal_picker_in_settings() {
-        let query = crate::settings_schema::TERMINAL_PROFILE.label;
+    fn matching_settings(input: &str) -> Vec<&'static str> {
+        let query = SettingsQuery::new(input);
         let mut keys = Vec::new();
         for section in global_sections() {
             for group in section.groups {
                 for item in group.items {
-                    if found(query, section.title, group.title, item.label) {
+                    if query.matches(section.title, group.title, item) {
                         keys.push(item.key);
                     }
                 }
             }
         }
-        assert_eq!(keys, ["terminal.profile.default"]);
+        keys
+    }
+
+    #[test]
+    fn select_default_profile_leaves_only_the_terminal_picker_in_settings() {
+        let profile = crate::settings_schema::TERMINAL_PROFILE;
+        assert_eq!(matching_settings(profile.label), [profile.key]);
+    }
+
+    #[test]
+    fn search_accepts_setting_keys_and_the_word_cursor() {
+        let smooth = ["editor.caretSmoothAnimation"];
+        assert_eq!(matching_settings("smooth caret"), smooth);
+        assert_eq!(matching_settings("smooth cursor"), smooth);
+        assert_eq!(matching_settings("Cursor"), matching_settings("caret"));
+        assert_eq!(matching_settings("editor.caretSmoothAnimation"), smooth);
+        assert_eq!(
+            matching_settings(r#"  "editor.caretsmoothanimation":  "#),
+            smooth
+        );
+        assert_eq!(matching_settings("editor.caret").len(), 3);
+        assert!(matching_settings("editor.cursorzz").is_empty());
     }
 
     #[test]
     fn a_search_finds_a_label_or_its_groups_or_sections_title() {
+        let found = |query, section, title, label| {
+            let item = Item {
+                label,
+                ..crate::settings_schema::TERMINAL_PROFILE
+            };
+            SettingsQuery::new(query).matches(section, title, &item)
+        };
         assert!(found("", "General", None, "Anything"));
         assert!(found(
             "SAVE",
