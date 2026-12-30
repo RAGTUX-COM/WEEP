@@ -9208,3 +9208,17 @@ padding above the content and group title, and fits the group title
 to a control's height. These are WEEP estimates. The entire result,
 the tree and the reset button fit. Tab, Space, Shift+Tab and Space
 turned animation off and restored it in an isolated profile.
+
+### Keymap in a split, 30 December 2026
+
+At 170% in a 770 × 570 window, the table shortened two different
+Comment Line bindings to “Ctrl+Shi…” and “Ctrl+Nu…”. When Source's share
+falls below the scaled 56 px estimate above, WEEP puts When and Source
+under Command and Keybinding. The extra line takes one more row wash.
+Hover shows the command id and shortcut. The wide table and the Fleet
+list keep their layouts.
+
+Page Up and Page Down use the number of visible rows. After switching
+between one and two lines per binding, a selected row in view stays
+in view. Shift+F10 opens the selected binding's menu in either style.
+Escape stops Search by Shortcut and keeps the result for navigation.

@@ -399,7 +399,7 @@ fn menu_selection(rows: &[usize], selected: Option<usize>, mv: Move, page: usize
     crate::list::step(at, rows.len(), mv, page).map(|ix| rows[ix])
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Origin {
     Point(Point<Pixels>),
     Row(Bounds<Pixels>),

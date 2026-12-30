@@ -401,7 +401,7 @@ impl Workspace {
         &mut self,
         view: Entity<KeymapView>,
         id: &'static str,
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         cx: &mut Context<Self>,
     ) {
         let chords = view
@@ -482,7 +482,7 @@ impl Workspace {
         &mut self,
         view: Entity<KeymapView>,
         entry: crate::keymap_view::Entry,
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         cx: &mut Context<Self>,
     ) {
         if entry.is_vim() {
@@ -583,7 +583,7 @@ impl Workspace {
         &mut self,
         view: Entity<KeymapView>,
         entry: crate::keymap_view::Entry,
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         cx: &mut Context<Self>,
     ) {
         let mut entries = Vec::new();
