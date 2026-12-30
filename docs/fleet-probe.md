@@ -9222,3 +9222,17 @@ Page Up and Page Down use the number of visible rows. After switching
 between one and two lines per binding, a selected row in view stays
 in view. Shift+F10 opens the selected binding's menu in either style.
 Escape stops Search by Shortcut and keeps the result for navigation.
+
+### Shortcut dialog without a mouse, 30 December 2026
+
+Fleet records Escape and Enter as strokes. In WEEP they used to trap
+the keyboard in this dialog. Escape now cancels and Enter saves the
+recording. Tab and Shift+Tab move between the field, keyboard button,
+Cancel and Save, skipping Save until a key has been recorded. The
+keyboard button records one literal stroke, including Escape, Enter
+or Tab. It can extend an existing sequence after a pause.
+
+At 200% in an 809 × 516 window, the dialog keeps two lines for
+conflicts and the buttons in view. With focus on a button, Page Up
+and Page Down scroll the conflicts. In the field those keys are still
+available to bind. Verified with 22 actions sharing the same prefix.

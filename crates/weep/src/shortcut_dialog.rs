@@ -1,21 +1,14 @@
-//! The Keymap tab's shortcut dialog (`docs/fleet-probe.md`, "Settings menu
-//! and Keymap"): "Add Shortcut" or "Replace Shortcut", 416 wide at the
-//! Goto popup's top, the line "Select shortcut for 'Debug | Step Into':", a
-//! field that records the keys pressed ("Press key combination" while
-//! empty), a line naming the actions the shortcut may conflict with, and
-//! Cancel and Save, Save disabled while nothing is recorded. Every key is
-//! recorded, Escape and Enter too, so the buttons are clicked; strokes
-//! pressed within 0.3 s of each other make one sequence ("Ctrl+K
-//! Ctrl+S"), a later one starts again. A conflict does not keep Save from
-//! saving.
+//! Add or replace a shortcut. The keyboard button includes dialog keys
+//! in a sequence. See `docs/fleet-probe.md`, “Settings menu and Keymap”.
 
 use crate::dialog::{button, ButtonKind};
 use crate::keymap::presentable;
 use crate::keymap_view::Row;
 use crate::theme::{Metrics, Theme};
+use crate::tooltip::Tooltip;
 use gpui::{
     deferred, div, point, prelude::*, px, App, BoxShadow, Context, EventEmitter, FocusHandle,
-    Focusable, KeystrokeEvent, SharedString, Subscription, Window,
+    Focusable, KeystrokeEvent, ScrollHandle, SharedString, Subscription, Window,
 };
 use std::time::{Duration, Instant};
 use weep_keymap::Platform;
@@ -37,9 +30,8 @@ pub struct ShortcutDialog {
     action: &'static str,
     /// Every action's chords, for the conflict line.
     rows: Vec<Row>,
-    /// The strokes recorded, in Fleet's spelling.
-    strokes: Vec<String>,
-    last_stroke: Option<Instant>,
+    recorder: Recorder,
+    scroll: ScrollHandle,
     focus_handle: FocusHandle,
     _intercept: Subscription,
 }
@@ -115,7 +107,7 @@ impl ShortcutDialog {
                 };
                 let keystroke = event.keystroke.unparse(os);
                 cx.stop_propagation();
-                let _ = this.update(cx, |d, cx| d.pressed(&keystroke, cx));
+                let _ = this.update(cx, |d, cx| d.pressed(&keystroke, window, cx));
             },
         );
         ShortcutDialog {
@@ -128,78 +120,221 @@ impl ShortcutDialog {
             action_title: crate::keymap_view::title(action),
             action,
             rows,
-            strokes: Vec::new(),
-            last_stroke: None,
+            recorder: Recorder::default(),
+            scroll: ScrollHandle::new(),
             focus_handle,
             _intercept: intercept,
         }
     }
 
-    fn pressed(&mut self, keystroke: &str, cx: &mut Context<Self>) {
-        let stroke = weep_keymap::chord_from_gpui(keystroke, Platform::current());
-        let now = Instant::now();
-        let joined = self
-            .last_stroke
-            .is_some_and(|t| now.duration_since(t) < SEQUENCE_GAP);
-        if !joined {
-            self.strokes.clear();
+    fn pressed(&mut self, keystroke: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.recorder.at.records() {
+            let direction = match keystroke {
+                "pageup" => Some(crate::list::Move::PageUp),
+                "pagedown" => Some(crate::list::Move::PageDown),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                let line = cx.global::<Metrics>().dialog_message_line;
+                crate::list::scroll_handle(self.scroll.clone(), line)(direction, window, cx);
+                return;
+            }
         }
-        self.strokes.push(stroke);
-        self.last_stroke = Some(now);
-        cx.notify();
+        if let Some(event) = self.recorder.press(keystroke, Instant::now()) {
+            cx.emit(event);
+        } else {
+            if self.recorder.at == Stop::Field {
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            }
+            cx.notify();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stop {
+    #[default]
+    Field,
+    Keyboard,
+    NextKey,
+    Cancel,
+    Save,
+}
+
+impl Stop {
+    fn records(self) -> bool {
+        matches!(self, Self::Field | Self::NextKey)
     }
 
+    fn step(self, forward: bool, can_save: bool) -> Self {
+        use Stop::*;
+        match (self, forward) {
+            (Field | NextKey, true) | (Cancel, false) => Keyboard,
+            (Keyboard, true) | (Save, false) => Cancel,
+            (Field | NextKey, false) | (Cancel, true) if can_save => Save,
+            (Field | NextKey, false) => Cancel,
+            _ => Field,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    at: Stop,
+    strokes: Vec<String>,
+    last_stroke: Option<Instant>,
+}
+
+impl Recorder {
     fn chord(&self) -> Option<String> {
         (!self.strokes.is_empty()).then(|| self.strokes.join(" "))
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        if let Some(chord) = self.chord() {
-            cx.emit(ShortcutEvent::Save(chord));
+    fn press(&mut self, key: &str, now: Instant) -> Option<ShortcutEvent> {
+        use Stop::*;
+        let button = !self.at.records();
+        match key {
+            "escape" if self.at != NextKey => return Some(ShortcutEvent::Cancel),
+            "tab" | "shift-tab" if self.at != NextKey => {
+                self.at = self.at.step(key == "tab", !self.strokes.is_empty());
+            }
+            "left" | "right" if button => {
+                self.at = self.at.step(key == "right", !self.strokes.is_empty());
+            }
+            "enter" | "space" if button || (key == "enter" && self.at == Field) => match self.at {
+                Keyboard => self.at = NextKey,
+                Cancel => return Some(ShortcutEvent::Cancel),
+                _ => return self.chord().map(ShortcutEvent::Save),
+            },
+            _ => {
+                if self.at != NextKey
+                    && self
+                        .last_stroke
+                        .is_none_or(|t| now.duration_since(t) >= SEQUENCE_GAP)
+                {
+                    self.strokes.clear();
+                }
+                self.strokes
+                    .push(weep_keymap::chord_from_gpui(key, Platform::current()));
+                self.last_stroke = Some(now);
+                self.at = Field;
+            }
         }
+        None
+    }
+}
+
+fn dialog_top(height: f32, m: &Metrics) -> f32 {
+    let content = 2. * (m.dialog_pad + 1.)
+        + m.dialog_title_line
+        + 3. * (m.dialog_title_gap + m.dialog_message_line)
+        + m.settings_field_height
+        + m.dialog_buttons_gap
+        + m.button_height;
+    (height - content - m.island_margin).clamp(m.island_margin, m.dialog_top)
+}
+
+impl ShortcutDialog {
+    fn keyboard_button(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        tui: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let armed = self.recorder.at == Stop::NextKey;
+        let button = div()
+            .id("shortcut-keyboard")
+            .flex_shrink_0()
+            .size(px(m.button_height))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .rounded(px(m.button_radius))
+            .when(armed, |b| b.bg(theme.list_bg_focused))
+            .hover(|style| style.bg(theme.list_bg_hovered))
+            .tooltip(Tooltip::text(if armed {
+                "Cancel recording the next key"
+            } else {
+                "Record any key, including Tab, Enter or Escape"
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.recorder.at = if this.recorder.at == Stop::NextKey {
+                    Stop::Field
+                } else {
+                    Stop::NextKey
+                };
+                cx.notify();
+            }))
+            .child(if tui {
+                div().child("⌨").into_any_element()
+            } else {
+                crate::assets::icon("weep/keyboard", m.icon_size, theme.icon_primary)
+                    .into_any_element()
+            });
+        crate::focus_cycle::ring(
+            button,
+            self.recorder.at == Stop::Keyboard,
+            m.button_radius,
+            theme,
+            m,
+        )
     }
 }
 
 impl Render for ShortcutDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
+        let viewport = window.viewport_size();
+        let top = px(dialog_top(viewport.height.into(), &m));
+        let margin = px(m.island_margin);
+        let width = px(m.shortcut_dialog_width).min((viewport.width - margin * 2.).max(px(0.)));
+        let height = (viewport.height - top - margin).max(px(0.));
         let tui = crate::skin::Skin::current(cx) == crate::skin::Skin::Tui;
-        let chord = self.chord();
+        let chord = self.recorder.chord();
         let conflict = chord.as_deref().and_then(|c| {
             conflict_line(&conflicts(&self.rows, c, self.action, Platform::current()))
         });
-        let focused = self.focus_handle.is_focused(window);
-        let save = cx.entity();
-        let cancel = cx.entity();
+        let at = self.recorder.at;
+        let focused = at.records() && self.focus_handle.is_focused(window);
+
         let refocus = self.focus_handle.clone();
+        let prompt = format!("Select shortcut for '{}':", self.action_title);
         let recorded: SharedString = match &chord {
+            Some(c) if at == Stop::NextKey => format!("{} …", presentable(c)).into(),
             Some(c) => presentable(c).into(),
+            None if at == Stop::NextKey => "Press any key".into(),
             None => "Press key combination".into(),
         };
         let save_button = button(
             "shortcut-save",
             "Save".into(),
             ButtonKind::Primary,
-            false,
+            at == Stop::Save,
             &theme,
             &m,
         )
         .px(px(m.dialog_button_pad_x))
         .min_w(px(m.dialog_button_min_width))
         .when(chord.is_none(), |b| b.opacity(0.5).cursor_default())
-        .on_click(move |_, _, cx| save.update(cx, |this, cx| this.save(cx)));
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(chord) = this.recorder.chord() {
+                cx.emit(ShortcutEvent::Save(chord));
+            }
+        }));
         let cancel_button = button(
             "shortcut-cancel",
             "Cancel".into(),
             ButtonKind::Secondary,
-            false,
+            at == Stop::Cancel,
             &theme,
             &m,
         )
         .px(px(m.dialog_button_pad_x))
         .min_w(px(m.dialog_button_min_width))
-        .on_click(move |_, _, cx| cancel.update(cx, |_, cx| cx.emit(ShortcutEvent::Cancel)));
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(ShortcutEvent::Cancel)));
         deferred(
             div()
                 .id("shortcut-dialog")
@@ -210,7 +345,7 @@ impl Render for ShortcutDialog {
                 .flex()
                 .items_start()
                 .justify_center()
-                .pt(px(m.dialog_top))
+                .pt(top)
                 .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -218,7 +353,8 @@ impl Render for ShortcutDialog {
                 })
                 .child(
                     div()
-                        .w(px(m.shortcut_dialog_width))
+                        .w(width)
+                        .max_h(height)
                         .p(px(m.dialog_pad))
                         .flex()
                         .flex_col()
@@ -235,6 +371,7 @@ impl Render for ShortcutDialog {
                         }])
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .h(px(m.dialog_title_line))
                                 .flex()
                                 .items_center()
@@ -244,14 +381,21 @@ impl Render for ShortcutDialog {
                         .child(
                             div()
                                 .mt(px(m.dialog_title_gap))
+                                .id("shortcut-prompt")
+                                .flex_shrink_0()
                                 .line_height(px(m.dialog_message_line))
-                                .child(format!("Select shortcut for '{}':", self.action_title)),
+                                .overflow_hidden()
+                                .tooltip(Tooltip::text(prompt.clone()))
+                                .child(crate::label::fitted(prompt).middle()),
                         )
                         .child(
                             div()
                                 .mt(px(m.dialog_title_gap))
+                                .flex_shrink_0()
                                 .h(px(m.settings_field_height))
-                                .px(px(m.settings_control_pad_x))
+                                .pl(px(m.settings_control_pad_x))
+                                .pr(px((m.settings_field_height - m.button_height) / 2.))
+                                .gap(px(m.settings_control_pad_x))
                                 .flex()
                                 .items_center()
                                 .when(!tui, |d| d.rounded(px(m.input_radius)))
@@ -267,16 +411,39 @@ impl Render for ShortcutDialog {
                                 } else {
                                     theme.text_tertiary
                                 })
-                                .child(recorded),
+                                .child(
+                                    div()
+                                        .id("shortcut-value")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .tooltip(Tooltip::text(recorded.clone()))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.recorder.at = Stop::Field;
+                                            cx.notify();
+                                        }))
+                                        .child(crate::label::fitted(recorded).middle()),
+                                )
+                                .child(self.keyboard_button(&theme, &m, tui, cx)),
                         )
                         .children(conflict.map(|line| {
-                            div()
+                            let list = crate::label::wrapped(line, None)
+                                .id("shortcut-conflicts")
+                                .pr(px(m.menu_scrollbar_inset + m.menu_scrollbar_thumb))
+                                .line_height(px(m.dialog_message_line))
+                                .text_color(theme.text_secondary);
+                            crate::scrollbar::scrolling_list(list, &self.scroll)
                                 .mt(px(m.dialog_title_gap))
-                                .text_color(theme.text_secondary)
-                                .child(line)
+                                .child(crate::scrollbar::menu_scrollbar(
+                                    "shortcut-scroll",
+                                    &self.scroll,
+                                    &theme,
+                                    &m,
+                                ))
                         }))
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .mt(px(m.dialog_buttons_gap))
                                 .flex()
                                 .justify_end()
@@ -292,6 +459,62 @@ impl Render for ShortcutDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_skips_a_disabled_save_and_escape_cancels_from_every_button() {
+        let now = Instant::now();
+        let mut r = Recorder::default();
+        assert_eq!(r.press("enter", now), None);
+        for at in [Stop::Keyboard, Stop::Cancel, Stop::Field] {
+            r.press("tab", now);
+            assert_eq!(r.at, at);
+            assert_eq!(r.press("escape", now), Some(ShortcutEvent::Cancel));
+        }
+        assert_eq!(r.chord(), None);
+        r.press("f7", now);
+        r.press("shift-tab", now);
+        assert_eq!(r.at, Stop::Save);
+        assert_eq!(r.press("escape", now), Some(ShortcutEvent::Cancel));
+        assert_eq!(
+            r.press("space", now),
+            Some(ShortcutEvent::Save("f7".into()))
+        );
+        r.press("left", now);
+        assert_eq!(r.press("enter", now), Some(ShortcutEvent::Cancel));
+    }
+
+    #[test]
+    fn the_keyboard_button_accepts_one_dialog_key_even_after_a_pause() {
+        let now = Instant::now();
+        for (key, name) in [
+            ("escape", "escape"),
+            ("enter", "return"),
+            ("tab", "tab"),
+            ("shift-tab", "shift-tab"),
+        ] {
+            let mut r = Recorder::default();
+            r.press("f8", now);
+            r.press("tab", now);
+            r.press("space", now);
+            let later = now + Duration::from_secs(2);
+            assert_eq!(r.press(key, later), None);
+            assert_eq!(
+                r.press("enter", later),
+                Some(ShortcutEvent::Save(format!("f8 {name}")))
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_sequences_expire_and_modified_dialog_keys_still_record() {
+        let now = Instant::now();
+        let mut r = Recorder::default();
+        r.press("space", now);
+        r.press("shift-enter", now + Duration::from_millis(300));
+        assert_eq!(r.chord().as_deref(), Some("space shift-return"));
+        r.press("left", now + Duration::from_millis(800));
+        assert_eq!(r.chord().as_deref(), Some("left"));
+    }
 
     fn row(id: &'static str, title: &str, chords: &[&str]) -> Row {
         Row {
