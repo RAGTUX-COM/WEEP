@@ -35,7 +35,6 @@ impl GrepQuery {
         if binary(text.as_bytes()) {
             return None;
         }
-        // The editor normalizes CRLF on load. A closed file is edited as is.
         let windows;
         let replacement = if replacement.contains('\n') && text.contains("\r\n") {
             windows = replacement.replace("\r\n", "\n").replace('\n', "\r\n");

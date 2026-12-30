@@ -14,8 +14,6 @@ impl AmendCards {
         for &ix in &self.indices {
             let entry = &self.diff.entries[ix];
             let mut source = DiffSource::file(root, &entry.path);
-            // Never reuse a previous working card's expanded state or cached
-            // rows for the committed version of the same path.
             source.key = format!(
                 "{}:{}",
                 self.diff.target_id.as_deref().unwrap_or_default(),

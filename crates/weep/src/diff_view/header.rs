@@ -156,7 +156,6 @@ pub(super) fn pinned(
         .child(header)
         .child(div().h(px(m.diff_strip)).bg(theme.background_secondary));
 
-    // Position the same controls for painting and hit testing, above the scrolling lines.
     card.relative().pt(height).child(
         canvas(
             move |bounds, window, cx| {

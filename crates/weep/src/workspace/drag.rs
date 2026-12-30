@@ -1153,7 +1153,6 @@ impl Workspace {
             }
             self.remove_tab(p, ix, cx);
         }
-        // Only the new window may autosave text that moved there with its last view.
         self.prune_discarding(&moved, cx);
         if tiling::torn_closes(self.every_tab().count()) {
             // As the close button: what else the window holds is asked about.
@@ -1565,8 +1564,6 @@ impl Workspace {
     /// one, a docked editor tab holding it is the active tab, and the tools
     /// among the editor's tabs carry their current names.
     pub(super) fn sync_islands(&mut self, window: &Window, cx: &App) {
-        // A popup can have focus outside every island. Keep its source as
-        // long as that tab is still on screen.
         if let Some(p) = self
             .panes
             .iter()

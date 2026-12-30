@@ -43,7 +43,6 @@ impl Selection {
         let mut members = Vec::new();
         let mut lead = None;
         for (ix, row) in rows.iter().enumerate() {
-            // A drop can join the folder and its only child into one compact row.
             if row
                 .path
                 .ancestors()
@@ -102,8 +101,6 @@ impl Selection {
             .chain(&saved.members)
             .find_map(hidden)
         {
-            // A second selected path may have disappeared from an open
-            // folder. Never revive that one if a file takes its old name.
             let saved = saved.map(|t| visible(t).or_else(|| hidden(t)).map(|_| t.clone()));
             *folded = Some(Folded { saved, parent });
         }

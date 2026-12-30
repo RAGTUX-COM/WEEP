@@ -260,7 +260,6 @@ struct EditorRow {
 
 impl EditorRow {
     fn layout(room: f32, m: &Metrics, preview: bool, multiple: bool, overflow: bool) -> Self {
-        // Keep five em of filename between the icon and the close button.
         let tab = 2. * (m.editor_tab_border + m.icon_size)
             + m.editor_tab_pad_left
             + m.editor_tab_pad_right

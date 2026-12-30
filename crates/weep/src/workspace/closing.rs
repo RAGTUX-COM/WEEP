@@ -1408,7 +1408,6 @@ mod tests {
         let close = Close::new(&open, vec![1, 2, 3]);
         let discard = |tabs: &[OpenTab<u32>]| would_lose(tabs, &close.to_close(tabs));
         assert_eq!(discard(&open), [10, 20]);
-        // A new split still shows 20 and 30 was edited while the prompt was up.
         let now = [
             open[0],
             open[1],

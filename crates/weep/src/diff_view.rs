@@ -607,8 +607,6 @@ impl DocTexts {
         }
     }
 
-    // An ordinal by itself is not a stable identity: typing a line above
-    // a selected change can make Revert point at a different change.
     fn remember(&mut self, ix: usize, key: &str, texts: (String, String), same_ranges: bool) {
         if !same_ranges || self.shown.get(key) != Some(&texts) {
             self.forget(ix, key);
@@ -740,8 +738,6 @@ impl DiffView {
             return;
         };
         if let Some(ix) = cards.bind_history_file(then, now) {
-            // F4 and the pencil send the historical path. The file can
-            // still be edited even if that name no longer exists on disk.
             self.sources[ix].path = Some(then.to_owned());
             cx.notify();
         }
@@ -832,8 +828,6 @@ impl DiffView {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        // A path may have become a conflict, a rename or a replacement.
-        // Such a read belongs to the old card, even if its key still exists.
         let prior: HashMap<_, _> = self
             .sources
             .iter()
@@ -1428,8 +1422,6 @@ impl DiffView {
 }
 
 fn line_spans(line: &Line, spans: &[Span]) -> Vec<(std::ops::Range<usize>, &'static str)> {
-    // Highlighter resolves nested captures to ordered, disjoint spans.
-    // Seek by end so a comment starting on an earlier line is included.
     let first = spans.partition_point(|s| s.range.end <= line.start);
     spans[first..]
         .iter()

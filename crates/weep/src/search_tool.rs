@@ -162,7 +162,6 @@ impl SearchTool {
             .detach();
         cx.subscribe(&scope, Self::on_filter_input).detach();
         cx.subscribe(&mask, Self::on_filter_input).detach();
-        // A wheel scroll may hide a field that still accepts input.
         for field in [&query, &replace, &scope, &mask] {
             cx.subscribe_in(field, window, |_, field, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Changed)
@@ -1206,10 +1205,7 @@ impl Render for SearchTool {
         })
         .size_full();
         let empty = self.empty_text(cx);
-        // Keep a file name and its first hit visible as the replacement
-        // grows. Even a shallow panel leaves room for one focused field.
         let field = m.search_filter_height.max(m.search_query_height) + 2. * m.focus_outline;
-        // Extend the scroll clip into the gap below the tabs without moving the query.
         let margin = m.search_tool_top - m.focus_outline;
         let space = f32::from(self.size.get().height) - field - margin - m.search_results_top;
         let results = space.clamp(m.search_result_row, 2. * m.search_result_row);

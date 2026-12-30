@@ -95,8 +95,6 @@ impl Workspace {
                 .into_iter()
                 .collect();
         if let Some(MenuEntry::Item(item)) = entries.first_mut() {
-            // A preview can replace the menu's old focus target. Like
-            // "New Branch from…", open the prompt in this workspace directly.
             let current = rows
                 .iter()
                 .find(|row| row.current)

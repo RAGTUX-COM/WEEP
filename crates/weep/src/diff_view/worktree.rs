@@ -100,7 +100,6 @@ impl DiffView {
         let cards = self.revision.as_ref().unwrap();
         let mut reload = Vec::new();
         for (ix, (source, entry)) in self.sources.iter_mut().zip(&cards.diff.entries).enumerate() {
-            // The first scan can finish after File History bound a new name.
             source.path = (cards.disk[ix].is_some()
                 || cards.history_files.contains_key(&entry.path))
             .then(|| entry.path.clone());

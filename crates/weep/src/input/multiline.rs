@@ -169,7 +169,6 @@ pub(super) struct Multiline {
     height: Pixels,
     extent: Pixels,
     preferred_x: Option<Pixels>,
-    // At a soft break the same byte can be the end or the start of a row.
     pub(super) upstream: bool,
     reveal: bool,
 }
@@ -348,7 +347,6 @@ impl TextInput {
         };
         let count = state.rows.len();
         if hint {
-            // End and Down must never place a caret inside the placeholder.
             if let Some(row) = state.rows.first_mut() {
                 row.bytes = 0..0;
             }

@@ -61,7 +61,6 @@ impl EditorView {
                 let back = key.key == "up" || mods.shift;
                 let step = if back { CHOICES.len() - 1 } else { 1 };
                 actions.selected = (actions.selected + step) % CHOICES.len();
-                // The first child holds the file size and warning.
                 actions.scroll.scroll_to_item(actions.selected + 1);
                 cx.notify();
             }

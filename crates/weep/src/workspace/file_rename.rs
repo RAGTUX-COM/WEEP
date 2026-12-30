@@ -68,7 +68,6 @@ pub(super) fn rename<'a>(
         return Ok(to);
     }
     let name = to.file_name().unwrap_or_default().to_string_lossy();
-    // Only this workspace's exact paths follow the move.
     let unchanged = local.into_iter().filter(|path| !path.starts_with(from));
     for path in unchanged.chain(elsewhere) {
         if path.ancestors().any(|entry| same_entry(entry, &to)) {

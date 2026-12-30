@@ -133,8 +133,6 @@ impl GitTool {
 
     fn write_next(&mut self, repo: Repo, cx: &mut Context<Self>) {
         let Some(edit) = self.writes.pending.front().cloned() else {
-            // A card can outlive the snapshot it displayed, including on
-            // an error. Read the actual disk and index after the last edit.
             cx.emit(GitToolEvent::IndexChanged);
             cx.notify();
             return;

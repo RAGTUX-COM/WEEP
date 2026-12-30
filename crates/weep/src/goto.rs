@@ -1602,7 +1602,6 @@ impl GotoPanel {
     }
 
     pub fn refresh(&mut self, open_document: OpenDocument, cx: &mut Context<Self>) {
-        // Replace may have opened a new buffer since the popup was created.
         self.open_document = open_document;
         if self.mode == GotoMode::TextSearch {
             if self.search.resume.is_none() {
@@ -2480,8 +2479,6 @@ impl Render for GotoPanel {
             0.
         };
         let min_height = min_rows + buttons;
-        // Even when the tabs have to scroll away, leave the query and a
-        // result together on screen.
         let fields = list_top - m.goto_tab_top - m.goto_tab_height;
         let edge =
             ((viewport.height - px(fields + m.goto_row_pitch + 2.)) / 2.).clamp(px(0.), margin);
@@ -2536,7 +2533,6 @@ impl Render for GotoPanel {
         } else {
             (rows_height.min((available - m.goto_bottom_pad).max(0.)), 0.)
         };
-        // Let the last row fade into the gap without moving the preview.
         let fade_space = if self.mode == GotoMode::TextSearch && preview_height > 0. {
             m.goto_block_gap / 2.
         } else {

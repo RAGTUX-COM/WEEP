@@ -79,8 +79,6 @@ fn settings_for(root: &Path, cx: &App) -> (Option<Vec<String>>, ScanOptions) {
     (settings.weep_todo_patterns(), options)
 }
 
-// The built-in patterns include the rest of the comment. Select just
-// the marker so a long task opens at its beginning. Custom matches are exact.
 fn mark_tasks<'a>(files: impl IntoIterator<Item = &'a mut FileMatches>, defaults: bool) {
     if !defaults {
         return;

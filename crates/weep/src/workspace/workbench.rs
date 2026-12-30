@@ -1092,7 +1092,6 @@ impl Workspace {
         self.show_diff_tab(view, false, cx);
     }
 
-    // A preview must leave its list visible. Enter can replace the list.
     pub(super) fn can_show_from(&self, preview_from: Option<ToolTab>, target: usize) -> bool {
         let Some(tab) = preview_from else {
             return true;
@@ -2969,8 +2968,6 @@ impl Workspace {
         place: impl FnOnce(&mut EditorView, &mut Context<EditorView>),
     ) {
         let handle = if split {
-            // A preview of this file may already be visible. Place the caret
-            // in the new view, not the first tab showing the document.
             self.document_for(path, cx).map(|doc| {
                 let editor = self.new_editor(doc, cx);
                 self.active_pane =

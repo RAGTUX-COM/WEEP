@@ -379,7 +379,6 @@ impl GrepQuery {
                 return None;
             }
             let line = raw.strip_suffix('\r').unwrap_or(raw);
-            // Look one match ahead: exactly filling a page isn't truncation.
             let mut ranges = self.find_up_to(line, remaining.saturating_add(1));
             let more = ranges.len() > *remaining;
             ranges.truncate(*remaining);
@@ -676,7 +675,6 @@ mod tests {
         assert_eq!(edit.end(), (1, 19));
         let next = listed(&g, "first\n🟣 ripe pear pear\r\nlast");
         let (row, byte) = hits.to_replace_one(0, "ripe p$1").unwrap().end();
-        // Both "pe" in "ripe" and the first "pear" are in the insertion.
         assert_eq!(next.index_from(&edit.path, row, byte), Some(2));
         assert_eq!(next.index_from(&edit.path, 2, 0), None);
         assert_eq!(edit.range_in("a\n🟣 pear pear\n"), Some(9..13));

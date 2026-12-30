@@ -1,8 +1,6 @@
 use super::{DiffRow, Line, LineOp, RowLook, Tone};
 use LineOp::*;
 
-// The ranges used for staging and Revert already include the editor's last line.
-// Pair that line separately so it can't turn a pure insertion into a replacement.
 pub(super) fn align(
     ops: &mut Vec<LineOp>,
     mut end: Option<LineOp>,

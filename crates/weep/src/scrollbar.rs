@@ -178,8 +178,6 @@ fn edge_fades(
     })
 }
 
-// A keyboard jump puts the selected row flush against either edge. Let
-// the gradient reach it only once the user scrolls part of it out of view.
 fn fade_heights(
     list: Bounds<Pixels>,
     offset: Pixels,

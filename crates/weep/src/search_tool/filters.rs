@@ -18,7 +18,6 @@ impl SearchTool {
             self.filter_return = window.focused(cx);
             self.step_filter(true, window, cx);
         } else {
-            // Toggling Scope or File Mask may have removed the focused field.
             self.filter_return
                 .take()
                 .filter(|handle| self.focus_stops(cx).contains(handle))

@@ -146,7 +146,6 @@ impl Workspace {
         };
         self.begin_revision(cx);
         if history {
-            // Keep the list at its page height while Git reads the files.
             self.history_tool
                 .update(cx, |t, cx| t.show_commit(&key.id, cx));
         }

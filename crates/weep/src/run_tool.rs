@@ -1591,7 +1591,6 @@ impl RunHeader {
         } else {
             0.
         };
-        // The buttons may already take part of the gap below the first command.
         if ix == 1 && after_command {
             (m.run_tool_command_top + line + gap - self.height).max(0.)
         } else {
@@ -1742,7 +1741,6 @@ impl RunView {
                 .flex_shrink_0()
                 .into_any_element()
         };
-        // If a fixed header would leave less than one line, scroll it with the output.
         let mut body = Vec::new();
         let pinned = if head.inline {
             body.push(header.into_any_element());

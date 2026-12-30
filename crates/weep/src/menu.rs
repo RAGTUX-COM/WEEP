@@ -1242,7 +1242,6 @@ impl ContextMenu {
                 - self.row_inset(m);
             Some((menu.laid, offset))
         });
-        // Amend changes both the field height and the Commit label width.
         let origin = self.origin.point();
         let mut position = self
             .options

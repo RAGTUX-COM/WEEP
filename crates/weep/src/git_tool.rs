@@ -1616,8 +1616,6 @@ fn git_panel(theme: &Theme) -> gpui::Div {
         .map(|d| theme.ui_text(d))
 }
 
-// Split the available height between whole sections. A multiline message
-// or error shortens its list without pushing the other section down.
 fn git_section(id: &'static str, outline: f32) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -1625,7 +1623,6 @@ fn git_section(id: &'static str, outline: f32) -> gpui::Stateful<gpui::Div> {
         .min_h_0()
         .flex()
         .flex_col()
-        // Let the first field's focus ring extend above the scroll viewport.
         .pt(px(outline))
         .mt(px(-outline))
         .overflow_y_scroll()
@@ -2173,7 +2170,6 @@ impl GitTool {
                     .items_center()
                     .gap(px(layout.actions.gap))
                     .when(steps.is_empty(), |d| {
-                        // Keep both states the same width when the stroke grows.
                         let pad = px(m.text_button_pad_x);
                         if !can_commit {
                             return d.child(
@@ -2382,7 +2378,6 @@ fn remember_scope(recent: &mut Vec<Option<PathBuf>>, scope: Option<PathBuf>) {
     recent.retain(|s| *s != scope);
     recent.insert(0, scope);
     if recent.len() > 10 {
-        // The root is the only way to clear the path filter.
         if let Some(oldest) = recent.iter().rposition(Option::is_some) {
             recent.remove(oldest);
         }
@@ -2791,7 +2786,6 @@ impl crate::list::ListKeys for HistoryTool {
         self.open_selected(true, cx);
     }
     fn list_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Space belongs to a multi-word query while the search field has focus.
         if self.search.read(cx).is_focused(window) {
             cx.propagate();
         } else {

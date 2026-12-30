@@ -383,7 +383,6 @@ impl Element for Fitted {
                 room,
                 layout.font_size / 2.,
             );
-            // Avoid leaving part of a wide letter at either edge.
             let shift = match line.index_for_x(shift) {
                 Some(i) if line.x_for_index(i) < shift => line.x_for_index(i + 1),
                 _ => shift,

@@ -263,8 +263,6 @@ impl BranchAnchor {
             .get()
             .unwrap_or_else(|| window.viewport_size().width / 2.);
         if Skin::current(cx) == Skin::Tui {
-            // TUI menus round down to whole cells. Use the first cell's
-            // centre so snapping the marker to pixels can't lose a column.
             let cell = skin::Cell::current(cx);
             gpui::point(x + px(cell.w / 2.), tui_height(window, cx))
         } else {

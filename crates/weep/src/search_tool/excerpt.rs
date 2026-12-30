@@ -33,7 +33,6 @@ impl UniformListDecoration for StickyFile {
         if bounds.size.height < height * 2. || -offset.y <= height * ix {
             return div().into_any_element();
         }
-        // The next file pushes this header out as it reaches the top.
         let top = if matches!(
             panel.tree.rows.get(first + 1),
             Some(ResultRow::Source { .. })

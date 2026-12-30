@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-// A selection can contain a folder and one or more of its children.
 pub(super) fn roots(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths.sort();
     paths.dedup_by(|path, parent| path.starts_with(parent));

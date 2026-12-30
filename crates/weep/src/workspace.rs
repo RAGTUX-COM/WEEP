@@ -2278,7 +2278,6 @@ impl Workspace {
         self.show_path(path, false, None, cx)
     }
 
-    // Focus can still belong to the previous tab until the next frame.
     fn show_path(
         &mut self,
         path: &Path,
@@ -2443,7 +2442,6 @@ impl Workspace {
         let window = self.window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                // A click outside the popup may already have focused another tool.
                 if closed.contains_focused(window, cx) {
                     target.focus(window, cx);
                 }
@@ -6955,7 +6953,6 @@ impl Workspace {
         let m = self.panel_metrics(window, status_bar, cx);
         let tree = self.splits.clone();
         let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
-        // Share the row so either sidebar can give up space before a tool goes offscreen.
         let centre = div()
             .flex_1()
             .min_w(px(m.editor_min_width))

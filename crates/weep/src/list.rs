@@ -508,7 +508,6 @@ fn moved<T: ListKeys>(
         _ if times > 1 => (PAGE, this.list_page_items(mv, times, cx)),
         _ => (PAGE, times),
     };
-    // Moving the cursor can open a preview. Visit only the final row.
     if let Some(to) = (0..times).fold(at, |at, _| this.list_step(at, len, mv, page)) {
         this.list_set_cursor(to, window, cx);
     }

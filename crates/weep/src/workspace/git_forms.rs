@@ -227,8 +227,6 @@ impl ChipRows {
                         let path = root.join(label.trim_end_matches('/'));
                         let folder = label.ends_with('/');
                         let row = scope_row(&tool, label, Some(path));
-                        // Enter on a directory must not choose a recent
-                        // file inside it that also matched the text.
                         if folder {
                             entries.insert(0, row);
                         } else {

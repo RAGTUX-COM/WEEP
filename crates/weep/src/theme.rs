@@ -3258,8 +3258,6 @@ impl Metrics {
         let border = f32::from(border);
         let inner = height - 2. * border;
         let width = inner.min(self.search_query_height - border);
-        // The popup has taller hit targets. Keep the fill square and give
-        // its trailing edge the same space as the top and bottom.
         let extra = inner - width;
         let inset = self.search_tool_button_inset.max(extra);
         QueryButtons {
@@ -3422,7 +3420,6 @@ impl Metrics {
         self.history_commit_dot = snap(self.history_commit_dot);
         self.history_rail = snap(self.history_rail);
         self.history_dot_y = snap(self.history_dot_y);
-        // Share an odd pixel between the two spaces around the filter row.
         let filter_space = snap(self.history_filter_gap + self.history_rows_gap);
         self.history_filter_gap = snap(self.history_filter_gap);
         self.history_rows_gap = filter_space - self.history_filter_gap;
@@ -3442,8 +3439,6 @@ impl Metrics {
         self.git_publish_pad = snap(self.git_publish_pad);
         self.git_publish_gap = snap(self.git_publish_gap);
         self.git_checkbox_right = snap(self.git_checkbox_right);
-        // Snap the pitch so closing a long list does not accumulate a
-        // fractional row offset. The strip and margins are separate boxes.
         self.diff_card_inset = snap(self.diff_card_inset);
         self.diff_card_header = snap(self.diff_card_header);
         self.diff_collapsed_row = snap(self.diff_collapsed_row);

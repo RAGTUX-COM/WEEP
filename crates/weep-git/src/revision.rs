@@ -3,7 +3,6 @@ use anyhow::{ensure, Context, Result};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-// The same large-file threshold as weep-search, per side.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 fn full_branch_ref(name: &str) -> bool {

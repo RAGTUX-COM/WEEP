@@ -1762,7 +1762,6 @@ impl FileTree {
             .w_full()
             .cursor_pointer()
             .when(not_renaming, |d| {
-                // Starting a drag must neither collapse a multi-selection nor open a preview.
                 d.on_click({
                     let entity = entity.clone();
                     move |event, window, cx| {

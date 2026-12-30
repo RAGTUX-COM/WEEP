@@ -161,8 +161,6 @@ impl Tree {
             Location::Hit { path, row, start } => (path, row, Some(start)),
         };
         let target = files.iter().position(|f| f.path == path)?;
-        // An edit may remove the current hit. Prefer a neighbour
-        // on the same line, then the nearest line of this file.
         self.rows
             .iter()
             .enumerate()

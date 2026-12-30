@@ -70,7 +70,6 @@ pub(super) fn file_caption(entry: &StatusEntry, theme: &Theme, m: &Metrics) -> g
         }))
 }
 
-// Discarding an untracked file is an explicit context-menu action.
 pub(crate) fn show_revert(entry: &StatusEntry) -> bool {
     entry.status != Status::Untracked && entry.revert_blocker().is_none()
 }

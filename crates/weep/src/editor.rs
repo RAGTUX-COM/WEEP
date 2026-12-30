@@ -3145,7 +3145,6 @@ impl EditorView {
         } else {
             (px(0.), px(0.))
         };
-        // A code lens can share the viewport only if its code still fits.
         let top = top.max(bottom - (height - covered).max(lh));
         if top < self.scroll_y + covered + above {
             self.scroll_y = (top - covered - above).max(self.min_scroll_y());
@@ -4855,7 +4854,6 @@ impl EditorView {
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         self.hide_problem_hover();
         if self.embed.is_some() && self.read_only && self.tm.cell.is_none() {
-            // The host has already applied wheel sensitivity and smoothing.
             let step = if cfg!(target_os = "windows") {
                 px(crate::theme::metrics::GIT_WHEEL_LINE)
             } else {
@@ -7501,7 +7499,6 @@ impl Element for EditorElement {
                     boxes.push((range, BoxKind::Tag));
                 }
             }
-            // In Goto the word under the caret lies over the single search hit.
             if goto_preview {
                 if let Some(matches) = search.take() {
                     boxes.extend(matches.iter().map(|m| (m.clone(), BoxKind::SearchMatch)));
@@ -8143,8 +8140,6 @@ impl Element for EditorElement {
             // Sticky lines: the heads of the blocks enclosing the first visible row.
             if options.sticky_lines && first_display > 0 {
                 let (head_row, limit) = if goto_preview {
-                    // A pinned header replaces the first row. Keep it only
-                    // while its block still contains the row below.
                     let target = map.top(map.display_row(cursor.row, cursor.column)) - scroll_y;
                     (
                         map.at(first_display + 1).0,

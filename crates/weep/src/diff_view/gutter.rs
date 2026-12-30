@@ -244,7 +244,6 @@ impl<'a> Marks<'a> {
                     },
                 });
             }
-            // A deletion after the last line may have no following cell.
             return (final_row && range.is_empty() && range.start == self.next).then_some(Marker {
                 edit,
                 style: Mark::Deletion { after: true },
