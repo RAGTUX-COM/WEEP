@@ -558,7 +558,7 @@ fn fit_panels(
         (available / required).clamp(0., 1.)
     };
     let [left, bottom, right] = shown;
-    let width = f32::from(viewport.width) - m.island_margin - m.island_margin_right;
+    let width = f32::from(viewport.width) - 2. * m.outer_margin;
     let height = f32::from(viewport.height)
         - m.toolbar_height
         - if status { m.status_bar_height } else { 0. };
@@ -601,7 +601,7 @@ mod panel_toggle_tests {
                             0.
                         }
                     };
-                    let space = width - m.island_margin - m.island_margin_right;
+                    let space = width - 2. * m.outer_margin;
                     assert!(side(left) + m.editor_min_width + side(right) <= space + 0.01);
                     let height = 499. - m.toolbar_height - m.status_bar_height;
                     let lower = if bottom > 0. {
@@ -3936,11 +3936,11 @@ impl Workspace {
         let half = m.island_margin / 2.;
         let (size, min) = match side {
             Side::Left => (
-                f32::from(pointer.x) - half - m.island_margin,
+                f32::from(pointer.x) - half - m.outer_margin,
                 m.panel_min_width,
             ),
             Side::Right => (
-                f32::from(viewport.width) - m.island_margin_right - (f32::from(pointer.x) + half),
+                f32::from(viewport.width) - m.outer_margin - (f32::from(pointer.x) + half),
                 m.panel_min_width,
             ),
             Side::Bottom => (
@@ -5904,8 +5904,8 @@ impl Workspace {
             // then stretches.
             .occlude()
             .map(|d| match side {
-                Side::Left => d.left_0().top_0().bottom_0().w(px(m.island_margin)),
-                Side::Right => d.right_0().top_0().bottom_0().w(px(m.island_margin_right)),
+                Side::Left => d.left_0().top_0().bottom_0().w(px(m.outer_margin)),
+                Side::Right => d.right_0().top_0().bottom_0().w(px(m.outer_margin)),
                 Side::Bottom => d
                     .left_0()
                     .right_0()
@@ -6993,8 +6993,7 @@ impl Workspace {
             .min_h_0()
             .flex()
             .flex_col()
-            .pl(px(m.island_margin))
-            .pr(px(m.island_margin_right))
+            .px(px(m.outer_margin))
             .relative()
             .child(middle)
             // A closed panel is pulled open from its edge of the window.

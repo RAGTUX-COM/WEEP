@@ -181,9 +181,6 @@ pub mod metrics {
     /// (estimate: Fleet opens a closed panel by a drag from the window's edge,
     /// user report 2026-12-08; the strip's depth is unmeasured).
     pub const PANEL_EDGE_GRIP: f32 = 4.;
-    /// Windows at 150% display scaling (batches 1 and 3): the right island
-    /// ends at 1274 in a 1280 window. At native DPI both margins match.
-    pub const ISLAND_MARGIN_RIGHT: f32 = 6.;
     pub const ISLAND_RADIUS: f32 = 8.;
     /// Fleet's Files island in a fresh 1280 × 800 window (Windows probe, batch 1).
     pub const LEFT_PANEL_WIDTH: f32 = 360.;
@@ -2255,9 +2252,9 @@ scaled_metrics!(
     title_branch_icon_gap = TITLE_BRANCH_ICON_GAP,
     workspace_name_pad = WORKSPACE_NAME_PAD,
     island_margin = ISLAND_MARGIN,
+    outer_margin = ISLAND_MARGIN,
     resize_line = RESIZE_LINE,
     junction_reach = JUNCTION_REACH,
-    island_margin_right = ISLAND_MARGIN_RIGHT,
     panel_edge_grip = PANEL_EDGE_GRIP,
     island_radius = ISLAND_RADIUS,
     left_panel_width = LEFT_PANEL_WIDTH,
@@ -3461,9 +3458,7 @@ impl Metrics {
         self.diff_word_radius = snap(self.diff_word_radius);
         self.diff_word_corner = (self.diff_word_corner * scale).round_ties_even() / scale;
         self.diff_old_gutter = snap(self.diff_old_gutter);
-        if scale == 1. {
-            self.island_margin_right = snap(self.island_margin);
-        }
+        self.outer_margin = snap(self.island_margin);
         self.control_border = self.control_border_at(scale);
         self.git_chip_pad_x = (snap(self.git_chip_pad_x) - self.control_border).max(0.);
         self.input_focus_border = self.control_border;
@@ -5222,14 +5217,15 @@ mod tests {
     }
 
     #[test]
-    fn island_edges_use_the_current_displays_metrics() {
-        let m = Metrics::at(1.1);
-        assert_eq!(m.snap_controls(1.).island_margin_right, 9.);
-        assert_eq!(
-            m.snap_controls(1.5).island_margin_right,
-            m.island_margin_right
-        );
-        assert_eq!(m.snap_controls(1.).island_margin_right, 9.);
+    fn both_outer_edges_keep_the_same_logical_inset_on_each_display() {
+        for zoom in [0.8, 1., 1.1, 1.2, 1.55, 2.] {
+            let raw = Metrics::at(zoom);
+            for scale in [1., 1.25, 1.5, 1.75, 2., 2.5] {
+                let m = raw.snap_controls(scale);
+                assert_eq!(m.outer_margin, (8. * zoom * scale).round() / scale);
+                assert_eq!(m.island_margin, 8. * zoom);
+            }
+        }
     }
 
     #[test]

@@ -9274,3 +9274,16 @@ sits one pitch to the right of that interval's midpoint. This is the
 earlier Windows fit expressed relative to the toggle. The tests cover
 the system lights in and out of full screen, and check the title's
 hover area against both button groups from 80% to 200% zoom.
+
+### Outer panel margins, 30 December 2026
+
+At 100% display scaling the Windows probes show 8 logical px on both
+sides of the workspace. The earlier 6 px right edge at 150% display
+scaling produced a second layout on high-density screens. Use 8 px
+times the editor zoom, rounded once at the current display scale, at
+both edges. The start page and the resize hit targets use that same
+inset. Interior gaps still follow the panel animation.
+
+At 100% display scaling the before and after PNGs are identical for
+Files and Show Diff at 100% zoom, Git at 110%, and Files at 120% in
+dark and 150% in light. Tests cover six display scales, 1× to 2.5×.
