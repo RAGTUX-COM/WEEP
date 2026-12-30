@@ -34,6 +34,7 @@ use crate::database_store::{
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
+use crate::label::fitted;
 use crate::menu::MenuEntry;
 use crate::rust_tools::{ToolEvent, ToolShell};
 use crate::scrollbar::scrollbar;
@@ -1926,7 +1927,6 @@ impl DatabaseTool {
     }
 }
 
-/// The chars from which a note gets a tooltip with the whole of it.
 const LONG_NOTE: usize = 24;
 
 fn tone_colors(row: &Row, selected: bool, focused: bool, theme: &Theme) -> (Hsla, Hsla) {
@@ -2018,10 +2018,9 @@ fn fleet_row(
     });
     let (click, menu) = (entity.clone(), entity.clone());
     let (click_row, menu_row) = (row.clone(), row.clone());
-    // The whole of a note the row may cut: an error, a long definition.
     let tip = row.tip.clone().or_else(|| {
-        (row.tone == Tone::Error || row.note.chars().count() > LONG_NOTE)
-            .then(|| format!("{} {}", row.label, row.note))
+        (row.tone == Tone::Error || row.name.is_some() || row.note.chars().count() > LONG_NOTE)
+            .then(|| format!("{} {}", row.label, row.note).trim_end().to_owned())
     });
     div()
         .id(ElementId::NamedInteger("database-row".into(), ix as u64))
@@ -2061,19 +2060,22 @@ fn fleet_row(
                 .when(row.mark != Mark::None, |d| d.child(boxed(mark)))
                 .child(
                     div()
-                        .flex_shrink_0()
-                        .text_color(label_color)
-                        .child(SharedString::from(row.label.clone())),
-                )
-                .child(
-                    div()
-                        .ml(px(m.tree_icon_gap))
                         .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .text_color(note_color)
-                        .child(SharedString::from(row.note.clone())),
+                        .overflow_hidden()
+                        .text_color(label_color)
+                        .child(fitted(row.label.clone()).middle()),
                 )
+                .when(!row.note.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .ml(px(m.tree_icon_gap))
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_color(note_color)
+                            .child(SharedString::from(row.note.clone())),
+                    )
+                })
                 .children(quick),
         )
         .into_any_element()
