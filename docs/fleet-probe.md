@@ -9154,3 +9154,19 @@ drops from 139 at y=490 to 43 at y=499. The background reads 38. This
 gives a fade of about 16 logical px. In WEEP press Page Down then Down.
 At the bottom edge the selected row keeps its text and blue background
 at full strength.
+
+### Run tab in narrow splits, 30 December 2026
+
+Fleet 1.48 lets a long command peek out past Rerun (see `margs` above).
+WEEP now reserves the button group and one `RUN_TOOL_PAD_X` between it
+and the command. Hover to read a clipped command. The first command
+stays put when a full line of output fits underneath. In a shorter
+panel it scrolls with the output. These are WEEP layout choices using
+the existing Run dimensions.
+
+At 155% in a 995 × 645 window with both side panels open, the Run
+panel was 301 px wide. After a Rust program printed 60,000 numbered
+lines, the last one and the exit code were visible together. Scrolling
+back to line 83 before a second batch arrived kept that line in place.
+Stop showed `stopped`. A program that exited with status 19 showed
+`exit 19` and an error badge.
