@@ -1449,6 +1449,34 @@ impl DebugTool {
         cx.emit(DebugViewEvent::menu(at, entries));
     }
 
+    fn watch_variable(
+        &mut self,
+        session: &Entity<DebugSession>,
+        expression: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.follow.session.as_ref() != Some(session) {
+            return;
+        }
+        let expression = expression.trim();
+        if !session
+            .read(cx)
+            .watches
+            .iter()
+            .any(|w| w.expression == expression)
+        {
+            session.update(cx, |s, cx| s.add_watch(expression.to_owned(), cx));
+        }
+        if let Some(ix) = self
+            .rows(cx)
+            .iter()
+            .position(|row| matches!(row.kind, NodeKind::Watch(_)) && row.name == expression)
+        {
+            self.part = Part::Variables;
+            self.select_part_row(ix, cx);
+        }
+    }
+
     /// The tree's right-click menu: Copy Value and Add to Watches on a
     /// variable, Edit and Delete on a watch, New Watch everywhere.
     fn row_menu(
@@ -1477,8 +1505,11 @@ impl DebugTool {
                 NodeKind::Variable => {
                     if let Some(expression) = row.expression.clone() {
                         let session = session.clone();
+                        let tool = weak.clone();
                         entries.push(MenuEntry::custom("Add to Watches", move |_, cx| {
-                            session.update(cx, |s, cx| s.add_watch(expression.clone(), cx));
+                            let _ = tool.update(cx, |this, cx| {
+                                this.watch_variable(&session, &expression, cx)
+                            });
                         }));
                     }
                     m9_entries(row, &session, &mut entries, cx);
