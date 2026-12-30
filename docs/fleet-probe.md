@@ -1152,6 +1152,13 @@ eval.rs`). The hover value popup also fired on a word in a comment
 (`debugger` in line 1's). Fleet's Rust evaluation is unprobed (its watch step
 missed).
 
+### Debugger Console in WEEP (30 December 2026)
+
+The probe recorded the last icon on both toolbars but did not activate
+it. WEEP uses it for the Debugger Console. Both toolbars dispatch
+`debug/console/jump-to-tool` and use the same session state for Resume,
+Pause and the three steps.
+
 ## Twenty-first pass: macOS, batch 13 replayed after the corrections (2026-11-05)
 
 The corrections from the twentieth pass (commit 6f2bca7: five agents, one per

@@ -2,9 +2,8 @@
 //! "Show floating debug toolbar", off by default): while the active debug
 //! session runs (`DebugSession::running`), a strip at the top right of the active editor with
 //! Fleet's eight buttons, the Debug tool's Processes row: Resume, Pause,
-//! Restart, Stop, Step Over, Step Into, Step Out and a last one, each
-//! dispatching its `debug/*` action (the workspace routes them to the
-//! session). It has no grip: Fleet's does not move.
+//! Restart, Stop, Step Over, Step Into, Step Out and Debugger Console.
+//! It has no grip: Fleet's does not move.
 //!
 //! The panel is the workspace's one debugger overlay, drawn over the whole
 //! window: it also hosts the quick evaluate popup (`editor/debug.rs`) and
@@ -19,29 +18,20 @@
 //! `icon.primary`, a button that cannot act now in `text.disabled` (Pause
 //! while stopped). The tooltip is the pointer's, "Step Into ⌘;". The status
 //! badge moves under the panel ([`status_top_under_panel`]).
-//!
-//! The last button (a box with a short bar at its bottom left) was not
-//! hovered in batch 13, so what it does is unknown (estimate: it shows the
-//! session's output or console, the Processes row's layout toggle); it is
-//! drawn as Fleet draws it and does nothing.
 
-use crate::actions::{
-    DebugPause, DebugRestart, DebugResume, DebugStepInto, DebugStepOut, DebugStepOver, DebugStop,
-};
 use crate::assets::icon;
 use crate::attach_popup::{AttachPopup, AttachPopupEvent, OnAttach};
+use crate::debug_tool::ToolbarButton as Button;
 use crate::debugger::{DebugSession, Debugger, SessionState};
 use crate::editor::debug::{stopped_session, QuickEvaluate, QuickEvaluateEvent};
 use crate::editor::EditorView;
-use crate::keymap::{action_title, hint_for};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
-use crate::tooltip::Tooltip;
 use gpui::{
-    canvas, div, point, prelude::*, px, Action, AnyElement, App, Bounds, Context, DispatchPhase,
-    Entity, EntityId, Focusable, Global, MouseMoveEvent, Pixels, Point, Render, SharedString,
-    Subscription, Task, WeakEntity, Window,
+    canvas, div, point, prelude::*, px, AnyElement, App, Bounds, Context, DispatchPhase, Entity,
+    EntityId, Focusable, Global, MouseMoveEvent, Pixels, Point, Render, SharedString, Subscription,
+    Task, WeakEntity, Window,
 };
 use std::rc::Rc;
 use std::time::Duration;
@@ -49,135 +39,6 @@ use std::time::Duration;
 /// How long a value popup the pointer opened outlives the pointer leaving
 /// its expression (estimate: long enough to cross into the popup).
 const HOVER_CLOSE_GRACE_MS: u64 = 300;
-
-/// One of the panel's buttons, in Fleet's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Button {
-    Resume,
-    Pause,
-    Restart,
-    Stop,
-    StepOver,
-    StepInto,
-    StepOut,
-    /// The last button, unprobed: drawn, inert.
-    Output,
-}
-
-impl Button {
-    const ALL: [Button; 8] = [
-        Button::Resume,
-        Button::Pause,
-        Button::Restart,
-        Button::Stop,
-        Button::StepOver,
-        Button::StepInto,
-        Button::StepOut,
-        Button::Output,
-    ];
-
-    fn action_id(self) -> &'static str {
-        match self {
-            Button::Resume => "debug/resume",
-            Button::Pause => "debug/pause",
-            // Fleet's action list has no restart id: an element id only
-            // (`DebugRestart` is in no keymap table, so no chord).
-            Button::Restart => "debug/restart",
-            Button::Stop => "debug/stop",
-            Button::StepOver => "debug/step-over",
-            Button::StepInto => "debug/step-into",
-            Button::StepOut => "debug/step-out",
-            Button::Output => "debug/output",
-        }
-    }
-
-    /// The tooltip's title: the action's (Fleet's tooltip is "Step Into ⌘;").
-    fn title(self) -> String {
-        match self {
-            // No action id to title it by (estimate: the button's name).
-            Button::Restart => "Restart".into(),
-            _ => action_title(self.action_id()),
-        }
-    }
-
-    /// The action to dispatch; `None` for a button that does nothing yet.
-    fn action(self) -> Option<Box<dyn Action>> {
-        Some(match self {
-            Button::Resume => Box::new(DebugResume),
-            Button::Pause => Box::new(DebugPause),
-            Button::Restart => Box::new(DebugRestart),
-            Button::Stop => Box::new(DebugStop),
-            Button::StepOver => Box::new(DebugStepOver),
-            Button::StepInto => Box::new(DebugStepInto),
-            Button::StepOut => Box::new(DebugStepOut),
-            Button::Output => return None,
-        })
-    }
-
-    /// JetBrains' expui run icons where they match Fleet's drawing, else
-    /// WEEP's own (Fleet's pause is two bars, its restart turns left, its
-    /// step over is a bare arc, its steps into and out bare arrows).
-    fn icon(self) -> &'static str {
-        match self {
-            Button::Resume => "expui/run/resume",
-            Button::Pause => "weep/debug-pause",
-            Button::Restart => "weep/debug-restart",
-            Button::Stop => "expui/run/stop",
-            Button::StepOver => "weep/debug-step-over",
-            Button::StepInto => "weep/arrow-down",
-            Button::StepOut => "weep/arrow-up",
-            Button::Output => "weep/debug-output",
-        }
-    }
-
-    /// The tui skin's one-cell mark (JetBrains Mono has each).
-    fn glyph(self) -> &'static str {
-        match self {
-            Button::Resume => "▶",
-            Button::Pause => "‖",
-            Button::Restart => "↩",
-            Button::Stop => "■",
-            Button::StepOver => "↪",
-            Button::StepInto => "↓",
-            Button::StepOut => "↑",
-            Button::Output => "□",
-        }
-    }
-}
-
-/// How a button shows for the session's state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Look {
-    /// Pressable: its colour, a hover box, its action.
-    Enabled,
-    /// Cannot act now: `text.disabled`, no hover.
-    Disabled,
-    /// Drawn in its colour but does nothing (the unprobed last button).
-    Inert,
-}
-
-/// The eight buttons and how each shows: Resume and the steps while
-/// stopped, Pause while running, Restart and Stop as long as the panel
-/// shows (batch 13, stopped: Pause alone greyed): until the session is over
-/// and the process it started has ended too.
-fn buttons(state: &SessionState) -> Vec<(Button, Look)> {
-    let stopped = state.is_stopped();
-    let on = |b: bool| if b { Look::Enabled } else { Look::Disabled };
-    Button::ALL
-        .into_iter()
-        .map(|button| {
-            let look = match button {
-                Button::Resume | Button::StepOver | Button::StepInto | Button::StepOut => {
-                    on(stopped)
-                }
-                Button::Pause => on(matches!(state, SessionState::Running)),
-                Button::Restart | Button::Stop => Look::Enabled,
-                Button::Output => Look::Inert,
-            };
-            (button, look)
-        })
-        .collect()
-}
 
 /// The panel's top-left corner: its top edge `top` under `area`'s (the
 /// active editor's text area), its right edge `right` in from `area`'s,
@@ -532,17 +393,6 @@ impl DebugPanel {
         session.running().then(|| session.state.clone())
     }
 
-    /// The pointer's tooltip: the action's title and its chord on one line
-    /// (batch 13: "Step Into ⌘;" under the pointer).
-    fn tooltip(button: Button, cx: &App) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
-        let title = button.title();
-        let hint = hint_for(cx, button.action_id());
-        move |window, cx| match &hint {
-            Some(h) => Tooltip::with_shortcut(title.clone(), h.clone())(window, cx),
-            None => Tooltip::text(title.clone())(window, cx),
-        }
-    }
-
     fn render_fleet(
         &mut self,
         state: &SessionState,
@@ -560,18 +410,16 @@ impl DebugPanel {
             px(m.debug_panel_right),
             window.viewport_size(),
         );
-        let row: Vec<AnyElement> = buttons(state)
+        let row: Vec<AnyElement> = Button::ALL
             .into_iter()
-            .map(|(button, look)| {
-                let color = match (button, look) {
-                    (_, Look::Disabled) => theme.text_disabled,
-                    (Button::Resume, _) => theme.icon_green,
-                    (Button::Stop, _) => theme.icon_red,
-                    _ => theme.icon_primary,
-                };
-                let action = button.action().filter(|_| look == Look::Enabled);
+            .map(|button| {
+                let enabled = button.enabled(state, true);
+                let color = button.color(enabled, &theme);
+                let action = enabled.then(|| button.action());
                 div()
-                    .id(SharedString::from(button.action_id()))
+                    .id(SharedString::from(
+                        button.action_id().unwrap_or("debug/restart"),
+                    ))
                     .size(px(m.debug_panel_button))
                     .flex_shrink_0()
                     .flex()
@@ -579,9 +427,7 @@ impl DebugPanel {
                     .justify_center()
                     .rounded(px(m.debug_panel_button_radius))
                     .child(icon(button.icon(), m.icon_size, color))
-                    .when(button != Button::Output, |d| {
-                        d.tooltip(Self::tooltip(button, cx))
-                    })
+                    .tooltip(button.tooltip(cx))
                     .when_some(action, |d, action| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(theme.ghost_hovered))
@@ -632,25 +478,26 @@ impl DebugPanel {
         let body = div()
             .flex()
             .h(px(cell.h))
-            .children(buttons(state).into_iter().map(|(button, look)| {
-                let color = match (button, look) {
-                    (_, Look::Disabled) => theme.text_disabled,
-                    (Button::Resume, _) => theme.text_positive,
-                    (Button::Stop, _) => theme.text_dangerous,
+            .children(Button::ALL.into_iter().map(|button| {
+                let enabled = button.enabled(state, true);
+                let color = match button {
+                    _ if !enabled => theme.text_disabled,
+                    Button::Resume => theme.text_positive,
+                    Button::Stop => theme.text_dangerous,
                     _ => theme.text_primary,
                 };
-                let action = button.action().filter(|_| look == Look::Enabled);
+                let action = enabled.then(|| button.action());
                 div()
-                    .id(SharedString::from(button.action_id()))
+                    .id(SharedString::from(
+                        button.action_id().unwrap_or("debug/restart"),
+                    ))
                     .w(cell.cols(3))
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
                     .text_color(color)
                     .child(button.glyph())
-                    .when(button != Button::Output, |d| {
-                        d.tooltip(Self::tooltip(button, cx))
-                    })
+                    .tooltip(button.tooltip(cx))
                     .when_some(action, |d, action| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(theme.list_bg_hovered))
@@ -734,35 +581,25 @@ mod tests {
     use super::*;
     use gpui::size;
 
-    fn looks(state: &SessionState) -> Vec<Look> {
-        buttons(state).into_iter().map(|(_, l)| l).collect()
-    }
-
     #[test]
     fn eight_buttons_in_fleets_order() {
-        let stopped = SessionState::Stopped {
-            reason: "breakpoint".into(),
-            description: None,
-        };
-        let b: Vec<Button> = buttons(&stopped).into_iter().map(|(b, _)| b).collect();
-        assert_eq!(b, Button::ALL);
-        use Look::*;
-        // Stopped (batch 13): Pause alone greyed; the last button drawn
-        // but inert.
+        use Button::*;
         assert_eq!(
-            looks(&stopped),
-            [Enabled, Disabled, Enabled, Enabled, Enabled, Enabled, Enabled, Inert]
+            Button::ALL,
+            [Resume, Pause, Restart, Stop, StepOver, StepInto, StepOut, Output]
+        );
+        let enabled = |state: SessionState| Button::ALL.map(|b| b.enabled(&state, true));
+        assert_eq!(
+            enabled(SessionState::Running),
+            [false, true, true, true, false, false, false, true]
         );
         assert_eq!(
-            looks(&SessionState::Running),
-            [Disabled, Enabled, Enabled, Enabled, Disabled, Disabled, Disabled, Inert]
+            enabled(SessionState::Starting),
+            [false, false, true, true, false, false, false, true]
         );
-        assert_eq!(looks(&SessionState::Starting)[1], Disabled);
-        assert_eq!(looks(&SessionState::Starting)[3], Enabled);
-        // The debuggee ended, the process the session started runs on.
         assert_eq!(
-            looks(&SessionState::Exited(Some(0))),
-            [Disabled, Disabled, Enabled, Enabled, Disabled, Disabled, Disabled, Inert]
+            enabled(SessionState::Exited(Some(0))),
+            enabled(SessionState::Starting)
         );
     }
 

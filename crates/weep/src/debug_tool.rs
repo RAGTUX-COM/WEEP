@@ -4,7 +4,7 @@
 //!
 //! - **Processes**: the title row carries the session toolbar at its right
 //!   (Resume, Pause, Restart, Stop, Step Over, Step Into, Step Out and a
-//!   last box-shaped button whose function no probe found, drawn inert);
+//!   last box-shaped button WEEP uses for the Debugger Console);
 //!   below, one row per debug session, its configuration icon with a state
 //!   dot and its name, the active session selected.
 //! - **Threads & Frames**: a tree, a node per thread (`1: tid=3212558
@@ -39,9 +39,10 @@
 //! [`DebugViews`] the workspace keeps, the key bindings and [`Follow`].
 
 use crate::actions::{
-    DebugAddWatch, DebugDeleteWatch, DebugDropFrame, DebugEditWatch, DebugPause,
-    DebugRemoveBreakpoint, DebugRestart, DebugResume, DebugStepInto, DebugStepOut, DebugStepOver,
-    DebugStop, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupTab, PopupUp, RunAndDebug,
+    DebugAddWatch, DebugConsoleJumpToTool, DebugDeleteWatch, DebugDropFrame, DebugEditWatch,
+    DebugPause, DebugRemoveBreakpoint, DebugRestart, DebugResume, DebugStepInto, DebugStepOut,
+    DebugStepOver, DebugStop, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupTab, PopupUp,
+    RunAndDebug,
 };
 use crate::assets::icon;
 use crate::breakpoints_tool::BreakpointsTool;
@@ -236,9 +237,6 @@ pub enum ToolbarButton {
     StepOver,
     StepInto,
     StepOut,
-    /// The last button: a box with a bar along its bottom (an output or
-    /// layout toggle by its look; the floating panel's `Output`). No probe
-    /// clicked it: drawn, inert.
     Output,
 }
 
@@ -264,30 +262,31 @@ impl ToolbarButton {
             ToolbarButton::StepInto => Some("debug/step-into"),
             ToolbarButton::StepOut => Some("debug/step-out"),
             // Fleet's action list has no restart id (tools/fleet-probe).
-            ToolbarButton::Restart | ToolbarButton::Output => None,
+            ToolbarButton::Restart => None,
+            ToolbarButton::Output => Some("debug/console/jump-to-tool"),
         }
     }
 
-    /// The tooltip: the action's title (estimate for the two without an id).
     pub fn title(self) -> String {
-        match (self, self.action_id()) {
-            (_, Some(id)) => action_title(id),
-            (ToolbarButton::Restart, None) => "Restart".into(),
-            _ => String::new(),
+        match self {
+            ToolbarButton::Output => "Debugger Console".into(),
+            _ => self
+                .action_id()
+                .map(action_title)
+                .unwrap_or_else(|| "Restart".into()),
         }
     }
 
-    /// The action the button dispatches; `None` draws it inert.
-    pub fn action(self) -> Option<Box<dyn Action>> {
+    pub fn action(self) -> Box<dyn Action> {
         match self {
-            ToolbarButton::Resume => Some(Box::new(DebugResume)),
-            ToolbarButton::Pause => Some(Box::new(DebugPause)),
-            ToolbarButton::Restart => Some(Box::new(DebugRestart)),
-            ToolbarButton::Stop => Some(Box::new(DebugStop)),
-            ToolbarButton::StepOver => Some(Box::new(DebugStepOver)),
-            ToolbarButton::StepInto => Some(Box::new(DebugStepInto)),
-            ToolbarButton::StepOut => Some(Box::new(DebugStepOut)),
-            ToolbarButton::Output => None,
+            ToolbarButton::Resume => Box::new(DebugResume),
+            ToolbarButton::Pause => Box::new(DebugPause),
+            ToolbarButton::Restart => Box::new(DebugRestart),
+            ToolbarButton::Stop => Box::new(DebugStop),
+            ToolbarButton::StepOver => Box::new(DebugStepOver),
+            ToolbarButton::StepInto => Box::new(DebugStepInto),
+            ToolbarButton::StepOut => Box::new(DebugStepOut),
+            ToolbarButton::Output => Box::new(DebugConsoleJumpToTool),
         }
     }
 
@@ -351,7 +350,7 @@ impl ToolbarButton {
         }
     }
 
-    fn tooltip(self, cx: &App) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    pub(crate) fn tooltip(self, cx: &App) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
         let title = self.title();
         let hint = self.action_id().and_then(|id| hint_for(cx, id));
         move |window, cx| match &hint {
@@ -1743,8 +1742,7 @@ impl DebugTool {
             .pr(px(m.debug_section_pad_x))
             .children(ToolbarButton::ALL.into_iter().map(|button| {
                 let enabled = button.enabled(&state, running);
-                let action = button.action();
-                let live = enabled && action.is_some();
+                let action = enabled.then(|| button.action());
                 div()
                     .id(SharedString::from(format!("debug-toolbar-{button:?}")))
                     .size(px(m.debug_toolbar_button))
@@ -1758,10 +1756,8 @@ impl DebugTool {
                         m.icon_size,
                         button.color(enabled, theme),
                     ))
-                    .when(button != ToolbarButton::Output, |d| {
-                        d.tooltip(button.tooltip(cx))
-                    })
-                    .when_some(action.filter(|_| live), |d, action| {
+                    .tooltip(button.tooltip(cx))
+                    .when_some(action, |d, action| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(theme.ghost_hovered))
                             .active(|s| s.bg(theme.ghost_pressed))
@@ -2170,7 +2166,7 @@ impl DebugTool {
             .flex()
             .children(ToolbarButton::ALL.into_iter().map(|button| {
                 let enabled = button.enabled(&state, running);
-                let action = button.action().filter(|_| enabled);
+                let action = enabled.then(|| button.action());
                 div()
                     .id(SharedString::from(format!("debug-toolbar-{button:?}")))
                     .w(cell.cols(3))
@@ -2179,9 +2175,7 @@ impl DebugTool {
                     .whitespace_nowrap()
                     .text_color(button.color(enabled, &theme))
                     .child(SharedString::from(format!(" {} ", button.glyph())))
-                    .when(button != ToolbarButton::Output, |d| {
-                        d.tooltip(button.tooltip(cx))
-                    })
+                    .tooltip(button.tooltip(cx))
                     .when_some(action, |d, action| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(theme.list_bg_hovered))
@@ -2937,9 +2931,10 @@ mod tests {
         assert!(Stop.enabled(&SessionState::Exited(Some(0)), true));
         assert!(!Pause.enabled(&SessionState::Exited(Some(0)), true));
         assert_eq!(Resume.action_id(), Some("debug/resume"));
-        assert!(Output.action().is_none());
+        assert_eq!(Output.action_id(), Some("debug/console/jump-to-tool"));
+        assert_eq!(Output.title(), "Debugger Console");
         assert!(!Restart.enabled(&SessionState::Exited(None), false));
-        assert!(Restart.action().is_some());
+        assert_eq!(Restart.title(), "Restart");
         assert_eq!(StepInto.title(), "Step Into");
     }
 
