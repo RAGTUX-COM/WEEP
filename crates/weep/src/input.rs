@@ -150,6 +150,14 @@ pub fn bind_keys(cx: &mut App) {
     }
 }
 
+/// At a soft wrap the same byte ends one row and starts the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WrapSide {
+    PreviousRow,
+    #[default]
+    NextRow,
+}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: String,
@@ -515,23 +523,25 @@ impl TextInput {
         self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> (usize, bool) {
+    fn index_for_mouse_position(&self, position: Point<Pixels>) -> (usize, WrapSide) {
         if self.content.is_empty() {
-            return (0, false);
+            return (0, WrapSide::NextRow);
         }
         if let Some(state) = self.multiline.as_deref().filter(|_| !self.masked) {
-            return state.hit(position).unwrap_or((self.cursor_offset(), false));
+            return state
+                .hit(position)
+                .unwrap_or((self.cursor_offset(), WrapSide::NextRow));
         }
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
-            return (0, false);
+            return (0, WrapSide::NextRow);
         };
         (
             self.unshown(crate::text_rows::closest_byte(
                 line,
                 position.x - bounds.left(),
             )),
-            false,
+            WrapSide::NextRow,
         )
     }
 
@@ -787,14 +797,14 @@ impl TextInput {
     }
 
     fn move_to_point(&mut self, position: Point<Pixels>, select: bool, cx: &mut Context<Self>) {
-        let (at, upstream) = self.index_for_mouse_position(position);
+        let (at, wrap_side) = self.index_for_mouse_position(position);
         if select {
             self.select_to(at, cx);
         } else {
             self.move_to(at, cx);
         }
         if let Some(state) = self.multiline.as_mut() {
-            state.upstream = upstream;
+            state.wrap_side = wrap_side;
         }
     }
 

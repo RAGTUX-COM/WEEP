@@ -103,7 +103,7 @@ impl TextInput {
         let Some(state) = self.multiline.as_ref() else {
             return;
         };
-        let Some((at, upstream, preferred_x)) = state.destination(self.cursor_offset(), motion.to)
+        let Some((at, wrap_side, preferred_x)) = state.destination(self.cursor_offset(), motion.to)
         else {
             return;
         };
@@ -113,7 +113,7 @@ impl TextInput {
             self.move_to(at, cx);
         }
         if let Some(state) = self.multiline.as_mut() {
-            state.upstream = upstream;
+            state.wrap_side = wrap_side;
             state.preferred_x = preferred_x;
         }
     }
@@ -151,11 +151,16 @@ impl TextInput {
 }
 
 impl Row {
-    fn hit(&self, x: Pixels) -> (usize, bool) {
+    fn hit(&self, x: Pixels) -> (usize, WrapSide) {
         let x = self.left + x;
         let index = crate::text_rows::closest_byte(&self.line, x);
         let at = (self.line_start + index).clamp(self.bytes.start, self.bytes.end);
-        (at, at == self.bytes.end)
+        let side = if at == self.bytes.end {
+            WrapSide::PreviousRow
+        } else {
+            WrapSide::NextRow
+        };
+        (at, side)
     }
 }
 
@@ -169,7 +174,7 @@ pub(super) struct Multiline {
     height: Pixels,
     extent: Pixels,
     preferred_x: Option<Pixels>,
-    pub(super) upstream: bool,
+    pub(super) wrap_side: WrapSide,
     reveal: bool,
 }
 
@@ -195,7 +200,7 @@ impl Multiline {
 
     fn reset_motion(&mut self) {
         self.preferred_x = None;
-        self.upstream = false;
+        self.wrap_side = WrapSide::NextRow;
         self.reveal = true;
     }
 
@@ -220,25 +225,25 @@ impl Multiline {
         Some(lines)
     }
 
-    fn row_at(&self, at: usize, upstream: bool) -> usize {
+    fn row_at(&self, at: usize, wrap_side: WrapSide) -> usize {
         let row = self
             .rows
             .partition_point(|r| r.bytes.start <= at)
             .saturating_sub(1);
-        if upstream && row > 0 && self.rows[row - 1].bytes.end == at {
+        if wrap_side == WrapSide::PreviousRow && row > 0 && self.rows[row - 1].bytes.end == at {
             row - 1
         } else {
             row
         }
     }
 
-    fn destination(&self, at: usize, to: Destination) -> Option<(usize, bool, Option<Pixels>)> {
+    fn destination(&self, at: usize, to: Destination) -> Option<(usize, WrapSide, Option<Pixels>)> {
         use Destination::*;
-        let i = self.row_at(at, self.upstream);
+        let i = self.row_at(at, self.wrap_side);
         let row = self.rows.get(i)?;
         Some(match to {
-            Start => (row.bytes.start, false, None),
-            End => (row.bytes.end, true, None),
+            Start => (row.bytes.start, WrapSide::NextRow, None),
+            End => (row.bytes.end, WrapSide::PreviousRow, None),
             Up | Down => {
                 let x = self.preferred_x.unwrap_or_else(|| row.x(at));
                 let next = if to == Up {
@@ -246,17 +251,17 @@ impl Multiline {
                 } else {
                     Some(i + 1)
                 };
-                let (at, upstream) = match next.and_then(|n| self.rows.get(n)) {
+                let (at, wrap_side) = match next.and_then(|n| self.rows.get(n)) {
                     Some(next) => next.hit(x),
-                    None if to == Up => (0, false),
-                    None => (row.bytes.end, true),
+                    None if to == Up => (0, WrapSide::NextRow),
+                    None => (row.bytes.end, WrapSide::PreviousRow),
                 };
-                (at, upstream, Some(x))
+                (at, wrap_side, Some(x))
             }
         })
     }
 
-    pub(super) fn hit(&self, point: Point<Pixels>) -> Option<(usize, bool)> {
+    pub(super) fn hit(&self, point: Point<Pixels>) -> Option<(usize, WrapSide)> {
         let i = ((point.y - self.origin.y) / self.height) as usize;
         let row = self.rows.get(i).or_else(|| self.rows.last())?;
         Some(row.hit(point.x - self.origin.x))
@@ -292,7 +297,14 @@ impl Multiline {
     }
 
     pub(super) fn bounds_for_range(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
-        let i = self.row_at(range.start, self.upstream && range.is_empty());
+        let i = self.row_at(
+            range.start,
+            if range.is_empty() {
+                self.wrap_side
+            } else {
+                WrapSide::NextRow
+            },
+        );
         self.rows.get(i)?;
         Some(self.rect(i, range.start, range.end))
     }
@@ -366,7 +378,7 @@ impl TextInput {
         state.extent = viewport.size.height;
         let mut redraw = resized;
         if state.reveal || resized {
-            let at = state.row_at(head, state.upstream);
+            let at = state.row_at(head, state.wrap_side);
             let current = state.scroll.offset();
             let y = reveal_offset(current.y, at, h, viewport.size.height);
             state.reveal = false;
@@ -491,20 +503,33 @@ mod tests {
     #[test]
     fn wraps_share_one_byte_boundary_but_blank_lines_have_their_own() {
         let mut state = rows();
-        assert_eq!(state.hit(point(px(17.), px(3.))), Some((7, false)));
-        assert_eq!(state.hit(point(px(48.), px(22.))), Some((9, true)));
-        assert_eq!(state.hit(point(px(48.), px(-5.))), Some((5, true)));
+        assert_eq!(
+            state.hit(point(px(17.), px(3.))),
+            Some((7, WrapSide::NextRow))
+        );
+        assert_eq!(
+            state.hit(point(px(48.), px(22.))),
+            Some((9, WrapSide::PreviousRow))
+        );
+        assert_eq!(
+            state.hit(point(px(48.), px(-5.))),
+            Some((5, WrapSide::PreviousRow))
+        );
+        assert_eq!(
+            state.hit(point(px(7.), px(3.))),
+            Some((5, WrapSide::NextRow))
+        );
         assert_eq!(
             state.bounds_for_range(5..7).unwrap().origin,
             point(px(7.), px(0.))
         );
-        state.upstream = true;
+        state.wrap_side = WrapSide::PreviousRow;
         assert_eq!(
             state.bounds_for_range(5..5).unwrap().origin,
             point(px(27.), px(-18.))
         );
-        assert_eq!(state.row_at(9, true), 2);
-        assert_eq!(state.row_at(10, true), 3);
+        assert_eq!(state.row_at(9, WrapSide::PreviousRow), 2);
+        assert_eq!(state.row_at(10, WrapSide::PreviousRow), 3);
         state.invalidate("");
         assert_eq!(state.count, 1);
         assert_eq!(state.hit(point(px(48.), px(22.))), None);
@@ -514,24 +539,24 @@ mod tests {
     fn the_final_glyph_has_a_left_and_right_half_even_when_multibyte() {
         let state = rows_with_tail("🙂");
         let wrapped = &state.rows[1];
-        assert_eq!(wrapped.hit(px(11.)), (7, false));
-        assert_eq!(wrapped.hit(px(16.)), (8, true));
+        assert_eq!(wrapped.hit(px(11.)), (7, WrapSide::NextRow));
+        assert_eq!(wrapped.hit(px(16.)), (8, WrapSide::PreviousRow));
         let single = &state.rows[3];
-        assert_eq!(single.hit(px(3.)), (10, false));
-        assert_eq!(single.hit(px(7.)), (14, true));
+        assert_eq!(single.hit(px(3.)), (10, WrapSide::NextRow));
+        assert_eq!(single.hit(px(7.)), (14, WrapSide::PreviousRow));
     }
 
     #[test]
     fn a_selection_at_a_wrap_belongs_to_the_next_row_but_a_caret_can_stay_above() {
         let mut state = rows();
-        state.upstream = true;
+        state.wrap_side = WrapSide::PreviousRow;
         let caret = state.bounds_for_range(5..5).unwrap();
         let selection = state.bounds_for_range(5..7).unwrap();
         assert_eq!(caret.origin, point(px(27.), px(-18.)));
         assert_eq!(selection.origin, point(px(7.), px(0.)));
         assert_eq!(selection.size.width, px(10.));
         assert_eq!(state.destination(5, Destination::Start).unwrap().0, 0);
-        state.upstream = false;
+        state.wrap_side = WrapSide::NextRow;
         assert_eq!(state.destination(5, Destination::End).unwrap().0, 8);
     }
 
@@ -550,7 +575,10 @@ mod tests {
     fn vertical_motion_restores_the_column_after_an_empty_line() {
         use Destination::*;
         let mut state = rows();
-        assert_eq!(state.destination(1, Down), Some((7, false, Some(px(10.)))));
+        assert_eq!(
+            state.destination(1, Down),
+            Some((7, WrapSide::NextRow, Some(px(10.))))
+        );
         let (blank, _, x) = state.destination(7, Down).unwrap();
         assert_eq!(blank, 9);
         state.preferred_x = x;
