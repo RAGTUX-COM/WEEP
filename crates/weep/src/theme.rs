@@ -155,10 +155,9 @@ pub mod metrics {
     /// first light where Fleet's is (fourteenth pass).
     pub const TRAFFIC_LIGHT_X: f32 = 11.;
     pub const TRAFFIC_LIGHT_Y: f32 = 11.;
-    /// The window title in the toolbar: the workspace name truncated at 270,
-    /// 16 to the branch icon, 8 to the branch name, centred on the window (batch 1).
+    /// The workspace name stops at 270. The branch icon has the same gap
+    /// on each side (Windows title bar measurements in docs/fleet-probe.md).
     pub const TITLE_NAME_MAX_WIDTH: f32 = 270.;
-    pub const TITLE_BRANCH_GAP: f32 = 16.;
     pub const TITLE_BRANCH_ICON_GAP: f32 = 8.;
     /// The workspace menu (a click on the name; `docs/fleet-probe.md`,
     /// "Workspace menu"): the name's button 6 either side of its ink, the
@@ -2253,7 +2252,6 @@ scaled_metrics!(
     caption_button_width = CAPTION_BUTTON_WIDTH,
     caption_glyph = CAPTION_GLYPH,
     title_name_max_width = TITLE_NAME_MAX_WIDTH,
-    title_branch_gap = TITLE_BRANCH_GAP,
     title_branch_icon_gap = TITLE_BRANCH_ICON_GAP,
     workspace_name_pad = WORKSPACE_NAME_PAD,
     island_margin = ISLAND_MARGIN,

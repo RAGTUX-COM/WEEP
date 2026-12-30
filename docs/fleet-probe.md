@@ -9257,3 +9257,20 @@ the same window size and zoom. At 150% zoom on a 2× screen, a 4 px
 corner spans 12 device pixels. Native glyph rasterisation, key names
 and the operating system's window controls are independent of these
 sizes.
+
+### Toolbar space on each desktop, 30 December 2026
+
+The common bar keeps the Windows button pitch and the 8 px gap on
+each side of the branch icon. The gear has 8 px of space before it.
+The first panel toggle starts after the main menu, or after the
+system lights where macOS supplies its menu. Each caption keeps its
+own controls and drag handling. Relative to the first toggle and
+the start of those controls, the title takes the same space in all
+four cases (Windows, macOS, Linux with and without a client frame).
+
+The title calculation reserves eight button pitches on each side,
+plus half the difference between the gap and control edge. Its centre
+sits one pitch to the right of that interval's midpoint. This is the
+earlier Windows fit expressed relative to the toggle. The tests cover
+the system lights in and out of full screen, and check the title's
+hover area against both button groups from 80% to 200% zoom.
