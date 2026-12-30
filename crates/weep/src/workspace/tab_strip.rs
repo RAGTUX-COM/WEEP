@@ -15,6 +15,27 @@ use super::*;
 use crate::tiling::{RowScroll, Slot};
 use gpui::AnyElement;
 
+pub(super) fn close_button(theme: &Theme, m: &Metrics) -> Stateful<Div> {
+    let hovered = theme.tab_close_icon_hovered;
+    div()
+        .id("tab-close")
+        .group("tab-close")
+        .size(px(m.icon_size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(Tooltip::action("close-tab"))
+        .child(
+            icon(
+                "expui/general/closeSmall",
+                m.icon_size,
+                theme.tab_close_icon,
+            )
+            .group_hover("tab-close", move |s| s.text_color(hovered)),
+        )
+}
+
 impl Workspace {
     /// The tab row whose active tab's own focus handle is the window's
     /// focused one: a panel half's tool, a split's tab. None while the

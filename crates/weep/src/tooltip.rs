@@ -1,4 +1,4 @@
-//! Fleet's tooltip: `tooltip.background` with 8 px padding, 13 px text on an
+//! Fleet's tooltip: `tooltip.background` with 13 px text on an
 //! 18 px line, an optional second line (a shortcut, a path) in
 //! `tooltip.text.secondary`; measured in batch 3 (`docs/fleet-probe.md`).
 
@@ -8,52 +8,65 @@ use gpui::{
     SharedString, Window,
 };
 
+#[derive(Clone)]
+enum Layout {
+    Text,
+    Path,
+    Action(Option<SharedString>),
+    Truncated(SharedString),
+    Detail(SharedString),
+    Menu,
+}
+
+impl Layout {
+    fn suffix(&self) -> Option<SharedString> {
+        match self {
+            Self::Action(key) => key.clone(),
+            Self::Truncated(detail) => Some(detail.clone()),
+            _ => None,
+        }
+    }
+
+    fn detail(&self) -> Option<SharedString> {
+        match self {
+            Self::Detail(detail) => Some(detail.clone()),
+            _ => None,
+        }
+    }
+}
+
 pub struct Tooltip {
     title: SharedString,
-    detail: Option<SharedString>,
-    /// A chord after the title on the same line, in the secondary colour
-    /// ("Open Problems Ctrl+E", batch 11).
-    shortcut: Option<SharedString>,
     /// The pointer when the tooltip was asked for: gpui places the view
     /// there, and the tui skin moves its cells onto the window's grid.
     pointer: Point<Pixels>,
-    /// One line cut with an ellipsis at `TOOLTIP_LINE_MAX_WIDTH` (the
-    /// terminal tab's).
-    one_line: bool,
-    /// A row's tooltip inside a menu ("Checkout 'feature'", the branch
-    /// menu): it shows while the menu does.
-    in_menu: bool,
-    /// The title over as many lines as it needs (a tab's path, a run tab's
-    /// whole command line).
-    wrapped: bool,
+    layout: Layout,
 }
 
 impl Tooltip {
     pub fn action(id: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
         move |window, cx| {
-            let title = crate::keymap::action_title(id);
-            match crate::keymap::hint_for(cx, id) {
-                Some(key) => Self::with_shortcut(title, key)(window, cx),
-                None => Self::text(title)(window, cx),
-            }
+            let title = crate::keymap::action_title(id).into();
+            let key = crate::keymap::hint_for(cx, id).map(SharedString::from);
+            Self::label(title, Layout::Action(key))(window, cx)
         }
     }
 
-    /// A builder for `.tooltip(...)`: a line of text, or several where it is
-    /// longer than the box is wide (a tab's full path, as Fleet wraps it).
     pub fn text(title: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        let title = title.into();
+        Self::label(title.into(), Layout::Text)
+    }
+
+    pub fn path(path: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        Self::label(path.into(), Layout::Path)
+    }
+
+    fn label(title: SharedString, layout: Layout) -> impl Fn(&mut Window, &mut App) -> AnyView {
         move |window, cx| {
-            let title = title.clone();
             let pointer = window.mouse_position();
             cx.new(|_| Tooltip {
-                title,
-                detail: None,
-                shortcut: None,
+                title: title.clone(),
                 pointer,
-                one_line: false,
-                in_menu: false,
-                wrapped: true,
+                layout: layout.clone(),
             })
             .into()
         }
@@ -65,42 +78,13 @@ impl Tooltip {
         title: impl Into<SharedString>,
         shortcut: impl Into<SharedString>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        let title = title.into();
-        let shortcut = shortcut.into();
-        move |window, cx| {
-            let (title, shortcut) = (title.clone(), shortcut.clone());
-            let pointer = window.mouse_position();
-            cx.new(|_| Tooltip {
-                title,
-                detail: None,
-                shortcut: Some(shortcut),
-                pointer,
-                one_line: false,
-                in_menu: false,
-                wrapped: false,
-            })
-            .into()
-        }
+        Self::label(title.into(), Layout::Action(Some(shortcut.into())))
     }
 
     /// One line over a menu's row (M10 branch-menu lane, more-01: the
     /// branch row's "Checkout 'feature'").
     pub fn in_menu(title: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        let title = title.into();
-        move |window, cx| {
-            let title = title.clone();
-            let pointer = window.mouse_position();
-            cx.new(|_| Tooltip {
-                title,
-                detail: None,
-                shortcut: None,
-                pointer,
-                one_line: false,
-                in_menu: true,
-                wrapped: false,
-            })
-            .into()
-        }
+        Self::label(title.into(), Layout::Menu)
     }
 
     /// Two lines: the action's name and its shortcut, Fleet's toolbar tooltip.
@@ -108,22 +92,7 @@ impl Tooltip {
         title: impl Into<SharedString>,
         detail: impl Into<SharedString>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        let title = title.into();
-        let detail = detail.into();
-        move |window, cx| {
-            let (title, detail) = (title.clone(), detail.clone());
-            let pointer = window.mouse_position();
-            cx.new(|_| Tooltip {
-                title,
-                detail: Some(detail),
-                shortcut: None,
-                pointer,
-                one_line: false,
-                in_menu: false,
-                wrapped: false,
-            })
-            .into()
-        }
+        Self::label(title.into(), Layout::Detail(detail.into()))
     }
 
     /// One line: the name, then the detail dimmed, cut with an ellipsis
@@ -133,26 +102,9 @@ impl Tooltip {
         title: impl Into<SharedString>,
         detail: impl Into<SharedString>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        let title = title.into();
-        let detail = detail.into();
-        move |window, cx| {
-            let (title, detail) = (title.clone(), detail.clone());
-            let pointer = window.mouse_position();
-            cx.new(|_| Tooltip {
-                title,
-                detail: None,
-                shortcut: Some(detail),
-                pointer,
-                one_line: true,
-                in_menu: false,
-                wrapped: false,
-            })
-            .into()
-        }
+        Self::label(title.into(), Layout::Truncated(detail.into()))
     }
-}
 
-impl Tooltip {
     /// The tooltip in the tui skin (`docs/tui-skin.md`, Tooltips), on whole
     /// cells of the window's grid next to the pointer's target: one line is
     /// a row of cells on `tooltip.background` with a cell of margin each
@@ -176,12 +128,9 @@ impl Tooltip {
                         .child(s)
                 }))
         };
+        let suffix = self.layout.suffix();
         let first = Cell::text_cols(&self.title)
-            + self
-                .shortcut
-                .as_ref()
-                .map(|s| 2 + Cell::text_cols(s))
-                .unwrap_or(0);
+            + suffix.as_ref().map(|s| 2 + Cell::text_cols(s)).unwrap_or(0);
         let viewport = window.viewport_size();
         // As many cells of text as the Fleet skin's widest box or the
         // window takes.
@@ -189,10 +138,10 @@ impl Tooltip {
             .min(Cell::fit(viewport.width, cell.w))
             .saturating_sub(4)
             .max(1);
-        let (content, cols, rows) = match self.detail.clone() {
+        let (content, cols, rows) = match self.layout.detail() {
             // The whole text on as many rows as it takes, in the box of
             // several lines.
-            None if self.wrapped && first > most => {
+            None if matches!(self.layout, Layout::Text | Layout::Path) && first > most => {
                 let lines = skin::wrap(&self.title, most);
                 let cols = lines.iter().map(|l| Cell::text_cols(l)).max().unwrap_or(0) + 4;
                 let rows = lines.len() + 2;
@@ -218,7 +167,7 @@ impl Tooltip {
                 (boxed.into_any_element(), cols, rows)
             }
             None => (
-                line(self.title.clone(), self.shortcut.clone())
+                line(self.title.clone(), suffix)
                     .w(cell.cols(first + 2))
                     .px(px(cell.w))
                     .bg(theme.tooltip_bg)
@@ -236,7 +185,7 @@ impl Tooltip {
                     .px(px(cell.w))
                     .flex()
                     .flex_col()
-                    .child(line(self.title.clone(), self.shortcut.clone()))
+                    .child(line(self.title.clone(), suffix))
                     .child(
                         div()
                             .h(px(cell.h))
@@ -338,9 +287,40 @@ pub struct MenuShown(pub bool);
 
 impl gpui::Global for MenuShown {}
 
+fn path_parts(path: &str, separator: char) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut label = String::with_capacity(path.len());
+    let mut ranges = Vec::new();
+    for ch in path.chars() {
+        if ch == separator {
+            if !label.is_empty() && !label.ends_with(separator) {
+                label.push('\u{202f}');
+            }
+            let start = label.len();
+            label.push(ch);
+            ranges.push(start..label.len());
+        } else {
+            if label.ends_with(separator) {
+                label.push('\u{200a}');
+            }
+            label.push(ch);
+        }
+    }
+    (label, ranges)
+}
+
+fn path_label(path: &str, theme: &Theme) -> gpui::StyledText {
+    let (label, ranges) = path_parts(path, std::path::MAIN_SEPARATOR);
+    let muted = gpui::HighlightStyle {
+        color: Some(theme.tooltip_bg.blend(theme.tooltip_text_tertiary)),
+        ..Default::default()
+    };
+    gpui::StyledText::new(label).with_highlights(ranges.into_iter().map(|range| (range, muted)))
+}
+
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.in_menu && cx.try_global::<MenuShown>().is_some_and(|m| m.0) {
+        if !matches!(self.layout, Layout::Menu) && cx.try_global::<MenuShown>().is_some_and(|m| m.0)
+        {
             return div().into_any_element();
         }
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
@@ -348,10 +328,15 @@ impl Render for Tooltip {
         }
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
-        let width = if self.one_line {
-            m.tooltip_line_max_width
+        let width = match self.layout {
+            Layout::Truncated(_) => m.tooltip_line_max_width,
+            Layout::Path => m.tooltip_path_max_width,
+            _ => m.tooltip_max_width,
+        };
+        let pad_y = if matches!(self.layout, Layout::Action(_)) {
+            m.tooltip_action_pad_y
         } else {
-            m.tooltip_max_width
+            m.tooltip_pad_y
         };
         // gpui places the view's top-left at the pointer; Fleet's box starts 16 px
         // lower, so a transparent spacer leads.
@@ -363,11 +348,12 @@ impl Render for Tooltip {
                 div()
                     .max_w(px(width).min(window.viewport_size().width))
                     .px(px(m.tooltip_pad_x))
-                    .py(px(m.tooltip_pad_y))
+                    .py(px(pad_y))
                     .rounded(px(m.tooltip_radius))
                     .bg(theme.tooltip_bg)
-                    .border_1()
-                    .border_color(theme.tooltip_border)
+                    .when(theme.tooltip_border.a > 0., |d| {
+                        d.border_1().border_color(theme.tooltip_border)
+                    })
                     .shadow(vec![BoxShadow {
                         color: theme.shadow_medium,
                         offset: gpui::point(px(0.), px(m.popup_shadow_offset_y)),
@@ -378,9 +364,10 @@ impl Render for Tooltip {
                     .map(|d| theme.ui_text(d))
                     .line_height(px(m.tooltip_line))
                     .text_color(theme.tooltip_text)
-                    .when(self.wrapped, |d| d.child(self.title.clone()))
-                    .when(!self.wrapped, |d| {
-                        d.child(
+                    .map(|d| match self.layout {
+                        Layout::Text => d.child(self.title.clone()),
+                        Layout::Path => d.child(path_label(&self.title, &theme)),
+                        _ => d.child(
                             div()
                                 .line_height(px(m.tooltip_line))
                                 .flex()
@@ -389,16 +376,16 @@ impl Render for Tooltip {
                                 .whitespace_nowrap()
                                 .min_w_0()
                                 .child(div().flex_shrink_0().child(self.title.clone()))
-                                .children(self.shortcut.clone().map(|s| {
+                                .children(self.layout.suffix().map(|s| {
                                     div()
                                         .min_w_0()
                                         .overflow_hidden()
                                         .text_color(theme.tooltip_text_secondary)
                                         .child(crate::label::fitted(s))
                                 })),
-                        )
+                        ),
                     })
-                    .children(self.detail.clone().map(|d| {
+                    .children(self.layout.detail().map(|d| {
                         div()
                             .line_height(px(m.tooltip_line))
                             .text_color(theme.tooltip_text_secondary)
@@ -406,5 +393,36 @@ impl Render for Tooltip {
                     })),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_paths_keep_names_and_mark_only_the_separators() {
+        for (path, sep, expected) in [
+            (
+                r"C:\два слова\🍐.sql",
+                '\\',
+                "C:\u{202f}\\\u{200a}два слова\u{202f}\\\u{200a}🍐.sql",
+            ),
+            (
+                r"\\host\share",
+                '\\',
+                "\\\\\u{200a}host\u{202f}\\\u{200a}share",
+            ),
+            ("/foo\\bar/é", '/', "/\u{200a}foo\\bar\u{202f}/\u{200a}é"),
+            ("main.rs", '/', "main.rs"),
+            ("/", '/', "/"),
+        ] {
+            let (label, ranges) = path_parts(path, sep);
+            assert_eq!(label, expected);
+            assert_eq!(ranges.len(), path.matches(sep).count());
+            for range in ranges {
+                assert_eq!(&label[range], sep.to_string());
+            }
+        }
     }
 }

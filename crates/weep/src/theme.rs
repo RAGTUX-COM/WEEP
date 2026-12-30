@@ -1377,10 +1377,11 @@ pub mod metrics {
     /// offset 2, which reached 14 above).
     pub const POPUP_SHADOW_BLUR: f32 = 6.75;
     pub const POPUP_SHADOW_OFFSET_Y: f32 = 8.;
-    /// A tooltip (batch 3): padding 8, 13 px text on an 18 px line, radius 4
-    /// (estimate), at most 600 wide (estimate), 2 px below the hovered tab.
     pub const TOOLTIP_PAD_X: f32 = 8.;
-    pub const TOOLTIP_PAD_Y: f32 = 8.;
+    pub const TOOLTIP_PAD_Y: f32 = 6.;
+    /// Close Tab at 110% is 32 high, a two-line file path is 660 by 54.
+    pub const TOOLTIP_ACTION_PAD_Y: f32 = 5.5;
+    pub const TOOLTIP_PATH_MAX_WIDTH: f32 = 600.;
     /// The tooltip's top sits 16 px below the pointer (batch 3: pointer at 56, box at 72).
     pub const TOOLTIP_OFFSET_Y: f32 = 16.;
     pub const TOOLTIP_LINE: f32 = 18.;
@@ -1390,9 +1391,8 @@ pub mod metrics {
     /// A one-line tooltip cut with an ellipsis: Fleet's terminal tab's box is
     /// 430-833.5 (M10 editor forms, `terminal-linux`, `tab-tooltip`).
     pub const TOOLTIP_LINE_MAX_WIDTH: f32 = 403.5;
-    /// The gap before a chord on the tooltip's line ("Open Problems Ctrl+E",
-    /// batch 11: the chord's ink 5.33 after the label's).
-    pub const TOOLTIP_SHORTCUT_GAP: f32 = 5.33;
+    /// The ink gap also includes the two glyph bearings.
+    pub const TOOLTIP_SHORTCUT_GAP: f32 = 3.5;
     /// The Goto panel (batch 6, `docs/fleet-probe.md` sixth pass): 680 wide,
     /// centred, its top at 64.67 and its bottom at 743.33 in an 800 window when
     /// it holds a preview (`GOTO_MAX_HEIGHT`), else as tall as its rows plus 2.
@@ -2786,6 +2786,8 @@ scaled_metrics!(
     tooltip_pad_x = TOOLTIP_PAD_X,
     tooltip_line_max_width = TOOLTIP_LINE_MAX_WIDTH,
     tooltip_pad_y = TOOLTIP_PAD_Y,
+    tooltip_action_pad_y = TOOLTIP_ACTION_PAD_Y,
+    tooltip_path_max_width = TOOLTIP_PATH_MAX_WIDTH,
     tooltip_offset_y = TOOLTIP_OFFSET_Y,
     tooltip_line = TOOLTIP_LINE,
     tooltip_radius = TOOLTIP_RADIUS,
@@ -3960,6 +3962,7 @@ pub struct Theme {
     pub tooltip_border: Hsla,
     pub tooltip_text: Hsla,
     pub tooltip_text_secondary: Hsla,
+    pub tooltip_text_tertiary: Hsla,
     pub shadow_medium: Hsla,
     // button.primary.*, button.secondary.*, toggleButton.on.*
     pub button_primary_bg: Hsla,
@@ -4808,6 +4811,7 @@ impl Theme {
             tooltip_border: c("tooltip.border", transparent),
             tooltip_text: c("tooltip.text.primary", text_primary),
             tooltip_text_secondary: c("tooltip.text.secondary", text_primary.with_alpha(0x85)),
+            tooltip_text_tertiary: c("tooltip.text.tertiary", text_primary.with_alpha(0x59)),
             shadow_medium: c(
                 "shadow.background.medium",
                 Color::rgb(0, 0, 0).with_alpha(0xD9),

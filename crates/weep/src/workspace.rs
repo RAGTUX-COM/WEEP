@@ -4174,16 +4174,6 @@ impl Workspace {
         let gone = tab.is_gone(cx);
         let preview = tab.preview;
         let icon_path = tab.icon(cx);
-        let path_text: SharedString = tab
-            .path(cx)
-            .as_deref()
-            .map(display_path)
-            .unwrap_or_else(|| tab.title(cx))
-            .into();
-        let path_text = match words {
-            Some(words) => format!("{path_text} · {words}").into(),
-            None => path_text,
-        };
         let close_left = Self::settings(cx).tab_close_button_on_the_left();
         let show_icon = !style.compact() && (icon_path.is_some() || mark.is_some());
         let entity = cx.entity();
@@ -4207,9 +4197,12 @@ impl Workspace {
                 theme.tab_text,
             )
         };
-        let close_hovered = theme.tab_close_icon_hovered;
         let activate = entity.clone();
         let close = entity.clone();
+        let close_tab = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            close.update(cx, |this, cx| this.close_tab_at(p, ix, window, cx));
+        };
         let press = entity.clone();
         let middle = entity.clone();
         let right = entity.clone();
@@ -4296,7 +4289,13 @@ impl Workspace {
                     this.tab_context_menu(p, ix, position, window, cx)
                 });
             })
-            .tooltip(Tooltip::text(path_text))
+            .map(|d| match tab.path(cx) {
+                Some(path) => d.tooltip(Tooltip::path(display_path(&path))),
+                None => d.tooltip(Tooltip::text(match words {
+                    Some(words) => format!("{title} · {words}").into(),
+                    None => title.clone(),
+                })),
+            })
             .map(|d| match style {
                 tab_strip::TabStyle::Tui(cell) => {
                     let (glyph, glyph_color) = match &tab.view {
@@ -4322,10 +4321,7 @@ impl Workspace {
                         .flex_shrink_0()
                         .relative()
                         .group("tab-close")
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            close.update(cx, |this, cx| this.close_tab_at(p, ix, window, cx));
-                        })
+                        .on_click(close_tab)
                         .child(
                             div()
                                 .absolute()
@@ -4420,35 +4416,12 @@ impl Workspace {
                                 )
                                 .when(close_left, |d| {
                                     d.child(
-                                        div()
-                                            .id("tab-close-left")
-                                            .group("tab-close-left")
+                                        tab_strip::close_button(theme, m)
                                             .absolute()
                                             .inset_0()
-                                            .invisible()
-                                            .group_hover("tab", |s| s.visible())
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .on_click({
-                                                let close = close.clone();
-                                                move |_, window, cx| {
-                                                    cx.stop_propagation();
-                                                    close.update(cx, |this, cx| {
-                                                        this.close_tab_at(p, ix, window, cx)
-                                                    });
-                                                }
-                                            })
-                                            .child(
-                                                icon(
-                                                    "expui/general/closeSmall",
-                                                    m.icon_size,
-                                                    theme.tab_close_icon,
-                                                )
-                                                .group_hover("tab-close-left", move |s| {
-                                                    s.text_color(close_hovered)
-                                                }),
-                                            ),
+                                            .opacity(0.)
+                                            .group_hover("tab", |s| s.opacity(1.))
+                                            .on_click(close_tab.clone()),
                                     )
                                 }),
                         )
@@ -4507,35 +4480,13 @@ impl Workspace {
                                     )
                                 })
                                 .child(
-                                    div()
-                                        .id("tab-close")
+                                    tab_strip::close_button(theme, m)
                                         .absolute()
                                         .inset_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(3. * m.zoom))
                                         .when(dirty, |d| {
-                                            d.invisible().group_hover("tab", |s| s.visible())
+                                            d.opacity(0.).group_hover("tab", |s| s.opacity(1.))
                                         })
-                                        .group("tab-close")
-                                        .hover(|s| s.bg(theme.ghost_hovered))
-                                        .on_click(move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            close.update(cx, |this, cx| {
-                                                this.close_tab_at(p, ix, window, cx)
-                                            });
-                                        })
-                                        .child(
-                                            icon(
-                                                "expui/general/closeSmall",
-                                                m.icon_size,
-                                                theme.tab_close_icon,
-                                            )
-                                            .group_hover("tab-close", move |s| {
-                                                s.text_color(close_hovered)
-                                            }),
-                                        ),
+                                        .on_click(close_tab),
                                 ),
                         )
                     }),
@@ -4911,7 +4862,6 @@ impl Workspace {
                     theme.tab_text,
                 )
             };
-            let close_hovered = theme.tab_close_icon_hovered;
             div()
                 .id(ElementId::NamedInteger(
                     format!("panel-tab-{}-{}", side.index(), panel.id).into(),
@@ -4964,7 +4914,10 @@ impl Workspace {
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
                 .when(query || has_icon, |d| d.max_w_full())
                 .when(query || docked.is_some(), |d| {
-                    d.tooltip(Tooltip::text(label.clone()))
+                    match docked.flatten().and_then(|tab| tab.path(cx)) {
+                        Some(path) => d.tooltip(Tooltip::path(display_path(&path))),
+                        None => d.tooltip(Tooltip::text(label.clone())),
+                    }
                 })
                 .when_some(tooltip, |d, (title, detail)| {
                     d.tooltip(Tooltip::one_line(title, detail))
@@ -5049,40 +5002,13 @@ impl Workspace {
                 })
                 .when(closable, |d| {
                     d.child(
-                        div()
-                            .id("panel-tab-close")
-                            .size(px(m.icon_size))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(3. * m.zoom))
-                            .group("panel-tab-close")
-                            // Fleet: no wash under the hovered cross, only the cross
-                            // brighter, and "Close Tab Ctrl+F4" under it (M10 editor forms).
-                            .map(|d| match crate::keymap::hint_for(cx, "close-tab") {
-                                Some(chord) => {
-                                    d.tooltip(Tooltip::with_shortcut("Close Tab", chord))
-                                }
-                                None => d.tooltip(Tooltip::text("Close Tab")),
-                            })
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                close_entity.update(cx, |this, cx| {
-                                    this.panel_mut(side).current = h;
-                                    this.close_tool_tab(side, ix, window, cx)
-                                });
-                            })
-                            .child(
-                                icon(
-                                    "expui/general/closeSmall",
-                                    m.icon_size,
-                                    theme.tab_close_icon,
-                                )
-                                .group_hover("panel-tab-close", move |s| {
-                                    s.text_color(close_hovered)
-                                }),
-                            ),
+                        tab_strip::close_button(theme, m).on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            close_entity.update(cx, |this, cx| {
+                                this.panel_mut(side).current = h;
+                                this.close_tool_tab(side, ix, window, cx)
+                            });
+                        }),
                     )
                 })
                 .into_any_element()
