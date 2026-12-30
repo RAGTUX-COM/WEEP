@@ -190,6 +190,8 @@ pub enum Mark {
     Table,
     View,
     Column,
+    PrimaryColumn,
+    ForeignColumn,
     Key,
     ForeignKey,
     Index,
@@ -211,6 +213,7 @@ impl Mark {
             Mark::Table => ("weep/table", "⌸"),
             Mark::View => ("expui/general/show", "◫"),
             Mark::Column => ("weep/column", "▪"),
+            Mark::PrimaryColumn | Mark::ForeignColumn => ("weep/key", "▪"),
             Mark::Key => ("weep/key", "*"),
             Mark::ForeignKey => ("weep/key", "→"),
             Mark::Index => ("expui/toolwindows/find", "≡"),
@@ -317,13 +320,12 @@ pub struct Row {
     pub label: String,
     /// The secondary text after the label.
     pub note: String,
+    brief: Option<String>,
     pub tone: Tone,
     /// What Copy Name copies, where the row has a name.
     pub name: Option<String>,
     /// The button at a connection row's end.
     pub quick: Option<Verb>,
-    /// The row's tooltip where its note says less than the whole (a
-    /// connection's encryption and tunnel in full).
     pub tip: Option<String>,
 }
 
@@ -337,6 +339,7 @@ impl Row {
             name: Some(label.clone()),
             label,
             note: String::new(),
+            brief: None,
             tone: Tone::Normal,
             quick: None,
             tip: None,
@@ -346,6 +349,10 @@ impl Row {
     fn note(mut self, note: impl Into<String>) -> Row {
         self.note = note.into();
         self
+    }
+
+    fn caption(&self) -> &str {
+        self.brief.as_deref().unwrap_or(&self.note)
     }
 
     fn nameless(mut self) -> Row {
@@ -433,6 +440,30 @@ pub fn connection_note(info: &ConnectionInfo) -> (String, Tone) {
             (Busy::Idle, None) => (format!("{}{}", server(), link()), Tone::Normal),
         },
         ConnectionState::Disconnected => (server(), Tone::Normal),
+    }
+}
+
+fn connection_caption(info: &ConnectionInfo) -> String {
+    if info.state == ConnectionState::Connected {
+        match info.busy {
+            Busy::Reading => return "reading…".into(),
+            Busy::Running => return "running…".into(),
+            Busy::Idle => {
+                if let Some(link) = short_link(info) {
+                    return link;
+                }
+            }
+        }
+    }
+    let driver = info.driver.name();
+    let named = info
+        .name
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|part| part.eq_ignore_ascii_case(driver));
+    if named {
+        String::new()
+    } else {
+        driver.to_owned()
     }
 }
 
@@ -577,6 +608,39 @@ fn ordered(catalog: &Catalog) -> Vec<&Schema> {
     user.into_iter().chain(system).collect()
 }
 
+fn column_row(node: Node, table: &Table, column: &Column) -> Row {
+    let primary = table
+        .primary_key()
+        .is_some_and(|key| key.columns.contains(&column.name));
+    let foreign = table
+        .foreign_keys
+        .iter()
+        .find(|key| key.columns.contains(&column.name));
+    let mark = if primary {
+        Mark::PrimaryColumn
+    } else if foreign.is_some() {
+        Mark::ForeignColumn
+    } else {
+        Mark::Column
+    };
+    let mut row = Row::new(node, mark, &column.name).note(column_note(column));
+    if !column.type_name.is_empty() && row.note != column.type_name {
+        row.brief = Some(column.type_name.clone());
+    }
+    if primary || foreign.is_some() {
+        let mut tip = format!("{} {}", column.name, row.note);
+        if primary {
+            tip.push_str(" · Primary key");
+        }
+        if let Some(key) = foreign {
+            let (label, note) = foreign_key_texts(key);
+            tip.push_str(&format!(" · Foreign key {label} {note}"));
+        }
+        row.tip = Some(tip);
+    }
+    row
+}
+
 fn table_rows(rows: &mut Vec<Row>, at: &Node, table: &Table, open: &BTreeSet<Node>) {
     for part in Part::ALL {
         let count = part_len(table, part);
@@ -596,10 +660,7 @@ fn table_rows(rows: &mut Vec<Row>, at: &Node, table: &Table, open: &BTreeSet<Nod
         for ix in 0..count {
             let item = node.child(Step::Item(ix));
             rows.push(match part {
-                Part::Columns => {
-                    let column = &table.columns[ix];
-                    Row::new(item, Mark::Column, &column.name).note(column_note(column))
-                }
+                Part::Columns => column_row(item, table, &table.columns[ix]),
                 Part::Keys => {
                     let key = &table.keys[ix];
                     let (label, note) = key_texts(key);
@@ -736,6 +797,9 @@ pub fn tree_rows(connections: &[ConnectionInfo], open: &BTreeSet<Node>) -> Vec<R
             .note(note)
             .folds(open);
         row.tone = tone;
+        if tone != Tone::Error && info.state != ConnectionState::Connecting {
+            row.brief = Some(connection_caption(info));
+        }
         row.quick = Some(quick_verb(info));
         row.tip = connection_tip(info);
         let is_open = row.is_open();
@@ -1941,10 +2005,47 @@ fn tone_colors(row: &Row, selected: bool, focused: bool, theme: &Theme) -> (Hsla
     (label, note)
 }
 
-/// A row in the Fleet skin: the file tree's row (26 px pitch, the wash 1 px
-/// in, 16 px a level), a chevron's box where the row folds, the kind's
-/// icon, the label, the note in the secondary colour, and on a
-/// connection's row its button, shown under the pointer or when selected.
+fn tree_icon(row: &Row, theme: &Theme, m: &Metrics) -> gpui::Div {
+    let tint = match row.mark {
+        _ if row.tone == Tone::Dim => theme.icon_secondary,
+        Mark::PrimaryColumn | Mark::Key => theme.icon_yellow,
+        Mark::ForeignColumn | Mark::ForeignKey | Mark::Table | Mark::Database => theme.icon_blue,
+        Mark::View | Mark::Check => theme.icon_green,
+        Mark::Connection if row.quick != Some(Verb::Connect) => theme.icon_blue,
+        Mark::Column | Mark::Schema | Mark::Connection => theme.icon_primary,
+        _ => theme.icon_secondary,
+    };
+    let badge = match (row.tone, row.quick) {
+        (Tone::Error, _) => Some(theme.icon_red),
+        (_, Some(Verb::Disconnect)) => Some(theme.icon_green),
+        (_, Some(Verb::Cancel)) => Some(theme.icon_yellow),
+        _ => None,
+    };
+    div()
+        .relative()
+        .size(px(m.icon_size))
+        .flex_shrink_0()
+        .mr(px(m.tree_icon_gap))
+        .children(
+            row.mark
+                .icon()
+                .map(|(path, _)| icon(path, m.icon_size, tint)),
+        )
+        .when_some(badge, |d, color| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom(px(-m.control_border))
+                    .right(px(-m.control_border))
+                    .size(px(m.tree_badge_dot + 2. * m.control_border))
+                    .rounded_full()
+                    .border(px(m.control_border))
+                    .border_color(theme.island_background)
+                    .bg(color),
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fleet_row(
     ix: usize,
@@ -1957,17 +2058,7 @@ fn fleet_row(
     anchor: &crate::list::Anchor,
 ) -> AnyElement {
     let (label_color, note_color) = tone_colors(row, selected, focused, theme);
-    let indent = m.tree_pad_left + row.node.depth() as f32 * m.tree_indent;
-    let boxed = |child: Option<crate::assets::Icon>| {
-        div()
-            .size(px(m.icon_size))
-            .flex_shrink_0()
-            .mr(px(m.tree_icon_gap))
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(child)
-    };
+    let indent = row.node.depth() as f32 * (m.tree_indent / 2.);
     let chevron = row.open.map(|open| {
         icon(
             if open {
@@ -1975,14 +2066,10 @@ fn fleet_row(
             } else {
                 "expui/general/chevronRight"
             },
-            m.icon_size,
+            m.button_chevron_box,
             theme.icon_secondary,
         )
     });
-    let mark = row
-        .mark
-        .icon()
-        .map(|(path, _)| icon(path, m.icon_size, theme.icon_secondary));
     let group: SharedString = format!("database-row-{ix}").into();
     let quick = row.quick.map(|verb| {
         let (path, _, tip) = quick_look(verb);
@@ -2021,6 +2108,12 @@ fn fleet_row(
         (row.tone == Tone::Error || row.name.is_some() || row.note.chars().count() > LONG_NOTE)
             .then(|| format!("{} {}", row.label, row.note).trim_end().to_owned())
     });
+    let tip = tip.map(|detail| match (row.tone, row.quick) {
+        (Tone::Error, _) => detail,
+        (_, Some(Verb::Connect)) => format!("{detail} · Disconnected"),
+        (_, Some(Verb::Disconnect)) => format!("{detail} · Connected"),
+        _ => detail,
+    });
     div()
         .id(ElementId::NamedInteger("database-row".into(), ix as u64))
         .when(selected, |d| d.child(anchor.child()))
@@ -2048,32 +2141,51 @@ fn fleet_row(
                 .flex()
                 .items_center()
                 .pl(px(indent))
-                .pr(px(m.panel_pad_x))
+                .pr(px(m.tree_row_inset))
                 .rounded(px(m.tree_row_radius))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .when(selected && focused, |d| d.bg(theme.list_bg_focused))
                 .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
                 .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                .child(boxed(chevron))
-                .when(row.mark != Mark::None, |d| d.child(boxed(mark)))
+                .child(
+                    div()
+                        .w(px(m.button_chevron_box))
+                        .flex_shrink_0()
+                        .children(chevron),
+                )
+                .when(row.mark != Mark::None, |d| {
+                    d.child(tree_icon(row, theme, m))
+                })
                 .child(
                     div()
                         .min_w_0()
                         .overflow_hidden()
                         .text_color(label_color)
+                        .when(row.mark == Mark::Connection, |d| {
+                            d.font_weight(gpui::FontWeight::SEMIBOLD)
+                        })
                         .child(fitted(row.label.clone()).middle()),
                 )
-                .when(!row.note.is_empty(), |d| {
+                .when(!row.caption().is_empty(), |d| {
+                    let note = fitted(row.caption().to_owned());
+                    let note = if row.tone == Tone::Error {
+                        note
+                    } else {
+                        note.hide_if_cut()
+                    };
                     d.child(
                         div()
                             .ml(px(m.tree_icon_gap))
                             .min_w_0()
                             .flex_1()
-                            .truncate()
+                            .text_size(px(m.search_count_size))
                             .text_color(note_color)
-                            .child(SharedString::from(row.note.clone())),
+                            .child(note),
                     )
+                })
+                .when(row.caption().is_empty() && quick.is_some(), |d| {
+                    d.child(div().flex_1())
                 })
                 .children(quick),
         )
@@ -2363,6 +2475,7 @@ mod tests {
         });
         // The row says it short, the tooltip whole (the panel is narrow).
         assert_eq!(connection_note(&open).0, "PostgreSQL 17.2, TLS, SSH");
+        assert_eq!(connection_caption(&open), "TLS, SSH");
         assert_eq!(
             connection_tip(&open).as_deref(),
             Some("vault: PostgreSQL 17.2, TLS 1.3, SSH bastion")
@@ -2388,6 +2501,42 @@ mod tests {
         open.busy = Busy::Idle;
         open.server.as_mut().unwrap().tls = None;
         assert_eq!(connection_tip(&open), None);
+    }
+
+    #[test]
+    fn short_captions_keep_keys_types_and_connection_errors_distinct() {
+        let mut source = info("Orchard SQLite", ConnectionState::Connected, Some(shop()));
+        source.server = Some(ServerInfo {
+            product: "SQLite".into(),
+            version: "3.50.2".into(),
+            ..ServerInfo::default()
+        });
+        let db = std::slice::from_ref(&source);
+        let rows = tree_rows(db, &open_all(db));
+        assert_eq!(rows[0].caption(), "");
+        assert_eq!(rows[0].note, "SQLite 3.50.2");
+        let column = |name: &str| rows.iter().find(|r| r.label == name).unwrap();
+        let primary = column("id");
+        assert_eq!(primary.mark, Mark::PrimaryColumn);
+        assert_eq!(primary.caption(), "INTEGER");
+        assert!(primary
+            .tip
+            .as_ref()
+            .unwrap()
+            .contains("not null · Primary key"));
+        let foreign = column("customer_id");
+        assert_eq!(foreign.mark, Mark::ForeignColumn);
+        assert!(foreign.tip.as_ref().unwrap().contains("customers (id)"));
+        assert_eq!(column("status").caption(), "TEXT");
+        assert_eq!(column("status").note, "TEXT = 'new'");
+        source.name = "SQLiteBackup".into();
+        assert_eq!(connection_caption(&source), "SQLite");
+        source.busy = Busy::Reading;
+        assert_eq!(connection_caption(&source), "reading…");
+        source.busy = Busy::Idle;
+        source.state = ConnectionState::Failed("Missing file".into());
+        let rows = tree_rows(&[source], &BTreeSet::new());
+        assert_eq!(rows[0].caption(), "Missing file");
     }
 
     #[test]

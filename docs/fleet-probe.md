@@ -5256,7 +5256,8 @@ estimate, and every size and colour that could be is an existing metric or token
 
 | What | Value | From |
 |---|---|---|
-| Database tool's rows | the file tree's pitch, inset, indent and icon gap; the Breakpoints header; `run_tool_button`; a quick button's box `icon_size + 4` | existing metrics |
+| Database tool's rows | The Files row pitch, inset and icon gap. A level uses half the tree indent and the chevron uses the button's 12 px box so type names fit five levels in. Notes use the search count size. Header and actions use the Breakpoints header and run tool button. Quick button box is `icon_size + 4`. | WEEP estimates from existing metrics |
+| Database marks | The Files badge dot with a control border. Green for connected, yellow for busy, red for an error. Tables use the blue icon token. Gold and blue keys distinguish primary and foreign keys, with their roles spelt out on hover. | Existing theme tokens and metrics. Database Client in VS Code suggested the distinction. |
 | Its icons | `weep/database`, `weep/table`, `weep/column`, `weep/key` drawn for it (16 grid, 1 px strokes; expui's `nodes/*` are filled and paint as blobs); the rest existing expui and `weep/` icons; a glyph per row kind in the tui skin | WEEP's own |
 | `LONG_NOTE` | 24 chars, from which a row's note gets a tooltip | estimate |
 | `SKELETON_ROWS` | 8 rows in a connections file WEEP writes | estimate |
