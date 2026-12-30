@@ -19,9 +19,6 @@ pub fn panel_label(
     m: &crate::theme::Metrics,
     window: &gpui::Window,
 ) -> Div {
-    if m.panel_tab_label_size <= m.ui_font_size {
-        return label(text, selected);
-    }
     let text = crate::label::single_line(text);
     let mut run = window.text_style().to_run(text.len());
     run.font = theme.ui_font.clone();

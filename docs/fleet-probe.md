@@ -8879,16 +8879,16 @@ Regular to Medium for the inactive label moved 166 → 223 to 192 → 223.
 The active label uses Semibold. The reserved width accounts for both states.
 In Settings, switching Global and Orchard kept the start of Orchard at
 x=518 instead of moving it to 516. The same test on the Commit, Push and
-Keymap labels favoured Medium. This observation concerns Windows UI text.
-It does not set the editor font or change other platforms' default weight.
+Keymap labels favoured Medium. WEEP uses that weight for UI labels
+on all three desktops. The editor keeps its own font settings.
 
 On a Windows display at 100%, compare the text masks for Search, History,
 .gitignore and README.md at 80, 90, 100, 110, 120, 130, 150 and 170% app zoom.
 The closest DirectWrite sizes were 10.43, 11.73, 12.41, 14.34, 15.67, 16.96,
-19.57 and 22.19 px. WEEP estimates 12.4 px at native size and 13.045 times
-zoom otherwise. These are matches to the ink, not row sizes. Other display
-scales keep the previous 13 px base. Enable kerning for both measurement
-and drawing. At 110% this brought Keymap from 16% to 2% mask difference
+19.57 and 22.19 px. WEEP uses 12.4 logical px at 100% app zoom and
+13.045 times zoom elsewhere. The estimates fit the glyphs. Row height
+uses the original 13 px base. Kerning applies to both measurement and
+drawing. At 110% this brought Keymap from 16% to 2% mask difference
 (sum of absolute differences over combined coverage, aligned to whole
 pixels). At that zoom Orchard, feature/apples and Commit measured 55×12,
 100×14 and 53×12 px in both windows at 15% coverage. The project and branch
@@ -9045,8 +9045,8 @@ The integration checks used Git for Windows 2.54.0. Pull uses
 `git fetch --porcelain` and, for diverged branches, `git merge-tree --write-tree`.
 WEEP can detect an earlier upstream rewrite when a fork point remains
 in the tracking reflog. Expired reflogs, external writers racing Git itself
-and remote authentication were outside these checks. Repeat the UI probes
-on other operating systems and display scales before applying the same rules.
+and remote authentication were outside these checks. The equivalent
+UI probes on macOS and Linux remain open.
 
 ## Windows Git and History follow-up (2026-12-26)
 
@@ -9304,3 +9304,17 @@ a failed test, total percentage, both buttons and a file row fit together.
 In the bottom panel End reached the last file. Page Up and Enter opened
 the first missed line in the selected file. Clearing the results and
 running again returned to the first file.
+
+### Tool tabs and Settings at different display densities, 30 December 2026
+
+At 100% app zoom, changing the display scale from 1× to 2× used to change
+the default label size from 12.4 to 13 logical px. The space reserved for
+tool labels also changed from 13.36 to 13 px. WEEP now uses the estimates
+from the Windows text masks at every density. Settings reserves 13.28 px
+for scope labels and 18.75 px for headings. Both sides of a scope button
+have 8 px of padding including the border. These sizes follow app zoom.
+
+At each display density the tab keeps two equal insets around its icon.
+If centring the Settings column leaves an odd device pixel, it goes on
+the left. The geometry tests cover 1×, 1.25×, 1.5×, 1.75×, 2× and 2.5×.
+The captures use a 1× Windows display.

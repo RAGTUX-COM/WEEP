@@ -4809,11 +4809,8 @@ impl Workspace {
         let panel = &self.panel(side).halves[h];
         let entity = cx.entity();
         let panel_focused = self.half_holds_focus(side, h, window, cx);
-        let inset = if window.scale_factor() == 1. {
-            (m.island_margin + m.panel_pad_x).round() - m.island_margin.round()
-        } else {
-            m.panel_pad_x
-        };
+        let inset = crate::skin::snap(window, m.island_margin + m.panel_pad_x)
+            - crate::skin::snap(window, m.island_margin);
         // During a drag the dragged tab has left the row and the gap lies
         // where it would land, as in the editor's rows.
         let rows = self.half_row(side, h);

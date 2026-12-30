@@ -2609,8 +2609,7 @@ impl SettingsView {
             .when(scope == Scope::Workspace, |d| {
                 d.tooltip(crate::tooltip::Tooltip::text(label.clone()))
             })
-            .pl(px(m.settings_scope_pad_x))
-            .pr(px(m.settings_scope_pad_end))
+            .px(px(m.settings_scope_pad_x))
             .flex()
             .items_center()
             .rounded(px(m.button_radius))
@@ -3155,9 +3154,7 @@ impl Render for SettingsView {
             .text_color(theme.text_primary)
             // Fleet puts the odd pixel on the left. The spacer shrinks to zero
             // before the column gives up any of its width.
-            .when(window.scale_factor() == 1., |d| {
-                d.child(div().w(px(1.)).min_w_0())
-            })
+            .child(div().w(px(1. / window.scale_factor())).min_w_0())
             .child(
                 div()
                     .w_full()

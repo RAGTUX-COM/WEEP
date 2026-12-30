@@ -213,6 +213,7 @@ pub mod metrics {
     pub const PANEL_COLLAPSE_SIZE: f32 = 100.;
     /// A tool panel's own tab row ("Files", "Search", "Git", "History", "+").
     pub const PANEL_TAB_HEIGHT: f32 = 28.;
+    pub const PANEL_TAB_LABEL_SIZE: f32 = 13.36;
     pub const TAB_RADIUS: f32 = 4.;
     /// A text panel tab's padding, selected or not: Fleet's tabs keep their
     /// places when another is selected (M10 merged-tree pass, `git-fleet-git-tool`:
@@ -1853,12 +1854,10 @@ pub mod metrics {
     /// card's top (55 in a search's results). So the page starts 13 under
     /// the separator, a title is 16 under the card before it, its card 7
     /// under its 32 px line, a card's padding 8 at the top and 13 at the
-    /// bottom, and cards 10 apart (none while searching). The title's 19 px
-    /// is an estimate: WEEP's 13 px text was 2 % narrower than Fleet's and
-    /// its 20 px title 6 % wider.
+    /// bottom, and cards 10 apart (none while searching).
     pub const SETTINGS_CONTENT_TOP: f32 = 13.;
     pub const SETTINGS_TITLE_TOP: f32 = 16.;
-    pub const SETTINGS_TITLE_SIZE: f32 = 19.;
+    pub const SETTINGS_TITLE_SIZE: f32 = 18.75;
     pub const SETTINGS_TITLE_LINE: f32 = 32.;
     pub const SETTINGS_TITLE_GAP: f32 = 7.;
     pub const SETTINGS_TITLE_PAD_X: f32 = 4.;
@@ -1879,7 +1878,8 @@ pub mod metrics {
     pub const SETTINGS_GROUP_TOP: f32 = 8.67;
     pub const SETTINGS_GROUP_SPACER: f32 = 16.;
     pub const SETTINGS_SCROLLBAR: f32 = 6.;
-    pub const SETTINGS_SCOPE_PAD_X: f32 = 8.67;
+    pub const SETTINGS_SCOPE_PAD_X: f32 = 8.;
+    pub const SETTINGS_SCOPE_LABEL_SIZE: f32 = 13.28;
     /// Rows on Linux (2026-12-18, lane D): a 14 px check box (717-731) with
     /// its label 8 after (739) and a white tick about 9.5 x 7.5; a label's
     /// line 18 (the search's wash behind a match is 18 tall); a check box's
@@ -1952,14 +1952,10 @@ pub mod metrics {
     /// The scope chips' counts (lane D, `f-24-noresult.png`): a 16 px round
     /// badge of `search.counter.background` 7.5 after the label's ink, 12.5
     /// before the chip's outer edge (Global's chip 464-548.5, the badge
-    /// 520-536); so 6 after the label's box. A chip without a count ends
-    /// 8 after its label's ink (Global's 464-521.5, where `SETTINGS_SCOPE_PAD_X`
-    /// at both sides made WEEP's 2.5 wider, the polish pass): its padding
-    /// at the end 2.5 less, the badge's 5 more.
+    /// 520-536), so 6 after the label's box.
     pub const SETTINGS_BADGE: f32 = 16.;
     pub const SETTINGS_BADGE_GAP: f32 = 6.;
     pub const SETTINGS_BADGE_END: f32 = 5.;
-    pub const SETTINGS_SCOPE_PAD_END: f32 = 6.17;
     /// No result (`f-24-noresult.png`): "No settings found" 15 px semibold,
     /// its cap 59 under the separator at the column's left plus 16, over
     /// "Adjust your search or discover relevant plugins" in secondary text,
@@ -2266,7 +2262,7 @@ scaled_metrics!(
     editor_min_height = EDITOR_MIN_HEIGHT,
     panel_collapse_size = PANEL_COLLAPSE_SIZE,
     panel_tab_height = PANEL_TAB_HEIGHT,
-    panel_tab_label_size = UI_FONT_SIZE,
+    panel_tab_label_size = PANEL_TAB_LABEL_SIZE,
     panel_tab_radius = TAB_RADIUS,
     panel_tab_pad_x = PANEL_TAB_PAD_X,
     panel_tab_margin_right = PANEL_TAB_MARGIN_RIGHT,
@@ -3006,7 +3002,7 @@ scaled_metrics!(
     shortcut_dialog_width = SHORTCUT_DIALOG_WIDTH,
     settings_scope_gap = SETTINGS_SCOPE_GAP,
     settings_scope_height = SETTINGS_SCOPE_HEIGHT,
-    settings_scope_label_size = UI_FONT_SIZE,
+    settings_scope_label_size = SETTINGS_SCOPE_LABEL_SIZE,
     settings_scope_name_gap = SETTINGS_SCOPE_NAME_GAP,
     settings_scope_chip_gap = SETTINGS_SCOPE_CHIP_GAP,
     settings_tree_link_gap = SETTINGS_TREE_LINK_GAP,
@@ -3070,7 +3066,6 @@ scaled_metrics!(
     settings_badge = SETTINGS_BADGE,
     settings_badge_gap = SETTINGS_BADGE_GAP,
     settings_badge_end = SETTINGS_BADGE_END,
-    settings_scope_pad_end = SETTINGS_SCOPE_PAD_END,
     settings_empty_top = SETTINGS_EMPTY_TOP,
     settings_empty_pad_x = SETTINGS_EMPTY_PAD_X,
     settings_empty_title_size = SETTINGS_EMPTY_TITLE_SIZE,
@@ -3165,14 +3160,11 @@ fn snap_at(scale: f32) -> impl Fn(f32) -> f32 {
 
 impl Metrics {
     pub fn set_ui_scale(&self, window: &mut Window) {
-        let size = self.ui_text_size(window.scale_factor());
-        window.set_rem_size(px(size));
+        window.set_rem_size(px(self.ui_text_size()));
     }
 
-    fn ui_text_size(&self, scale: f32) -> f32 {
-        if scale != 1. {
-            self.ui_font_size
-        } else if (self.zoom - 1.).abs() < f32::EPSILON {
+    fn ui_text_size(&self) -> f32 {
+        if (self.zoom - 1.).abs() < f32::EPSILON {
             12.4
         } else {
             13.045 * self.zoom
@@ -3492,18 +3484,10 @@ impl Metrics {
     fn snap_settings(mut self, scale: f32) -> Self {
         let snap = snap_at(scale);
         let edge = self.control_border - metrics::CONTROL_BORDER;
-        if scale == 1. {
-            let pad = (snap(8. * self.zoom) - self.control_border).max(0.);
-            self.settings_scope_pad_x = pad;
-            self.settings_scope_pad_end = pad;
-            self.settings_scope_label_size = 13.28 * self.zoom;
-            self.settings_scope_chip_gap = snap(self.settings_scope_chip_gap);
-            self.settings_column_width = snap(self.settings_column_width);
-            self.settings_column_inset = snap(self.settings_column_inset);
-        } else {
-            self.settings_scope_pad_x = (self.settings_scope_pad_x - edge).max(0.);
-            self.settings_scope_pad_end = (self.settings_scope_pad_end - edge).max(0.);
-        }
+        self.settings_scope_pad_x = (snap(self.settings_scope_pad_x) - self.control_border).max(0.);
+        self.settings_scope_chip_gap = snap(self.settings_scope_chip_gap);
+        self.settings_column_width = snap(self.settings_column_width);
+        self.settings_column_inset = snap(self.settings_column_inset);
         self.settings_separator_gap =
             (snap(metrics::SETTINGS_SEPARATOR_OFFSET * self.zoom) - self.control_border).max(0.);
         // Round both insets before adding them to the icon. Rounding the
@@ -3512,21 +3496,17 @@ impl Metrics {
         let gap = snap(self.settings_tree_row - self.settings_tree_wash);
         self.settings_tree_wash = 2. * inset + snap(self.icon_size);
         self.settings_tree_row = self.settings_tree_wash + gap;
-        if scale == 1. {
-            self.settings_title_size = 18.75 * self.zoom;
-            self.settings_field_height = snap(self.settings_field_height);
-            self.settings_scope_height = snap(self.settings_scope_height);
-            self.settings_scope_gap =
-                snap(self.icon_size) + snap(self.settings_scope_gap - self.icon_size);
-            let tree_start = snap(metrics::SETTINGS_TREE_OFFSET * self.zoom);
-            self.settings_tree_top = tree_start - self.control_border - gap / 2.;
-            self.settings_content_top = snap(self.settings_content_top) - edge;
-            self.settings_title_line = snap(self.settings_title_line);
-            self.settings_content_gap = snap(self.settings_content_gap);
-            self.settings_list_min_column = self.settings_label_width
-                + self.settings_content_gap
-                + self.settings_page_min_width();
-        }
+        self.settings_field_height = snap(self.settings_field_height);
+        self.settings_scope_height = snap(self.settings_scope_height);
+        self.settings_scope_gap =
+            snap(self.icon_size) + snap(self.settings_scope_gap - self.icon_size);
+        let tree_start = snap(metrics::SETTINGS_TREE_OFFSET * self.zoom);
+        self.settings_tree_top = tree_start - self.control_border - gap / 2.;
+        self.settings_content_top = snap(self.settings_content_top) - edge;
+        self.settings_title_line = snap(self.settings_title_line);
+        self.settings_content_gap = snap(self.settings_content_gap);
+        self.settings_list_min_column =
+            self.settings_label_width + self.settings_content_gap + self.settings_page_min_width();
         self
     }
 
@@ -3535,22 +3515,17 @@ impl Metrics {
     fn snap_tabs(mut self, scale: f32) -> Self {
         let snap = snap_at(scale);
         let bar = snap(self.editor_tab_bar_height);
-        let height = snap(self.icon_size) + 2. * snap(self.panel_tab_pad_x);
+        self.panel_tab_pad_x = snap(self.panel_tab_pad_x);
+        let height = snap(self.icon_size) + 2. * self.panel_tab_pad_x;
         let top = (((bar - height) * scale).round() / 2.).ceil() / scale;
         self.editor_tab_bar_height = bar;
         self.panel_tab_height = height;
         self.editor_tab_height = height;
         self.panel_header_pad_top = top;
         self.panel_header_pad_bottom = bar - height - top - self.git_field_top;
-        let spacing = snap(self.panel_tab_gap + self.panel_tab_margin_right);
         self.panel_tab_gap = snap(self.panel_tab_gap);
-        self.panel_tab_margin_right = spacing - self.panel_tab_gap;
-        if scale == 1. {
-            self.panel_tab_label_size = 13.36 * self.zoom;
-            self.panel_tab_pad_x = snap(self.panel_tab_pad_x);
-            self.panel_tab_margin_right = self.panel_tab_gap;
-            self.panel_tab_min_width = 2. * snap(self.panel_tab_min_width / 2.);
-        }
+        self.panel_tab_margin_right = snap(self.panel_tab_margin_right);
+        self.panel_tab_min_width = 2. * snap(self.panel_tab_min_width / 2.);
         // The stroke grows inwards. Titles and close targets keep their width.
         let extra = self.control_border - snap(self.editor_tab_border).max(1. / scale);
         self.editor_tab_border = self.control_border;
@@ -5201,13 +5176,37 @@ mod tests {
     }
 
     #[test]
-    fn text_uses_the_current_monitor_without_resizing_rows() {
+    fn moving_between_displays_preserves_label_sizes_and_settings_insets() {
+        for zoom in [0.8, 1., 1.1, 1.2, 1.5, 1.7, 2.] {
+            let raw = Metrics::at(zoom);
+            let reference = raw.snap_controls(1.);
+            for scale in [1.25, 1.5, 1.75, 2., 2.5] {
+                let m = raw.snap_controls(scale);
+                assert_eq!(m.ui_text_size(), reference.ui_text_size());
+                assert_eq!(m.panel_tab_label_size, reference.panel_tab_label_size);
+                assert_eq!(
+                    m.settings_scope_label_size,
+                    reference.settings_scope_label_size
+                );
+                assert_eq!(m.settings_title_size, reference.settings_title_size);
+                let pad = m.settings_scope_pad_x + m.control_border;
+                assert!((pad - snap_at(scale)(8. * zoom)).abs() < 0.001);
+                assert_eq!(m.panel_tab_gap, m.panel_tab_margin_right);
+                assert_eq!(
+                    m.panel_tab_height,
+                    2. * m.panel_tab_pad_x + snap_at(scale)(m.icon_size)
+                );
+                assert_eq!(m.settings_column_width, snap_at(scale)(720. * zoom));
+            }
+        }
+    }
+
+    #[test]
+    fn ui_text_uses_the_measured_zoom_without_resizing_rows() {
         let m = Metrics::at(1.);
-        assert_eq!(m.ui_text_size(1.), 12.4);
-        assert_eq!(m.ui_text_size(1.5), 13.);
+        assert_eq!(m.ui_text_size(), 12.4);
         let zoomed = Metrics::at(1.1);
-        assert!((zoomed.ui_text_size(1.) - 14.35).abs() < 0.01);
-        assert_eq!(zoomed.ui_text_size(1.5), zoomed.ui_font_size);
+        assert!((zoomed.ui_text_size() - 14.35).abs() < 0.01);
         assert_eq!(zoomed.tree_row_height, m.tree_row_height * 1.1);
     }
 
@@ -5521,23 +5520,14 @@ mod tests {
             (1.3, 41., 44.),
             (1.5, 48., 51.),
         ] {
-            let raw = Metrics::at(zoom);
-            let m = raw.snap_controls(1.);
+            let m = Metrics::at(zoom).snap_controls(1.);
             assert_eq!((m.settings_tree_wash, m.settings_tree_row), (wash, pitch));
             assert_eq!(m.control_border, m.input_focus_border);
-            assert_eq!(m.settings_scope_pad_x, m.settings_scope_pad_end);
             assert_eq!(
                 m.settings_scope_pad_x + m.control_border,
                 (8. * zoom).round()
             );
             assert_eq!(m.settings_title_size, 18.75 * zoom);
-            let m = raw.snap_controls(1.5);
-            for (inset, before) in [
-                (m.settings_scope_pad_x, raw.settings_scope_pad_x),
-                (m.settings_scope_pad_end, raw.settings_scope_pad_end),
-            ] {
-                assert!((inset + m.control_border - (before + 1.)).abs() < 0.001);
-            }
         }
     }
 
