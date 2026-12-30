@@ -9287,3 +9287,20 @@ inset. Interior gaps still follow the panel animation.
 At 100% display scaling the before and after PNGs are identical for
 Files and Show Diff at 100% zoom, Git at 110%, and Files at 120% in
 dark and 150% in light. Tests cover six display scales, 1× to 2.5×.
+
+### Coverage with long paths, 30 December 2026
+
+WEEP estimate. At 110% a 322-unit side panel showed none of the counts
+or percentages beside 24 long Go file names. Reserve the shaped width of
+`88.8%` and a chevron gap. Fit the file name from both ends, then the
+folder in the space left. Drop the counts before the percentage if
+`00000…00.ext`, the file icon and the count columns cannot fit. A tooltip
+gives the path and both line counts. A pane shorter than a header and two
+tree rows puts the run status in the header.
+
+Checked on Windows with 25 files. At 160%, 200 units wide, the name
+still distinguished `_00.go` from `_10.go`. At 200% in a split side panel
+a failed test, total percentage, both buttons and a file row fit together.
+In the bottom panel End reached the last file. Page Up and Enter opened
+the first missed line in the selected file. Clearing the results and
+running again returned to the first file.
