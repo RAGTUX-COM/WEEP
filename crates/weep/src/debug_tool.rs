@@ -2271,7 +2271,7 @@ impl DebugTool {
             let short = row
                 .type_name
                 .as_ref()
-                .and_then(|_| row.value.as_ref())
+                .and(row.value.as_ref())
                 .map(|value| format!("{}{}{value}", row.name, row_separator(&row.kind)).into());
             let text = SharedString::from(text);
             div()

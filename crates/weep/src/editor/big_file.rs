@@ -15,6 +15,7 @@ enum Choice {
 }
 
 const CHOICES: [Choice; 3] = [Choice::Preview, Choice::Reveal, Choice::Open];
+const HEADING_ROWS: usize = 1;
 
 impl Choice {
     fn label(self, bytes: u64, fits: impl Fn(&str) -> bool) -> String {
@@ -61,7 +62,9 @@ impl EditorView {
                 let back = key.key == "up" || mods.shift;
                 let step = if back { CHOICES.len() - 1 } else { 1 };
                 actions.selected = (actions.selected + step) % CHOICES.len();
-                actions.scroll.scroll_to_item(actions.selected + 1);
+                actions
+                    .scroll
+                    .scroll_to_item(HEADING_ROWS + actions.selected);
                 cx.notify();
             }
             _ => return,
@@ -94,7 +97,7 @@ impl EditorView {
                 None => px(theme.ui_text_width(text, window).ceil()) <= width,
             };
             let line = cell.map_or(m.big_file_line, |c| c.h);
-            let block = px(line * (CHOICES.len() + 1) as f32);
+            let block = px(line * (HEADING_ROWS + CHOICES.len()) as f32);
             let (icon_height, gap, pad) = match cell {
                 Some(c) => (2. * c.h, c.h, 0.),
                 None => (
@@ -160,7 +163,7 @@ impl EditorView {
                                         gpui::transparent_black()
                                     }),
                             })
-                            .child(crate::label::wrapped(action.label(bytes, &fits), None))
+                            .child(crate::label::wrapped(action.label(bytes, fits), None))
                             .on_click(on_click)
                     });
             div()

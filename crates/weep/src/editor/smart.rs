@@ -3456,7 +3456,10 @@ mod nav_chain_tests {
         let mut smart = SmartState::default();
         let problems = [problem(3..7, "missing")];
         let key = FixKey::of(&problems, 0).unwrap();
-        assert_eq!(smart.sync_fixes(&problems, None, Some(0)), [key.clone()]);
+        assert_eq!(
+            smart.sync_fixes(&problems, None, Some(0)),
+            std::slice::from_ref(&key)
+        );
         smart.fixes.answer(
             key,
             vec!["Create".into()],

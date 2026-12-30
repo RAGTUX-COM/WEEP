@@ -49,7 +49,7 @@ pub fn file_size(bytes: u64) -> String {
         return format!("{bytes} B");
     };
     let value = bytes as f64 / step as f64;
-    if value < 10. && bytes % step != 0 {
+    if value < 10. && !bytes.is_multiple_of(step) {
         format!("{value:.1} {unit}")
     } else {
         format!("{value:.0} {unit}")
