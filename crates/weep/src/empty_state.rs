@@ -100,6 +100,15 @@ enum Arrangement {
     ActionFirst,
 }
 
+impl Arrangement {
+    fn button_gap(&self, m: &Metrics) -> f32 {
+        match self {
+            Self::ActionFirst => m.empty_tool_gap_title,
+            Self::TextFirst | Self::WithIcon => m.empty_tool_gap_text,
+        }
+    }
+}
+
 fn arrangement(height: f32, content: f32, m: &Metrics) -> Arrangement {
     let room = height - m.empty_tool_drop;
     if room < content {
@@ -196,24 +205,26 @@ impl<D: Into<SharedString>> EmptyState<D> {
                             .text_color(tertiary),
                     )
             };
-            let block = || {
+            let block = |gap| {
                 div()
                     .w(width)
                     .flex()
                     .flex_col()
                     .items_start()
                     .text_size(gpui::rems(1.))
-                    .gap(px(m.empty_tool_gap_text))
+                    .gap(px(gap))
                     .child(message())
             };
-            let mut content = block().children(measure_button).into_any_element();
+            let mut content = block(m.empty_tool_gap_text)
+                .children(measure_button)
+                .into_any_element();
             let natural = content.layout_as_root(
                 size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
                 window,
                 cx,
             );
             let layout = arrangement(bounds.height.into(), natural.height.into(), &m);
-            let main = block()
+            let main = block(layout.button_gap(&m))
                 .when(layout == Arrangement::ActionFirst, |d| d.flex_col_reverse())
                 .children(button);
             let column = div()
@@ -374,6 +385,19 @@ mod tests {
             );
             assert_eq!(arrangement(220. * zoom, content, &m), Arrangement::WithIcon);
         }
+    }
+
+    #[test]
+    fn short_todo_panel_fits_the_last_line_below_refresh() {
+        let m = Metrics::at(1.55);
+        let height = 160.;
+        let copy = m.button_height
+            + m.empty_panel_title_line
+            + m.empty_tool_gap_title
+            + 3. * m.empty_panel_text_line;
+        let layout = arrangement(height, copy + m.empty_tool_gap_text, &m);
+        assert_eq!(layout, Arrangement::ActionFirst);
+        assert!(m.empty_tool_drop + copy + layout.button_gap(&m) <= height);
     }
 
     #[test]

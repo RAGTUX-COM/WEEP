@@ -9318,3 +9318,12 @@ At each display density the tab keeps two equal insets around its icon.
 If centring the Settings column leaves an odd device pixel, it goes on
 the left. The geometry tests cover 1×, 1.25×, 1.5×, 1.75×, 2× and 2.5×.
 The captures use a 1× Windows display.
+
+### Refresh in a short tool, 30 December 2026
+
+WEEP on Windows at 155%, a 990 × 481 client with both side panels open.
+The 160 px below the TODO tab fit Refresh and three lines of instructions
+when the gap below the button matches the gap below the title. The 12 px
+gap clipped the last line. The compact gap applies only when the button
+moves ahead of the message. Smaller tools still scroll. This is a WEEP
+adjustment.
