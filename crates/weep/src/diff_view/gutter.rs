@@ -79,33 +79,19 @@ impl Columns {
 
     fn new(m: &Metrics, digits: usize, advance: f32, staging: bool) -> Self {
         let number = (advance * digits as f32).ceil();
-        if cfg!(target_os = "windows") {
-            let extra = (number - m.diff_number_width).max(0.);
-            let old_start = m.diff_old_gutter + extra;
-            let old_width = number.max(m.checkbox);
-            let insets = if staging { 4. } else { 3. };
-            let new_end = insets * m.diff_wash_inset + m.checkbox + extra;
-            Self {
-                numbers: true,
-                old_width,
-                old_gap: old_start - old_width,
-                arrow_centre: old_start - m.checkbox / 2.,
-                new_width: old_width,
-                new_end,
-                text_start: new_end + m.diff_number_gap,
-            }
-        } else {
-            let width = m.diff_number_width.max(number);
-            let extra = width - m.diff_number_width;
-            Self {
-                numbers: true,
-                old_width: width,
-                old_gap: m.diff_old_number_right,
-                arrow_centre: m.diff_old_number_right,
-                new_width: width,
-                new_end: m.diff_new_number_right + extra,
-                text_start: m.diff_new_text_x + extra,
-            }
+        let extra = (number - m.diff_number_width).max(0.);
+        let old_start = m.diff_old_gutter + extra;
+        let old_width = number.max(m.checkbox);
+        let insets = if staging { 4. } else { 3. };
+        let new_end = insets * m.diff_wash_inset + m.checkbox + extra;
+        Self {
+            numbers: true,
+            old_width,
+            old_gap: old_start - old_width,
+            arrow_centre: old_start - m.checkbox / 2.,
+            new_width: old_width,
+            new_end,
+            text_start: new_end + m.diff_number_gap,
         }
     }
 }
@@ -321,7 +307,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "windows")]
     fn line_numbers_grow_into_the_gutter_before_moving_the_text() {
         let m = Metrics::at(1.);
         for staging in [false, true] {

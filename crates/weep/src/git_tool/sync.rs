@@ -1,6 +1,14 @@
 use super::*;
 
 fn branch_chip(m: &Metrics, window: &Window) -> gpui::Div {
+    use crate::theme::{center_remainder, device_line, metrics::CONTROL_BORDER};
+
+    let edge = (m.control_border - f32::from(device_line(window, CONTROL_BORDER))).max(0.);
+    let pad = center_remainder(
+        m.git_chip_height - edge,
+        m.button_height,
+        window.scale_factor(),
+    );
     div()
         .h(px(m.git_chip_height))
         .px(px(m.git_chip_pad_x))
@@ -8,16 +16,8 @@ fn branch_chip(m: &Metrics, window: &Window) -> gpui::Div {
         .items_center()
         .rounded(px(m.button_radius))
         .border(px(m.control_border))
-        .when(cfg!(target_os = "windows"), |chip| {
-            use crate::theme::{center_remainder, device_line, metrics::CONTROL_BORDER};
-            let edge = (m.control_border - f32::from(device_line(window, CONTROL_BORDER))).max(0.);
-            let pad = center_remainder(
-                m.git_chip_height - edge,
-                m.button_height,
-                window.scale_factor(),
-            );
-            chip.line_height(px(m.button_height)).pb(px(edge + pad))
-        })
+        .line_height(px(m.button_height))
+        .pb(px(edge + pad))
 }
 
 impl SyncState {
@@ -346,13 +346,8 @@ impl GitTool {
         let st = &self.stops;
         let ahead = self.sync.outgoing.len().max(self.unsynced);
         let behind = self.sync.incoming.len().max(self.sync.behind);
-        let row_margin = |height| {
-            if cfg!(target_os = "windows") {
-                crate::theme::center_remainder(m.git_sync_row, height, window.scale_factor())
-            } else {
-                0.
-            }
-        };
+        let row_margin =
+            |height| crate::theme::center_remainder(m.git_sync_row, height, window.scale_factor());
         let button = |id: &'static str,
                       label: &'static str,
                       stop: &FocusHandle,
@@ -447,9 +442,7 @@ impl GitTool {
                 .pl(px(m.panel_pad_x + m.git_header_pad_x))
                 .pr(px(m.git_sync_right))
                 .h(px(m.git_header_height))
-                .when(cfg!(target_os = "windows"), |d| {
-                    d.line_height(px(m.button_height))
-                })
+                .line_height(px(m.button_height))
                 .flex()
                 .items_center()
                 .child(
@@ -520,9 +513,7 @@ impl GitTool {
                 })
                 .flex_shrink_0()
                 .h(px(m.git_sync_row))
-                .when(cfg!(target_os = "windows"), |d| {
-                    d.line_height(px(m.button_height))
-                })
+                .line_height(px(m.button_height))
                 .pr(px((m.git_sync_right - m.panel_pad_x).max(0.)))
                 .flex()
                 .items_center()

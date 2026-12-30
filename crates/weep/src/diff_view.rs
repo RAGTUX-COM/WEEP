@@ -2511,7 +2511,6 @@ impl DiffView {
                         .text_color(theme.line_number)
                         .font(gpui::font(theme.mono_font.clone()))
                         .flex()
-                        .when(!cfg!(target_os = "windows"), |d| d.justify_end())
                         .when(columns.numbers, |d| {
                             d.child(SharedString::from(side.number.to_string()))
                         })

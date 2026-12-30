@@ -861,7 +861,6 @@ pub mod metrics {
     pub const GIT_ROWS_GAP: f32 = 2.;
     pub const GIT_ROW: f32 = 26.;
     pub const GIT_GLYPH_X: f32 = 16.67;
-    pub const GIT_STATUS_DOT: f32 = 6.;
     pub const GIT_ROW_ACTION: f32 = 22.;
     pub const GIT_STATUS_X: f32 = 14.;
     pub const GIT_ICON_X: f32 = 34.;
@@ -994,7 +993,6 @@ pub mod metrics {
     pub const DIFF_STRIP: f32 = 6.;
     pub const DIFF_ROW: f32 = 22.;
     pub const DIFF_OLD_TEXT_X: f32 = 7.33;
-    pub const DIFF_OLD_NUMBER_RIGHT: f32 = 22.;
     pub const DIFF_SEPARATOR: f32 = 2.;
     pub const DIFF_NEW_NUMBER_RIGHT: f32 = 35.33;
     pub const DIFF_FILE_NUMBER_GAP: f32 = 11.;
@@ -2510,7 +2508,6 @@ scaled_metrics!(
     git_rows_gap = GIT_ROWS_GAP,
     git_row = GIT_ROW,
     git_glyph_x = GIT_GLYPH_X,
-    git_status_dot = GIT_STATUS_DOT,
     git_row_action = GIT_ROW_ACTION,
     git_status_x = GIT_STATUS_X,
     git_icon_x = GIT_ICON_X,
@@ -2586,7 +2583,6 @@ scaled_metrics!(
     diff_strip = DIFF_STRIP,
     diff_row = DIFF_ROW,
     diff_old_text_x = DIFF_OLD_TEXT_X,
-    diff_old_number_right = DIFF_OLD_NUMBER_RIGHT,
     diff_separator = DIFF_SEPARATOR,
     diff_new_number_right = DIFF_NEW_NUMBER_RIGHT,
     diff_file_number_gap = DIFF_FILE_NUMBER_GAP,
