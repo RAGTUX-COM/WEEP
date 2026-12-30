@@ -722,6 +722,27 @@ fn a_profile_becomes_lines_with_hits() {
 }
 
 #[test]
+fn coverage_ending_at_column_one_leaves_the_following_line_unmarked() {
+    let dir = shapes();
+    let modules = crate::go_test::modules_of(dir.path());
+    let (_, blocks) = cover::parse_profile(
+        "mode: atomic
+example.com/shapes/geo/area.go:5.2,5.20 1 5
+example.com/shapes/geo/area.go:6.3,7.1 1 0
+example.com/shapes/geo/area.go:8.2,8.14 1 5
+example.com/shapes/geo/area.go:9.1,9.1 1 0
+",
+    );
+    let files = cover::file_hits(&blocks, &modules);
+    let lines: Vec<_> = files[0]
+        .lines
+        .iter()
+        .map(|line| (line.line + 1, line.hits, line.partial))
+        .collect();
+    assert_eq!(lines, [(5, 5, false), (6, 0, false), (8, 5, false)]);
+}
+
+#[test]
 fn a_coverage_run_takes_a_rows_packages_and_measures_the_module() {
     let row = serde_json::json!({
         "type": "go-test", "name": "t", "buildParams": "./geo",
@@ -943,8 +964,16 @@ fn the_real_go_test_measures_coverage() {
             .copied()
             .unwrap()
     };
+    // Go 1.26 includes the opening brace in the untaken block. Go 1.27
+    // starts that block at the return on the next line.
+    let body = blocks
+        .iter()
+        .find(|b| b.file.ends_with("/area.go") && b.end.0 == 7)
+        .unwrap();
+    assert!(line(5).hits > 0);
+    assert_eq!(line(5).partial, body.start.0 == 5);
+    assert_eq!(line(6).hits, 0);
     assert!(line(8).hits > 0);
-    assert!(line(5).partial);
     assert_eq!(line(13).hits, 0);
 }
 

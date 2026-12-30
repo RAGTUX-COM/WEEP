@@ -35,7 +35,7 @@ use weep_cargo::command::{CargoCommand, Processes, Show};
 pub struct Block {
     /// The file as the profile names it: `<import path>/<file>`.
     pub file: String,
-    /// 1-based lines and columns.
+    /// 1-based lines and columns, with an exclusive end.
     pub start: (u32, u32),
     pub end: (u32, u32),
     pub statements: u32,
@@ -94,7 +94,10 @@ pub fn file_hits(blocks: &[Block], modules: &[Module]) -> Vec<FileHits> {
     type Place<'a> = (&'a str, (u32, u32), (u32, u32));
     // The same block from each test binary: one, its counts added.
     let mut merged: BTreeMap<Place, u64> = BTreeMap::new();
-    for b in blocks.iter().filter(|b| b.statements > 0) {
+    for b in blocks {
+        if b.statements == 0 || b.start.0 == 0 || b.start >= b.end {
+            continue;
+        }
         *merged.entry((&b.file, b.start, b.end)).or_default() += b.count;
     }
     // Per file: per 0-based line, the most it ran and whether a block on
@@ -102,7 +105,8 @@ pub fn file_hits(blocks: &[Block], modules: &[Module]) -> Vec<FileHits> {
     let mut lines: BTreeMap<&str, BTreeMap<usize, (u64, bool)>> = BTreeMap::new();
     for ((file, start, end), count) in merged {
         let per = lines.entry(file).or_default();
-        for line in start.0..=end.0.max(start.0) {
+        let last = end.0 - u32::from(end.1 == 1);
+        for line in start.0..=last {
             let entry = per.entry(line as usize - 1).or_insert((0, false));
             entry.0 = entry.0.max(count);
             entry.1 |= count == 0;
