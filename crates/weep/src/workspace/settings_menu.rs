@@ -706,22 +706,53 @@ impl Workspace {
     }
 }
 
-/// The user's `keymap.json` changed by `edit` and written back, then bound
-/// again; a file that does not parse is left alone and said.
 fn edit_keymap_file(cx: &mut App, edit: impl FnOnce(Option<&str>) -> anyhow::Result<String>) {
     let Some(path) = crate::settings::keymap_file() else {
         return;
     };
-    let text = std::fs::read_to_string(&path).ok();
-    let result = edit(text.as_deref()).and_then(|out| {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&path, out)?;
-        Ok(())
-    });
-    match result {
+    let file = weep_folder::FilePaths::alone(path);
+    match write_keymap(&file, edit) {
         Ok(()) => crate::keymap::reload(cx),
-        Err(e) => crate::workspace::notify_settings_error(format!("{}: {e:#}", path.display()), cx),
+        Err(e) => crate::workspace::notify_settings_error(
+            format!("keymap.json: {e:#}\n{}", file.write.display()),
+            cx,
+        ),
+    }
+}
+
+fn write_keymap(
+    file: &weep_folder::FilePaths,
+    edit: impl FnOnce(Option<&str>) -> anyhow::Result<String>,
+) -> anyhow::Result<()> {
+    let text = file.read_to_string()?;
+    let out = edit(text.as_deref())?;
+    file.write(&out)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keymap_edits_create_a_missing_file_but_leave_an_unreadable_one_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = weep_folder::FilePaths::alone(dir.path().join("config/keymap.json"));
+        let add = |text: Option<&str>| {
+            weep_keymap::user::add(
+                text,
+                "copy",
+                "ctrl-insert",
+                None,
+                weep_keymap::Platform::current(),
+            )
+        };
+        write_keymap(&file, add).unwrap();
+        assert_eq!(file.read_to_string().unwrap(), Some(add(None).unwrap()));
+        for original in [b"\xff\xfe{\0}\0".as_slice(), br#"{"keymap": [bad"#] {
+            std::fs::write(&file.write, original).unwrap();
+            assert!(write_keymap(&file, add).is_err());
+            assert_eq!(std::fs::read(&file.write).unwrap(), original);
+        }
     }
 }
