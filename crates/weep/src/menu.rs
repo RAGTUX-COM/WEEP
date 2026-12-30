@@ -19,6 +19,7 @@
 use crate::actions::{PopupCancel, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp};
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
+use crate::list::Move;
 use crate::scrollbar::{menu_scrollbar, popup_list, scrolling_list};
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
@@ -372,11 +373,13 @@ impl PendingSelection {
         Self((!query.trim().is_empty()).then_some(0))
     }
 
-    fn step(&mut self, forward: bool) {
-        self.0 = Some(if forward {
-            self.0.map_or(0, |row| row + 1)
-        } else {
-            self.0.unwrap_or(0) - 1
+    fn step(&mut self, mv: Move) {
+        self.0 = Some(match mv {
+            Move::Down => self.0.map_or(0, |row| row + 1),
+            Move::Up => self.0.unwrap_or(0) - 1,
+            Move::Home => 0,
+            Move::End => -1,
+            Move::PageUp | Move::PageDown => return,
         });
     }
 
@@ -386,6 +389,14 @@ impl PendingSelection {
         }
         Some(rows[self.0?.rem_euclid(rows.len() as isize) as usize])
     }
+}
+
+fn menu_selection(rows: &[usize], selected: Option<usize>, mv: Move, page: usize) -> Option<usize> {
+    if matches!(mv, Move::Up | Move::Down) {
+        return crate::list::wrap_among(rows, selected, mv == Move::Down);
+    }
+    let at = selected.and_then(|ix| rows.binary_search(&ix).ok());
+    crate::list::step(at, rows.len(), mv, page).map(|ix| rows[ix])
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -804,8 +815,10 @@ impl ContextMenu {
         let frame = frame
             .id("context-menu")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(move |this, _: &PopupUp, _, cx| this.step(Move::Up, page, cx)))
+            .on_action(
+                cx.listener(move |this, _: &PopupDown, _, cx| this.step(Move::Down, page, cx)),
+            )
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::left))
@@ -818,29 +831,23 @@ impl ContextMenu {
                 }),
             )
             .occlude();
-        if self.dropdown.is_none() {
+        if self.dropdown.is_none() && self.filter.is_some() {
             return frame.key_context("Popup");
         }
         let entity = cx.entity();
         let frame = frame
             .key_context(crate::list::context("Popup"))
+            .on_action(cx.listener(|this, _: &crate::list::Left, window, cx| {
+                this.left(&PopupLeft, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::list::Right, window, cx| {
+                this.right(&PopupRight, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &crate::list::Confirm, window, cx| {
                 this.confirm(&PopupConfirm, window, cx)
             }));
         crate::list::scroll_keys(frame, None, move |mv, _, cx| {
-            use crate::list::Move;
-            entity.update(cx, |this, cx| match mv {
-                Move::Up | Move::Down => this.step(mv == Move::Down, cx),
-                _ => {
-                    let rows = this.selectable_indices();
-                    let at = this.selected.and_then(|ix| rows.binary_search(&ix).ok());
-                    if let Some(ix) = crate::list::step(at, rows.len(), mv, page) {
-                        this.selected = Some(rows[ix]);
-                        this.scroll.scroll_to_item(rows[ix]);
-                        cx.notify();
-                    }
-                }
-            });
+            entity.update(cx, |this, cx| this.step(mv, page, cx));
         })
     }
 
@@ -855,13 +862,13 @@ impl ContextMenu {
 
     /// Fleet's menu: no row at first, the first Down the first row, Up
     /// from the first the last (the lists' wrapping, `list.rs`).
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn step(&mut self, mv: Move, page: usize, cx: &mut Context<Self>) {
         if let Some(pending) = &mut self.loading {
-            pending.step(forward);
+            pending.step(mv);
             return;
         }
         let rows = self.selectable_indices();
-        let Some(next) = crate::list::wrap_among(&rows, self.selected, forward) else {
+        let Some(next) = menu_selection(&rows, self.selected, mv, page) else {
             return;
         };
         self.selected = Some(next);
@@ -870,12 +877,6 @@ impl ContextMenu {
         cx.notify();
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(false, cx);
-    }
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(true, cx);
-    }
     /// Enter on a submenu row opens it as Right does (Fleet, the menu lane:
     /// the submenu takes the keys with its first row selected); on any
     /// other row it runs the row.
@@ -2228,16 +2229,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arrows_during_loading_match_live_navigation_and_skip_disabled_rows() {
+    fn menu_pages_stop_on_enabled_rows_and_only_arrows_wrap() {
+        let go = |row, mv| menu_selection(&[1, 3, 5, 6], row, mv, 2);
+        assert_eq!(go(None, Move::Home), Some(1));
+        assert_eq!(go(None, Move::End), Some(6));
+        assert_eq!(go(Some(1), Move::PageDown), Some(5));
+        assert_eq!(go(Some(3), Move::PageUp), Some(1));
+        assert_eq!(go(Some(6), Move::PageDown), Some(6));
+        assert_eq!(go(Some(6), Move::Down), Some(1));
+        assert_eq!(go(Some(1), Move::Up), Some(6));
+        assert_eq!(menu_selection(&[], None, Move::End, 0), None);
+    }
+
+    #[test]
+    fn keys_during_loading_match_live_navigation_and_skip_disabled_rows() {
         for rows in [&[][..], &[2][..], &[0, 2, 5][..]] {
             for query in ["", " ", "main"] {
-                for keys in ["", "U", "D", "UUD", "UD", "DU", "DDDDD", "UUUU"] {
+                for keys in [
+                    "", "U", "D", "UUD", "UD", "DU", "DDDDD", "UUUU", "ED", "HU", "E", "DH",
+                ] {
                     let mut pending = PendingSelection::for_query(query);
                     let mut selected = rows.first().copied().filter(|_| !query.trim().is_empty());
                     for key in keys.bytes() {
-                        let forward = key == b'D';
-                        pending.step(forward);
-                        selected = crate::list::wrap_among(rows, selected, forward);
+                        let mv = match key {
+                            b'E' => Move::End,
+                            b'H' => Move::Home,
+                            b'D' => Move::Down,
+                            _ => Move::Up,
+                        };
+                        pending.step(mv);
+                        selected = menu_selection(rows, selected, mv, 5);
                     }
                     assert_eq!(
                         pending.resolve(rows),
