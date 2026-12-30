@@ -599,6 +599,34 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the open menu, then does `then`: a popup its chord opens over a
+    /// menu takes the menu's place. False with no menu open: nothing is
+    /// done. Deferred, for a row of the menu itself may be what opens it.
+    pub(super) fn instead_of_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let Some(menu) = self.menu.clone() else {
+            return false;
+        };
+        let this = cx.entity();
+        window.defer(cx, move |window, cx| {
+            if this.read(cx).menu.as_ref() == Some(&menu) {
+                menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+            }
+            this.update(cx, |this, cx| {
+                if this.menu.as_ref() == Some(&menu) {
+                    this.menu = None;
+                    cx.set_global(crate::tooltip::MenuShown(false));
+                }
+                then(this, window, cx);
+            });
+        });
+        true
+    }
+
     /// Rows from Fleet action ids; `"-"` is a separator, `"label...=id"`
     /// a row with its own label (Fleet writes an ellipsis on rows that ask).
     fn entries(specs: &[&str], cx: &App) -> Vec<MenuEntry> {
@@ -2801,6 +2829,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.instead_of_menu(window, cx, move |this, window, cx| {
+            this.open_goto(mode, window, cx)
+        }) {
+            return;
+        }
         if let Some(goto) = self.goto.clone() {
             match goto.read(cx).mode().reopen(mode) {
                 crate::goto::Reopen::Close => {

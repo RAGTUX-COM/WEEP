@@ -399,6 +399,15 @@ impl Workspace {
                 });
             }
         }
+        for id in &start.superseded {
+            if !say_once(&crate::plugins_view::superseded_key(id)) {
+                continue;
+            }
+            let (title, text) = crate::plugins_view::superseded_words(id);
+            self.notifications.update(cx, |n, cx| {
+                n.push_linked(Level::Info, title, Some(text), plugins_link(), cx)
+            });
+        }
         let Ok(layer) = weep_settings::workspace::read(&self.root) else {
             return;
         };
@@ -407,16 +416,9 @@ impl Workspace {
         if ids.is_empty() {
             return;
         }
-        let Some(config) = weep_settings::weep_config_dir() else {
+        if !say_once(&crate::plugins_view::said_key(&self.root, &ids)) {
             return;
-        };
-        let file = config.join(RECOMMENDED_SAID);
-        let said = std::fs::read_to_string(&file).unwrap_or_default();
-        let key = crate::plugins_view::said_key(&self.root, &ids);
-        let Some(text) = crate::plugins_view::mark_said(&said, &key) else {
-            return;
-        };
-        let _ = std::fs::create_dir_all(&config).and_then(|()| std::fs::write(&file, text));
+        }
         let title = crate::plugins_view::recommended_words(&ids);
         self.notifications.update(cx, |n, cx| {
             n.push_linked(
@@ -428,4 +430,18 @@ impl Workspace {
             )
         });
     }
+}
+
+/// Whether `key` was not said yet; it is remembered as said from here on.
+fn say_once(key: &str) -> bool {
+    let Some(config) = weep_settings::weep_config_dir() else {
+        return false;
+    };
+    let file = config.join(RECOMMENDED_SAID);
+    let said = std::fs::read_to_string(&file).unwrap_or_default();
+    let Some(text) = crate::plugins_view::mark_said(&said, key) else {
+        return false;
+    };
+    let _ = std::fs::create_dir_all(&config).and_then(|()| std::fs::write(&file, text));
+    true
 }

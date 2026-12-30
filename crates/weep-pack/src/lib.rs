@@ -530,6 +530,7 @@ pub fn load_granted(
 ) -> Loaded {
     let mut widened = Vec::new();
     let mut to_grant = Vec::new();
+    let mut superseded = Vec::new();
     let (mut owned, mut refused) = bundled_owned(|id| on.bundled_on(id));
     let mut user = Vec::new();
     let mut grammars = Vec::new();
@@ -560,9 +561,10 @@ pub fn load_granted(
             continue;
         }
         if bundled && on.bundled_on(id) {
-            refused.push(refuse(vec![format!(
-                "the bundled pack {id} has this id; list it in weep.packs.disabled to use this one"
-            )]));
+            // Installed before WEEP bundled a pack of this id (the pack
+            // index's Docker, before 0.9): nothing failed, the bundled one
+            // is there in its place.
+            superseded.push(id.clone());
             continue;
         }
         if reserved.contains(id) {
@@ -628,6 +630,7 @@ pub fn load_granted(
         user,
         grammars,
         refused,
+        superseded,
         widened,
         to_grant,
     }
@@ -644,6 +647,9 @@ pub struct Loaded {
     pub grammars: Vec<weep_syntax::grammars::Loaded>,
     /// The packs that are not, and why.
     pub refused: Vec<Refusal>,
+    /// Enabled user packs whose id a bundled pack has that is on: the
+    /// bundled one is used, the user's copy left alone.
+    pub superseded: Vec<String>,
     /// Enabled packs refused because this version asks for more than the
     /// user granted ([`load_granted`]), with what it asks for now: they
     /// are turned off, and what they ask for recorded as seen.

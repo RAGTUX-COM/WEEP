@@ -1276,7 +1276,10 @@ impl RunView {
                 }
                 Event::Stderr(line) => {
                     let line = plain(line);
-                    self.lines.push(OutLine::Text(line.into(), true))
+                    // Docker's progress comes on standard error too.
+                    let kind = self.steps.get(self.at).map_or("", |s| s.kind.as_str());
+                    let err = !weep_run::docker::is_progress(kind, &line);
+                    self.lines.push(OutLine::Text(line.into(), err))
                 }
                 Event::Exited(code) => {
                     self.ended(code, cx);

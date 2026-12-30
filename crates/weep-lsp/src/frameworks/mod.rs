@@ -47,6 +47,12 @@ pub(super) fn program(name: &str) -> Option<PathBuf> {
 /// only with Developer Mode on (or as an administrator), so a directory
 /// junction, which needs neither, stands in.
 pub(super) fn link_folder(target: &Path, link: &Path) {
+    // `mklink` takes a `/` in a path for a switch.
+    #[cfg(windows)]
+    let (target, link) = (
+        &target.components().collect::<PathBuf>(),
+        &link.components().collect::<PathBuf>(),
+    );
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]

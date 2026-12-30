@@ -177,6 +177,24 @@ impl ServerCommand {
             .or_else(|| programs.clone().find(|p| p.name == stem))
     }
 
+    /// Starts the program by its subcommand where the row names one and
+    /// this version of it has it ([`weep_lang::Program::subcommand`]). Asks
+    /// the program (`<name> --help`, a third of a second for a .NET tool),
+    /// so for a server that is about to start, not for one looked for.
+    pub fn settle_subcommand(&mut self) {
+        let Some(program) = self.program_row() else {
+            return;
+        };
+        let Some(sub) = &program.subcommand else {
+            return;
+        };
+        if answers(&self.program, &[sub.name, "--help"], &self.env) {
+            let own = program.args.len().min(self.args.len());
+            let args = std::iter::once(&sub.name).chain(sub.args);
+            self.args.splice(..own, args.map(|a| a.to_string()));
+        }
+    }
+
     /// Whether the settings are pushed to the server, not asked for (the
     /// web pack: the JSON server's row).
     pub fn push_settings(&self) -> bool {
@@ -875,9 +893,10 @@ pub fn import_folders(
 /// naming a file), is left alone.
 ///
 /// The Java and Kotlin pack's rung 2: also the values the toolchain chosen
-/// at `root` gives a server of its kind ([`toolchain_settings`]), as both
-/// are what the workspace's folder gives a server's settings, at its start
-/// and at each change.
+/// at `root` gives a server of its kind ([`toolchain_settings`]), and the
+/// YAML pack's: the dot-folders `root` is below, in the schemas' patterns
+/// ([`crate::schemas::name_dot_folders`]). All are what the workspace's
+/// folder gives a server's settings, at its start and at each change.
 pub fn import_paths(
     server: &weep_lang::Server,
     settings: &serde_json::Map<String, serde_json::Value>,
@@ -887,6 +906,7 @@ pub fn import_paths(
 ) {
     use serde_json::Value;
     toolchain_settings(server, root, config);
+    crate::schemas::name_dot_folders(config, root);
     let Some(paths) = &server.import_paths else {
         return;
     };
@@ -1341,8 +1361,19 @@ pub fn rust_analyzer() -> Option<ServerCommand> {
 
 /// `program --version` exits 0: the binary exists and is not a dead proxy.
 fn runs(program: &Path) -> bool {
+    answers(program, &["--version"], &[])
+}
+
+/// `program` with `args`, under `env` over WEEP's own, exits 0.
+fn answers(program: &Path, args: &[&str], env: &[(String, Option<String>)]) -> bool {
     let mut cmd = std::process::Command::new(program);
-    cmd.arg("--version")
+    for (name, value) in env {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+    cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -2253,6 +2284,7 @@ mod tests {
                 args: &[],
                 plugins_at: None,
                 open_projects: None,
+                subcommand: None,
             }],
             environment: Some("go"),
             install: Some(weep_lang::Install {
@@ -2367,6 +2399,7 @@ mod tests {
                 args: &[],
                 plugins_at: None,
                 open_projects: None,
+                subcommand: None,
             }],
             environment: Some("dotnet"),
             install: Some(weep_lang::Install {

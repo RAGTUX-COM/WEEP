@@ -170,9 +170,11 @@ impl Fixture {
             }
         };
         self.scratch(&mut command);
+        command.settle_subcommand();
+        // Without Windows' `.exe` or `.cmd`: the tests go by it.
         let name = command
             .program
-            .file_name()
+            .file_stem()
             .unwrap()
             .to_string_lossy()
             .to_string();
@@ -556,10 +558,8 @@ fn csharp_ls_gives_csharp_smart_mode_without_the_analyzers() {
             .any(|c| c.starts_with("IDE") || c.starts_with("CA")),
         "{codes:?}"
     );
-    assert!(
-        !fx.root.join("obj/project.assets.json").exists(),
-        "restored"
-    );
+    // Whether it restored the project is not asked: 0.30 does by itself
+    // (`docs/csharp.md`, "The exception: csharp-ls").
     common_requests(&mut h, &fx, &diagnostics);
     // Declaration into the runtime: a `csharp:` document (with
     // `metadata-uris`), its text through `csharp/metadata`.
@@ -940,6 +940,29 @@ fn csharp_servers_answer_the_marks() {
             "IWide:30 Implemented Solids.cs:39 Solids.cs:40",
             "Width:30 Implemented Solids.cs:39",
         ];
+        const CLASSES: [&str; 8] = [
+            "Base:12 Implemented Solids.cs:2",
+            "Area:14 Implemented Solids.cs:4",
+            "Label:15 Overridden Solids.cs:5",
+            "Changed:16 Implemented Solids.cs:6",
+            "this:17 Implemented Solids.cs:7",
+            // Each overload its own.
+            "Draw:19 Overridden Solids.cs:8",
+            "Draw:20 Overridden Solids.cs:9",
+            // Its other part is no subtype of it.
+            "Part:23 -",
+        ];
+        const SOLIDS_BELOW: [&str; 9] = [
+            "Square:2 -",
+            "Dot:12 -",
+            "Part:22 -",
+            "Holder:28 Implemented Solids.cs:33",
+            "Get:30 Implemented Solids.cs:35",
+            "Texts:33 -",
+            "Get:35 -",
+            "Wide:39 Overridden Solids.cs:40",
+            "Wider:40 -",
+        ];
         let below = types::below(&mut h, shapes);
         let solids_below = types::below(&mut h, solids);
         if roslyn {
@@ -952,37 +975,8 @@ fn csharp_servers_answer_the_marks() {
                 "Shapes.cs:27 Solids.cs:18 Solids.cs:7",
             );
             assert_eq!(below[..7], expected);
-            assert_eq!(
-                below[7..],
-                [
-                    "Base:12 Implemented Solids.cs:2",
-                    "Area:14 Implemented Solids.cs:4",
-                    "Label:15 Overridden Solids.cs:5",
-                    "Changed:16 Implemented Solids.cs:6",
-                    "this:17 Implemented Solids.cs:7",
-                    // Each overload its own.
-                    "Draw:19 Overridden Solids.cs:8",
-                    "Draw:20 Overridden Solids.cs:9",
-                    // Its other part is no subtype of it.
-                    "Part:23 -",
-                    WIDE[0],
-                    WIDE[1],
-                ]
-            );
-            assert_eq!(
-                solids_below,
-                [
-                    "Square:2 -",
-                    "Dot:12 -",
-                    "Part:22 -",
-                    "Holder:28 Implemented Solids.cs:33",
-                    "Get:30 Implemented Solids.cs:35",
-                    "Texts:33 -",
-                    "Get:35 -",
-                    "Wide:39 Overridden Solids.cs:40",
-                    "Wider:40 -",
-                ]
-            );
+            assert_eq!(below[7..15], CLASSES);
+            assert_eq!(solids_below, SOLIDS_BELOW);
         } else {
             let expected = interfaces(
                 "Shapes.cs:14 Shapes.cs:25 Solids.cs:14",
@@ -991,14 +985,20 @@ fn csharp_servers_answer_the_marks() {
                 "Shapes.cs:17 Shapes.cs:27 Solids.cs:18",
             );
             assert_eq!(below[..7], expected);
-            // Nothing for a class and its members.
-            assert!(below[7..15].iter().all(|m| m.ends_with(" -")), "{below:?}");
-            assert_eq!(below[15..], WIDE);
-            assert!(
-                solids_below.iter().all(|m| m.ends_with(" -")),
-                "{solids_below:?}"
-            );
+            // 0.24 has nothing for a class and its members, 0.30 what
+            // roslyn-ls has.
+            if below[7].ends_with(" -") {
+                assert!(below[7..15].iter().all(|m| m.ends_with(" -")), "{below:?}");
+                assert!(
+                    solids_below.iter().all(|m| m.ends_with(" -")),
+                    "{solids_below:?}"
+                );
+            } else {
+                assert_eq!(below[7..15], CLASSES);
+                assert_eq!(solids_below, SOLIDS_BELOW);
+            }
         }
+        assert_eq!(below[15..], WIDE);
         // Upwards both give the same.
         assert_eq!(
             types::above(&mut h, shapes, &files),
@@ -1051,8 +1051,10 @@ fn csharp_servers_answer_the_marks() {
 /// roslyn-ls watches"): each registers its watchers and takes what another
 /// program did to a file from the notification alone. roslyn-ls names its
 /// project's `project.assets.json` by itself (a restore it then loads the
-/// project after) and watches nothing on its own; csharp-ls names sources
-/// and projects, not what a restore writes.
+/// project after; 5.13 every `.json` of the project in its place, and it
+/// takes a new source up only with its project told as changed) and watches
+/// nothing on its own; csharp-ls names sources and projects, not what a
+/// restore writes.
 #[test]
 fn csharp_servers_follow_the_files_they_are_told_of() {
     use lsp_types::notification::{DidChangeWatchedFiles, Notification};
@@ -1108,13 +1110,11 @@ fn csharp_servers_follow_the_files_they_are_told_of() {
             "{watchers:?}"
         );
         let roslyn = name != "csharp-ls";
-        assert_eq!(
-            watchers
-                .iter()
-                .any(|w| w.contains(r#""pattern":"project.assets.json""#)),
-            roslyn,
-            "{name}: {watchers:?}"
-        );
+        let named = watchers
+            .iter()
+            .any(|w| w.contains(r#""pattern":"project.assets.json""#));
+        let loose = watchers.iter().any(|w| w.contains("**/*.json"));
+        assert_eq!(named || loose, roslyn, "{name}: {watchers:?}");
         #[cfg(target_os = "linux")]
         assert_eq!(crate::live::inotify_watches(h.client.pid()), 0, "{name}");
 
@@ -1122,6 +1122,10 @@ fn csharp_servers_follow_the_files_they_are_told_of() {
         let text = "namespace Probe;\npublic static partial class Program { static int Missing() => 0; }\n";
         std::fs::write(&other, text).unwrap();
         tell(&mut h, &other, 1);
+        if loose {
+            // As the app does for it (`projects::projects_of_created`).
+            tell(&mut h, &fx.root.join("Probe.csproj"), 2);
+        }
         answered(&mut h, false);
         std::fs::write(&other, text.replace("Missing", "Found")).unwrap();
         tell(&mut h, &other, 2);

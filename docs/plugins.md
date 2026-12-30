@@ -439,6 +439,9 @@ the fixture does not need.
      1, with no other error: `web` 25 (four runners and `npm`, twenty keys), `json` one
      (`weep.json`), `web-frameworks` 18 (its servers' `weep.` sections); each also notes that
      the bundled pack of its id must be disabled first.
+     A copy installed before WEEP bundled a pack of its id (the index's Docker, before 0.9) is
+     superseded, not refused (2026-12-27, `Loaded::superseded`): the bundled one is used, one
+     notification says so once, and the copy's row in the Plugins tab says it can be removed.
 
 2. **Grammars as Wasm.** tree-sitter loads a grammar compiled to `.wasm` through its `wasm`
    feature. **Settled 2026-12-19 by a spike** (scratch only, no repository changed):

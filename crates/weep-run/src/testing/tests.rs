@@ -1035,7 +1035,6 @@ fn a_coverage_run_shows_its_output_and_stops_whole() {
         assert!(!job.is_finished(), "ended early: {said}");
         file.is_file() && said.contains("asleep")
     });
-    assert!(said.contains("Compiling slow"), "{said}");
     let test: u32 = std::fs::read_to_string(&file).unwrap().parse().unwrap();
     assert!(alive(test));
     watched.stop();

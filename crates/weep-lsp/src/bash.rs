@@ -125,9 +125,7 @@ fn what_the_server_offers() {
     );
     assert_eq!(place[0]["range"]["start"]["line"], 1, "{place}");
 
-    let on_path = |dir: std::path::PathBuf| dir.join("shellcheck").is_file();
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    if !std::env::split_paths(&path).any(on_path) {
+    if servers::find_on_path("shellcheck").is_none() {
         eprintln!("skipped: no shellcheck");
         return;
     }

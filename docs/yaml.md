@@ -64,13 +64,19 @@ what was built, tested and seen, what is left and the points for the owner.
     `weep.yaml.schemas` names. The path is compared as written, then with its links resolved.
     It stays on with downloads on. The guard closes that one door; it is no sandbox. It needs
     Node.js 18.18 or later: an older one refuses the option and the server does not start.
-12. **Its words for a refused schema** ("No content.") are replaced by WEEP's reason, as a warning.
+12. **Its words for a refused schema** ("No content."; since 1.25.0 WEEP's own reason for an
+    address) are replaced by WEEP's reason, as a warning.
 13. **Prettier and the server never both format**: the Prettier row takes the place of the server's
     formatter where it applies (`reformats`), and its default files, Fleet's, hold no YAML, so
     by default the server formats (with a Prettier of its own inside).
 14. **The Compose files are left** to the docker pack; see the next section.
 15. **Markdown**: a fence named `yaml` or `yml` and the front matter are painted as YAML. Fleet
     paints neither.
+16. **A workspace below a dot-folder** (`~/.config/app`): since 1.25.0 the server's `**` enters no
+    folder whose name starts with a dot, and it matches against the whole path, so no pattern of
+    `weep.yaml.schemas` matched there. WEEP sends each pattern a second time with those folders
+    named (`schemas::name_dot_folders`). SchemaStore's own patterns, which the server fetches
+    itself, are not helped.
 
 ## Another pack's YAML files
 
@@ -140,7 +146,8 @@ as long 170 ms before `Outline::new` was changed, on a machine busy with other b
 
 ## Left
 
-- macOS and Windows: nothing was run there.
+- macOS: nothing was run there. Windows: the server's tests and the two cases of decisions 12 and
+  16 in the app (2026-12-28).
 - Shell inside a workflow's `run: |`, and GitHub's `${{ }}`, have no colours of their own.
 - The schema of a file is not shown or chosen anywhere.
 - A tag the server does not know (`!vault`, `!Ref`) is an error until `weep.yaml.customTags` lists it.

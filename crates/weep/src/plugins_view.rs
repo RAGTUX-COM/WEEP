@@ -72,7 +72,10 @@ pub fn at_start() -> AtStart {
         .unwrap_or_default()
 }
 
-pub use rows::{mark_said, recommended_words, refusal_words, required_after, said_key};
+pub use rows::{
+    mark_said, recommended_words, refusal_words, required_after, said_key, superseded_key,
+    superseded_words,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PluginsViewEvent {

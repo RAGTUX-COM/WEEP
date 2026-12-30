@@ -121,6 +121,39 @@ MinGW-w64 13 and Wine from nixpkgs).
   Whether Windows wakes it is for its CI to say. If not, the thread of a cancelled request stays
   until the request's time limit, and nothing else of it.
 
+## On Windows 11 (2026-12-28)
+
+`main` at `15909e2e`, the release build driven by `tools/fleet-probe/winprobe.py`, at 175 %.
+What was seen of M13, Docker, Shell and the HTTP client stands in their sections below.
+
+The workspace's tests (not the doc tests): 4026 passed, 27 failed. 18 were `weep-dap`'s lldb
+tests without a Python on `PATH` (22 of 22 with one). The other nine, one by one:
+
+- **WEEP's, fixed**: yaml-language-server 1.25.0 and later (`docs/yaml.md`, decisions 12 and
+  16), two tests. They pass with 1.23.0, 1.25.0 and 2.0.0.
+- **The tests', fixed**: `mklink` given a `/` (Svelte's rename); `csharp-ls.exe` taken for
+  roslyn-ls by its name (two of C#'s); cargo-llvm-cov 0.9.4 no longer prints "Compiling"; gopls
+  0.25.0 names `vet` in its watcher; clangd 23 names a type's further subtypes too. ShellCheck
+  was looked for without `.exe`, so that part of `bash::` was always skipped.
+- **csharp-ls's, accepted**: 0.30.0 restores a project by itself once a file of it is opened
+  (`docs/csharp.md`, "The exception: csharp-ls"); the dead proxy keeps that off the network. The
+  test no longer asks that nothing was restored. It also says that a start without its `server`
+  subcommand will stop working; 0.24 refuses that word. WEEP now asks the program and starts it as
+  its version wants (`Program::subcommand`).
+
+The C# tests pass with roslyn-ls 5.8.0-1.26252.1, the install's pin, and with 5.13.0-1.26514.10.
+5.13 does nothing when told of a created source, and names every `.json` of a project in place of
+its `project.assets.json`: WEEP now tells it that the project changed too, and follows what a
+restore writes (`docs/csharp.md`, "roslyn-ls 5.13"). Seen in the app: a file made and a
+`dotnet restore` run outside WEEP, both taken up. The pin was not moved.
+
+Also fixed: a WEEP started with Ctrl+C off, which Windows hands on to child processes, had
+terminals in which Ctrl+C did nothing.
+
+Two more, fixed and seen: the run icon's menu cut its hint line ("Shift+Click...") off at the
+bottom; an open menu stayed on top of Goto (Ctrl+K) and of Run & Debug (Ctrl+R), which now take its
+place.
+
 ## First, the tests CI leaves out
 
 - **Windows**, with Node.js, js-debug (on `PATH`, or WEEP's install from the notification)
@@ -1200,6 +1233,22 @@ Windows (ConPTY may swallow an OSC it does not know; part 1 hangs on this, so lo
     (nothing on Windows tells whose word an `idle` is, so an agent at its prompt is asked about
     too: note whether that is a nuisance), and at the prompt after Ctrl+C it does not.
 
+Seen on Windows 11 (2026-12-28):
+
+- 1, 2: ConPTY lets both OSCs through; every mark, bar and tooltip as written.
+- 3: after Ctrl+C the green dot stays, as expected.
+- 4: **no answer arrives.** The program reads ConPTY's own `[?61;...c` alone; OSC 11's answer is
+  lost too, so ConPTY most likely drops what a terminal answers with an OSC. A program cannot ask
+  WEEP there whether it knows 7501. Left so on purpose: written as key presses (`CSI ... _`, win32
+  input mode) the answer does get through, but 35 to 50 ms after ConPTY's own answer to the `CSI c`
+  sent with the query. By the draft the program has given up by then, and the late answer would be
+  typed at whatever reads next, the shell's prompt. The draft lets a program report without asking,
+  and those reports arrive.
+- 5, 6, 7: as written (the wait with `undoCloseSeconds` was not tried).
+- 10: the tab closes **without** asking: `Start-Sleep` runs inside PowerShell, and busy means a
+  child process. So no script that is PowerShell alone is asked about, however long it runs.
+- 8 and 9 were not tried.
+
 macOS (the marks, the questions and the undo were seen there when it was built):
 
 1. From the app bundle (`tools/macos/package.sh`), item 9 above: macOS delivers a notification
@@ -1223,6 +1272,17 @@ Windows. Docker Desktop is enough.
 5. Open Shell, and an inspection, whose file goes with its tab.
 6. macOS: WEEP started from the Dock has a short `PATH`; is `docker` found?
 
+Seen on Windows 11 with Docker Desktop 4.103 (engine 29.10.2, Compose 5.8.1), 2026-12-28:
+
+- 1: 4 of 4, nothing left behind. The tests skipped themselves on Windows until that day; they now
+  write the image's tar themselves, and `tests/live.rs` says where a busybox comes from.
+- 2: with `DOCKER_HOST` naming a pipe that is not there: "Docker is not running", Docker's words
+  under it. Docker Desktop itself was not stopped, so the tree's coming back was not seen.
+- 3: the `docker-run` container is gone, one that ignores the signal too; Compose's two are
+  stopped and stay in `docker ps -a`.
+- 4, 5: as written. Start, the logs and a project's delete (asked first) too.
+- Without Docker installed: "Docker is not installed".
+
 ## Shell
 
 Built on Linux (2026-12-27, `docs/shell.md`); nothing of it was run on macOS or Windows.
@@ -1236,6 +1296,10 @@ Built on Linux (2026-12-27, `docs/shell.md`); nothing of it was run on macOS or 
 3. Windows: no console window from ShellCheck or shfmt; the install on a click finds npm.
 4. A script without an extension (`#!/usr/bin/env bash`) opens as Shell Script, with CRLF too.
 
+Seen on Windows 11 (2026-12-28), bash-language-server 5.8.1, ShellCheck 0.12.0, shfmt 3.15.0: 1
+passes with ShellCheck's part; 2, the planted `shellcheck.exe` was not started; 4 as written. Of
+3 the card that offers the install was seen, not clicked.
+
 ## The HTTP client
 
 Built and looked at on Linux (2026-12-24, `docs/http.md`); nothing of it was run on macOS or
@@ -1245,7 +1309,8 @@ file `a.http` with `GET http://127.0.0.1:8000/`.
 Both:
 
 1. `cargo test -p weep-http` with `openssl` on `PATH`. `tests/tls.rs` says "skipped" without it;
-   macOS's own is LibreSSL (the arguments name the curve and SHA-256 for it, untried). On
+   macOS's own is LibreSSL (the arguments name the curve and SHA-256 for it; passed on macOS
+   27.2.1, arm64, 2026-12-27). On
    Windows the cancel test in `tests/server.rs` says "skipped: a full listen queue does not hold
    a connect here" where the system refuses such a connect.
 2. The run icon on the request's line, its run (**no console window** on Windows: the launcher
@@ -1260,3 +1325,6 @@ Both:
    **system store's** (macOS's keychain, Windows' certificate store): a request to a public
    host must still be answered.
 5. A request file outside the workspace opened from the command line: its run icon, its run.
+
+Seen on Windows 11 (2026-12-28): 2 and 3 as written, no file left behind; a public HTTPS host
+answered (without `caFile`). 4 with a `caFile` and 5 were not tried.

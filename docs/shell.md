@@ -140,8 +140,9 @@ with, each token's colour read from both editors' shots and compared.
 ## Left
 
 - macOS and Windows: nothing was run there (`docs/platform-checks.md`, "Shell").
-- A script known only by its `#!` line gets its colours, not the server: the servers go by a
-  file's name.
+- A script known only by its `#!` line has the server too (2026-12-27, `served_language` in
+  `workspace/smart.rs`), by the line as it was when the file was opened: a `#!` line typed into an
+  open file counts once it is opened again.
 - ShellCheck and shfmt do not come with the server's npm package. Without them it says nothing
   about a script and formats nothing, with a line in its log alone.
 - `. /dev/zero` or a named pipe in a script: completion in the server reads the file itself and

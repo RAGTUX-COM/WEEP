@@ -416,6 +416,9 @@ pub(super) struct SmartMode {
     /// The files servers wrote or handed out for the user to read
     /// (`smart/documents.rs`): their documents are read-only.
     handed_out: std::collections::HashSet<PathBuf>,
+    /// The language ids of the open files no name tells, only their `#!`
+    /// line: read when the file opened, never from the disk again here.
+    scripts: HashMap<PathBuf, &'static str>,
 }
 
 impl SmartMode {
@@ -455,6 +458,7 @@ impl SmartMode {
             projects_said: Default::default(),
             unrestored: Default::default(),
             handed_out: Default::default(),
+            scripts: Default::default(),
         }
     }
 }
@@ -1156,10 +1160,16 @@ impl Workspace {
         (!server.exited).then_some(ix)
     }
 
+    /// The language a file's servers go by: its name's, else the one an
+    /// open script's `#!` line told.
+    fn served_language(&self, path: &Path) -> Option<&'static weep_lang::Language> {
+        weep_lang::of_path(path).or_else(|| weep_lang::language(self.smart.scripts.get(path)?))
+    }
+
     /// The running servers of `path`'s language, in the order the language
     /// table asks them.
     pub(in crate::workspace) fn servers_of(&self, path: &Path) -> Vec<usize> {
-        let Some(language) = weep_lang::of_path(path) else {
+        let Some(language) = self.served_language(path) else {
             return Vec::new();
         };
         language
@@ -1192,7 +1202,7 @@ impl Workspace {
         if !self.smart.enabled {
             return Vec::new();
         }
-        let Some(language) = weep_lang::of_path(path) else {
+        let Some(language) = self.served_language(path) else {
             return Vec::new();
         };
         let mut servers = Vec::new();
@@ -1251,6 +1261,8 @@ impl Workspace {
                 return None;
             }
         };
+        // csharp-ls: started as its version wants it.
+        command.settle_subcommand();
         // C and C++: the compilation databases the settings name (Fleet's
         // key), else a CMake build folder clangd would not find.
         if !self.databases_ready(row, &root, &mut command.args, cx) {
@@ -1653,6 +1665,18 @@ impl Workspace {
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
+        match doc.read(cx).language {
+            Some(language) if weep_lang::of_path(&path).is_none() => {
+                self.smart.scripts.insert(path.clone(), language.row().id);
+            }
+            _ => {
+                self.smart.scripts.remove(&path);
+            }
+        }
+        let language_id = self
+            .served_language(&path)
+            .map_or("plaintext", |l| l.id)
+            .to_string();
         let mut opened = Vec::new();
         for ix in self.ensure_servers(&path, cx) {
             if self.smart.servers[ix].open.contains_key(&path) {
@@ -1668,7 +1692,7 @@ impl Workspace {
                 .notify::<DidOpenTextDocument>(lsp::DidOpenTextDocumentParams {
                     text_document: lsp::TextDocumentItem {
                         uri: uri.clone(),
-                        language_id: weep_lsp::language_id(&path).to_string(),
+                        language_id: language_id.clone(),
                         version,
                         text: text.clone(),
                     },

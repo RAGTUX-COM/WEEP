@@ -192,7 +192,9 @@ install = { line = "dotnet tool install csharpier" }
 # (5.7.0), so it is told the workspace's one solution, else every project
 # (`open_projects`). csharp-ls finds them itself (the `.sln` or `.slnx` at
 # the root, else every project file below it) and hands out its decompiled
-# types under `csharp:` only with `metadata-uris` on.
+# types under `csharp:` only with `metadata-uris` on. 0.30 wants its
+# `server` subcommand and says that a start without it will stop working;
+# 0.24 refuses the word, so the program is asked first (`subcommand`).
 #
 # One server a workspace (the name says both: each runs on Roslyn): Roslyn's
 # workspace holds a whole solution, its projects' references to each other,
@@ -206,7 +208,9 @@ install = { line = "dotnet tool install csharpier" }
 # `csharp`, answered from `weep.csharp-ls.*`. The defaults: never a restore
 # of its own (rule 4: roslyn-ls restores an unrestored project by itself
 # unless told not to; it then says so in its log alone, which WEEP says to
-# the user), no Source Link (it fetches a library's sources), decompiled
+# the user; csharp-ls 0.30 restores and has no option against it, which the
+# owner accepts, the dead proxy below keeping it off the network),
+# no Source Link (it fetches a library's sources), decompiled
 # sources on, parameter-name and type hints on (estimates of Fleet's).
 [[server]]
 id = "roslyn"
@@ -214,7 +218,7 @@ name = "Roslyn"
 programs = [
     { name = "roslyn-language-server", args = ["--stdio"], open_projects = { solutions = ["*.sln", "*.slnx"], solution_method = "solution/open", projects = ["*.csproj"], projects_method = "project/open" } },
     { name = "Microsoft.CodeAnalysis.LanguageServer", args = ["--stdio"], open_projects = { solutions = ["*.sln", "*.slnx"], solution_method = "solution/open", projects = ["*.csproj"], projects_method = "project/open" } },
-    { name = "csharp-ls", args = ["--features", "metadata-uris"] },
+    { name = "csharp-ls", args = ["--features", "metadata-uris"], subcommand = { name = "server", args = ["--stdio", "--features", "metadata-uris"] } },
 ]
 roots = "workspace"
 # The files it watches come from WEEP: without the capability roslyn-ls

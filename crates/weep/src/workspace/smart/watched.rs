@@ -51,6 +51,10 @@ pub(super) struct Watchers {
     under: HashMap<PathBuf, Vec<(Glob, u8)>>,
     /// Files named one by one.
     files: HashMap<PathBuf, u8>,
+    /// The projects of a server that is told what to load and names none of
+    /// their files one by one (roslyn-ls 5.13: `**/*.json` under a project,
+    /// where 5.8 names its `project.assets.json`).
+    loose: Option<&'static weep_lang::OpenProjects>,
 }
 
 impl Watchers {
@@ -108,6 +112,30 @@ impl Watchers {
         found
     }
 
+    /// These watchers of a server whose program is told the projects
+    /// `opens` names.
+    fn of_projects(mut self, opens: Option<&'static weep_lang::OpenProjects>) -> Watchers {
+        self.loose = opens.filter(|_| self.files.is_empty());
+        self
+    }
+
+    /// The files a restore writes for `project` that a server of loose
+    /// patterns asked to hear of: followed as if it had named them.
+    fn restored(&self, project: &Path) -> Vec<PathBuf> {
+        let is_project = |open: &weep_lang::OpenProjects| {
+            let name = project.file_name().and_then(|n| n.to_str());
+            name.is_some_and(|n| open.projects.iter().any(|p| weep_lang::matches_name(p, n)))
+        };
+        if !self.loose.is_some_and(is_project) {
+            return Vec::new();
+        }
+        let files = weep_run::dotnet::restore_files(project);
+        files
+            .into_iter()
+            .filter(|f| self.take(f, CREATED))
+            .collect()
+    }
+
     /// Whether a change of `kind` ([`CREATED`], [`CHANGED`], [`DELETED`])
     /// to `path` is one a watcher asked for: a string pattern against the
     /// whole path, a relative one against the path under its base.
@@ -161,6 +189,10 @@ fn followed(index: &FileIndex, servers: &[(PathBuf, Arc<Watchers>)]) -> Followed
         .flat_map(|(_, w)| w.files.keys())
         .filter(|f| !entries.contains(*f))
         .cloned()
+        .chain(servers.iter().flat_map(|(root, w)| {
+            let projects = listed.iter().filter(move |p| p.starts_with(root));
+            projects.flat_map(|p| w.restored(p))
+        }))
         .collect();
     // The folders of those files the index does not walk, the outermost of
     // them alone (`obj`, not `obj/Debug/net10.0` too). Sorted, a folder
@@ -297,7 +329,8 @@ impl Workspace {
         match &server.watchers {
             Some((made, watchers)) if *made == version => watchers.clone(),
             _ => {
-                let made = Arc::new(Watchers::new(&server.root, server.client.file_watchers()));
+                let made = Watchers::new(&server.root, server.client.file_watchers());
+                let made = Arc::new(made.of_projects(server.opens));
                 server.watchers = Some((version, made.clone()));
                 made
             }
@@ -312,6 +345,7 @@ impl Workspace {
             weep_run::dotnet::restore_files(project)
                 .iter()
                 .any(|f| watchers.names(f))
+                || !watchers.restored(project).is_empty()
         }
     }
 
@@ -438,10 +472,28 @@ impl Workspace {
                 })
                 .cloned()
                 .collect();
+            // A new source a loose server would not take up: its project too.
+            let projects = watchers.loose.map_or(Vec::new(), |open| {
+                let created = taken.iter().filter(|(_, kind)| *kind == CREATED);
+                let index = &self.file_index;
+                let files = index.entries().iter().map(|rel| index.absolute(rel));
+                weep_lsp::projects::projects_of_created(
+                    open,
+                    &server.root,
+                    created.map(|(p, _)| p.as_path()),
+                    files,
+                )
+            });
+            let projects = projects
+                .into_iter()
+                .filter(|p| !taken.iter().any(|(t, _)| t == p))
+                .map(|p| (p, CHANGED));
             let events: Vec<Value> = taken
                 .iter()
+                .cloned()
+                .chain(projects)
                 .filter_map(|(p, kind)| {
-                    let uri = weep_lsp::uri(p)?;
+                    let uri = weep_lsp::uri(&p)?;
                     Some(serde_json::json!({ "uri": uri, "type": kind }))
                 })
                 .collect();
@@ -642,6 +694,39 @@ mod tests {
             [p("/w/App/node_modules/x"), p("/w/App/obj"), p("/w/Top")]
         );
         assert_eq!(followed(&index, &[]), Followed::default());
+    }
+
+    /// roslyn-ls 5.13's registration: what a restore writes is among its
+    /// patterns, not named, and is followed all the same.
+    #[test]
+    fn a_restore_is_followed_for_a_server_that_names_no_file() {
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        let p = |s: &str| PathBuf::from(format!("{drive}{s}"));
+        let base = if cfg!(windows) {
+            "file:///C:/w/App"
+        } else {
+            "file:///w/App"
+        };
+        let given = serde_json::json!([{"globPattern": {"baseUri": base,
+            "pattern": "{**/*.csproj,**/*.cs,**/*.cshtml,**/*.razor,**/*.editorconfig,**/*.json}"}}]);
+        let opens = weep_lang::server("roslyn").unwrap().programs[0]
+            .open_projects
+            .as_ref();
+        let index = FileIndex::of(&p("/w"), ["App/App.csproj", "App/Program.cs"]);
+        let assets = p("/w/App/obj/project.assets.json");
+        let loose = Arc::new(watchers(given.clone()).of_projects(opens));
+        assert!(loose.take(&p("/w/App/New.cs"), CREATED));
+        let found = followed(&index, &[(p("/w"), loose)]);
+        assert!(found.named.contains(&assets), "{found:?}");
+        assert!(found.folders.contains(&p("/w/App/obj")), "{found:?}");
+        // Not for a server that is told no projects.
+        let other = Arc::new(watchers(given).of_projects(None));
+        assert!(followed(&index, &[(p("/w"), other)]).named.is_empty());
+        // One that names a file itself is as before.
+        let names = watchers(serde_json::json!([{"globPattern": "/w/App/App.csproj"}]));
+        if cfg!(unix) {
+            assert!(names.of_projects(opens).loose.is_none());
+        }
     }
 
     #[test]

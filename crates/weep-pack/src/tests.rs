@@ -251,6 +251,29 @@ fn another_packs_row_takes_the_yaml_grammar_and_server() {
     assert_eq!(loaded.refused.len(), 1);
 }
 
+/// A pack installed before WEEP bundled one of its id (the index's Docker):
+/// the bundled one is used and nothing is refused; with the bundled one
+/// disabled the user's is loaded.
+#[test]
+fn a_bundled_pack_supersedes_the_users_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "docker",
+        &manifest("docker"),
+        "[[language]]\nid = \"dockerfile\"\nname = \"Mine\"\nfile_names = [\"Dockerfile\"]\n",
+    );
+    let loaded = load(&on(&["docker"], &[]), Some(dir.path()), &[]);
+    assert_eq!(loaded.rows, Rows::bundled(|_| false));
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    assert_eq!(loaded.superseded, ["docker"]);
+    assert!(loaded.user.is_empty());
+    let loaded = load(&on(&["docker"], &["docker"]), Some(dir.path()), &[]);
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    assert!(loaded.superseded.is_empty());
+    assert_eq!(loaded.user.len(), 1);
+}
+
 #[test]
 fn a_pack_that_claims_what_is_taken_is_refused_with_the_reason() {
     let dir = tempfile::tempdir().unwrap();
@@ -382,7 +405,8 @@ fn a_user_pack_may_replace_a_disabled_bundled_one() {
     let newer = toml.languages.replace("[\"toml\"]", "[\"toml\", \"tml\"]");
     write(dir.path(), "toml", &manifest("toml"), &newer);
     let loaded = load(&on(&["toml"], &[]), Some(dir.path()), &[]);
-    assert!(loaded.refused[0].reasons[0].contains("weep.packs.disabled"));
+    assert_eq!(loaded.superseded, ["toml"]);
+    assert_eq!(loaded.rows, Rows::bundled(|_| false));
     let loaded = load(&on(&["toml"], &["toml"]), Some(dir.path()), &[]);
     assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
     let row = loaded

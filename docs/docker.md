@@ -121,11 +121,13 @@ the older builder, which leaves no build cache behind).
 
 ## Left
 
-- macOS and Windows: not run (`docs/platform-checks.md`, "Docker").
+- macOS: not run. Windows: run 2026-12-28 (`docs/platform-checks.md`, "Docker").
 - Closing a shell's tab leaves the shell process in the container until it exits or the container
   stops: `docker exec` does not end it.
 - WEEP killed outright (not quit) leaves a followed log's client running until its next line.
-- `docker compose` prints its progress on standard error, so it is red in the run tab.
+- `docker build` and `docker compose up` print their progress on standard error. Its known lines
+  are painted as output (`weep_run::docker::is_progress`); the rest stays red: the errors, and a
+  container's own standard error.
 - A Compose file has the YAML pack's grammar and server, so the Docker pack needs that pack:
   with `yaml` disabled it is refused with the reason, and the Docker tool goes with it.
 - Fleet has the tool open more than once; here `docker/new-tool` shows the one there is.

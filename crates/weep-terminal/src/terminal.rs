@@ -360,6 +360,8 @@ impl Terminal {
             #[cfg(windows)]
             escape_args: true,
         };
+        #[cfg(windows)]
+        ctrl_c_on();
         let pty = tty::new(&options, size.window_size(), 0)
             .with_context(|| format!("starting {}", profile.program))?;
         #[cfg(unix)]
@@ -487,6 +489,9 @@ impl Terminal {
             let event = match told {
                 Told::Event(event) => event,
                 Told::Heard(Heard::Query, _) => {
+                    // On Windows ConPTY drops this. Not sent another way: it
+                    // would come after ConPTY's answer to the `CSI c` that
+                    // ends the program's wait (`docs/platform-checks.md`).
                     self.notifier.notify(status::ANSWER.as_bytes());
                     continue;
                 }
@@ -1151,6 +1156,16 @@ fn folder_of(_pid: u32) -> Option<std::path::PathBuf> {
     None
 }
 
+/// Windows hands "Ctrl+C is off" on from a process to all it starts, and a
+/// WEEP started that way (by a script, from a program in a process group of
+/// its own) would have terminals in which Ctrl+C stops nothing. This puts
+/// WEEP's own flag back to its default, which the shell then inherits.
+#[cfg(windows)]
+fn ctrl_c_on() {
+    // SAFETY: no handler is given, so only the process' own flag is set.
+    unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0) };
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1622,6 +1637,39 @@ mod tests {
         assert!(!terminal.status_settle());
         assert!(wait_until(&mut terminal, |t| t.status_settle()));
         assert!(!terminal.busy());
+    }
+
+    /// Ctrl+C stops a terminal's program though WEEP was started with it
+    /// off.
+    #[cfg(windows)]
+    #[test]
+    fn ctrl_c_stops_a_program_whatever_weep_inherited() {
+        // SAFETY: as in `ctrl_c_on`; the spawn puts the flag back.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
+        let size = Size {
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut terminal = Terminal::spawn(
+            &Profile::new("probe", "cmd.exe", vec!["/d".into(), "/q".into()]),
+            None,
+            size,
+            1000,
+            CursorShape::Block,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        let has = |s: &Snapshot, text: &str| (0..s.rows).any(|r| s.row_text(r).contains(text));
+        terminal.write(b"ping -n 60 127.0.0.1\r".as_slice());
+        let snap = wait_for(&mut terminal, |s| has(s, "TTL="));
+        assert!(has(&snap, "TTL="), "ping did not start");
+        terminal.write(b"\x03".as_slice());
+        // The shell reads on only once the program has ended.
+        terminal.write(b"echo still-%OS%\r".as_slice());
+        let snap = wait_for(&mut terminal, |s| has(s, "still-Windows_NT"));
+        assert!(has(&snap, "still-Windows_NT"), "Ctrl+C stopped nothing");
     }
 
     #[test]

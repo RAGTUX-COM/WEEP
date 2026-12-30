@@ -41,7 +41,8 @@ fn start(root: &Path, user: &[(&str, Value)]) -> Option<Harness> {
             return None;
         }
     };
-    let (config, sections) = servers::trusted(row, &user, &user);
+    let (mut config, mut sections) = servers::trusted(row, &user, &user);
+    servers::import_paths(row, &user, root, &mut config, &mut sections);
     Some(Harness::start_command(&command, root, config, sections))
 }
 

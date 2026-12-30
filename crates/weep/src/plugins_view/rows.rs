@@ -17,6 +17,8 @@ pub struct AtStart {
     pub selection: Selection,
     pub loaded_user: Vec<String>,
     pub refused: Vec<Refusal>,
+    /// The user's packs a bundled one of the same id is used in place of.
+    pub superseded: Vec<String>,
 }
 
 impl AtStart {
@@ -25,6 +27,7 @@ impl AtStart {
             selection,
             loaded_user: loaded.user.iter().map(|p| p.manifest.id.clone()).collect(),
             refused: loaded.refused.clone(),
+            superseded: loaded.superseded.clone(),
         }
     }
 
@@ -159,6 +162,7 @@ fn user_row(id: &str, folder: Option<PathBuf>, now: &Selection, start: &AtStart)
         Manifest::parse(&text).ok()
     });
     let problems = match (start.refusal(id), &checked) {
+        _ if start.superseded.iter().any(|s| s == id) => vec![SUPERSEDED.to_string()],
         (Some(r), _) => r.reasons.clone(),
         (None, _) if loaded => Vec::new(),
         (None, Some(c)) => c.problems.clone(),
@@ -224,6 +228,23 @@ pub fn required_after(list: &[String], id: &str, required: bool) -> Option<serde
         out.push(id.to_string());
     }
     (!out.is_empty()).then(|| serde_json::json!(out))
+}
+
+/// Why a user's pack is not loaded where a bundled one has its id.
+const SUPERSEDED: &str = "WEEP has this pack built in now and uses its own. \
+    Remove this copy, or turn the built-in one off to use it.";
+
+/// The notification for a user's pack a bundled one replaces, said once.
+pub fn superseded_words(id: &str) -> (String, String) {
+    (
+        format!("The pack {id} is built in now"),
+        "WEEP uses its own. The copy you installed can be removed in the Plugins tab.".into(),
+    )
+}
+
+/// The line a superseded pack is remembered by, beside [`said_key`]'s.
+pub fn superseded_key(id: &str) -> String {
+    format!("superseded\t{id}")
 }
 
 /// The notification for a pack refused at start: title and text.
@@ -382,6 +403,7 @@ mod tests {
                 id: "jig".into(),
                 reasons: vec!["it claims jig".into(), "and more".into()],
             }],
+            superseded: vec![],
         };
         let all = rows(&Selection::default(), &start, None);
         let jig = all.iter().find(|r| r.id == "jig").unwrap();
@@ -390,6 +412,37 @@ mod tests {
         let (title, text) = refusal_words(&start.refused[0]);
         assert_eq!(title, "The pack jig is not loaded");
         assert_eq!(text, "it claims jig\nand more");
+    }
+
+    #[test]
+    fn a_superseded_copy_leaves_the_bundled_row_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("docker");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("pack.toml"),
+            "id = \"docker\"\nname = \"Docker\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let now = Selection {
+            enabled: vec!["docker".into()],
+            ..Selection::default()
+        };
+        let start = AtStart {
+            selection: now.clone(),
+            superseded: vec!["docker".into()],
+            ..AtStart::default()
+        };
+        let all = rows(&now, &start, Some(dir.path()));
+        let [bundled, own] = all
+            .iter()
+            .filter(|r| r.id == "docker")
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert!(bundled.bundled && bundled.loaded && bundled.problems.is_empty());
+        assert!(!own.bundled && !own.loaded && own.folder.is_some());
+        assert_eq!(own.problems, [SUPERSEDED]);
     }
 
     #[test]

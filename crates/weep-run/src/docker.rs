@@ -141,10 +141,76 @@ pub fn apply(kind: &str, command: &mut Command, program: Option<&str>) {
     }
 }
 
+/// Whether a line a Docker row wrote to its standard error is the progress
+/// Docker says there, not an error: a build's steps (BuildKit's `#5 …`),
+/// and what Compose does to its objects (` Container a-1 Started`). Every
+/// other line, a container's own errors with them, is not.
+pub fn is_progress(kind: &str, line: &str) -> bool {
+    if !matches!(kind, BUILD | COMPOSE_UP) {
+        return false;
+    }
+    let mut words = line.split_whitespace();
+    let Some(first) = words.next() else {
+        return true;
+    };
+    if let Some(step) = first.strip_prefix('#') {
+        return !step.is_empty()
+            && step.bytes().all(|b| b.is_ascii_digit())
+            && words
+                .next()
+                .is_none_or(|w| w.trim_end_matches(':') != "ERROR");
+    }
+    // One object, its name (without a blank) and one word for its state.
+    kind == COMPOSE_UP
+        && line.starts_with(' ')
+        && matches!(first, "Container" | "Network" | "Volume" | "Image")
+        && words.next().is_some()
+        && words.next().is_some_and(|state| {
+            state.starts_with(|c: char| c.is_ascii_uppercase()) && state != "Error"
+        })
+        && words.next().is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn progress_is_told_from_errors() {
+        for line in [
+            "#0 building with \"desktop-linux\" instance using docker driver",
+            "#1 [internal] load build definition from Dockerfile",
+            "#12 0.312 a line a RUN step printed",
+            "#1 DONE 0.1s",
+            "",
+        ] {
+            assert!(is_progress(BUILD, line), "{line}");
+            assert!(is_progress(COMPOSE_UP, line), "{line}");
+            assert!(!is_progress(RUN, line), "{line}");
+        }
+        for line in [
+            " Network shop_default Creating",
+            " Container shop-web-1 Started",
+        ] {
+            assert!(is_progress(COMPOSE_UP, line), "{line}");
+            assert!(!is_progress(BUILD, line), "{line}");
+        }
+        for line in [
+            "#5 ERROR: process \"/bin/sh -c false\" did not complete successfully: exit code: 1",
+            "ERROR: failed to solve: process did not complete",
+            "#include is no step",
+            "# a note",
+            " Container shop-web-1 Error",
+            " Container shop-web-1 Error response from daemon",
+            "Error response from daemon: Conflict.",
+            "web-1  | Container a Started",
+            "service \"web\" has neither an image nor a build context specified",
+        ] {
+            assert!(!is_progress(BUILD, line), "{line}");
+            assert!(!is_progress(COMPOSE_UP, line), "{line}");
+        }
+    }
 
     fn line(row: Value) -> String {
         let config: RunConfig = serde_json::from_value(row).unwrap();

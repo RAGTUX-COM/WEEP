@@ -6,8 +6,11 @@
 //! `weep-test-<pid>-…` and labelled `cc.weep.test=1`, exactly those are
 //! removed at the end (a failed test's too), no port is published, no
 //! folder is mounted, nothing is pulled. The image is imported from a
-//! static BusyBox (`WEEP_TEST_BUSYBOX`, else one on `PATH` that is static;
-//! `nix build nixpkgs#pkgsStatic.busybox`).
+//! static BusyBox for Linux (`WEEP_TEST_BUSYBOX`, else one on `PATH` that is
+//! static; `nix build nixpkgs#pkgsStatic.busybox`). On Windows and macOS
+//! Docker Desktop runs it, and one comes out of the image `busybox:musl`:
+//! `docker create --name bb busybox:musl`, `docker cp bb:/bin/busybox .`,
+//! `docker rm bb`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -50,13 +53,46 @@ fn busybox() -> Option<PathBuf> {
     })
 }
 
+/// A tar (ustar) of `bin/busybox` and the names it goes by, written here:
+/// Windows has neither the links nor the mode an archiver would read.
+fn image_tar(busybox: &[u8]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    let mut entry = |name: &str, kind: u8, link: &str, body: &[u8]| {
+        let mut head = [0u8; 512];
+        let mut put = |at: usize, text: &str| {
+            head[at..at + text.len()].copy_from_slice(text.as_bytes());
+        };
+        put(0, name);
+        put(100, "0000755");
+        put(108, "0000000");
+        put(116, "0000000");
+        put(124, &format!("{:011o}", body.len()));
+        put(136, "00000000000");
+        // The sum is taken with its own field blank.
+        put(148, "        ");
+        put(157, link);
+        put(257, "ustar");
+        put(263, "00");
+        head[156] = kind;
+        let sum: u32 = head.iter().map(|b| u32::from(*b)).sum();
+        head[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        tar.extend_from_slice(&head);
+        tar.extend_from_slice(body);
+        tar.resize(tar.len().next_multiple_of(512), 0);
+    };
+    entry("bin/", b'5', "", b"");
+    entry("bin/busybox", b'0', "", busybox);
+    for name in ["sh", "sleep", "echo", "true"] {
+        entry(&format!("bin/{name}"), b'2', "busybox", b"");
+    }
+    tar.resize(tar.len() + 1024, 0);
+    tar
+}
+
 impl Scratch {
     fn new(test: &str) -> Option<Scratch> {
         if std::env::var("WEEP_TEST_DOCKER").as_deref() != Ok("1") {
             return skip("set WEEP_TEST_DOCKER=1 to test against this machine's Docker");
-        }
-        if !cfg!(unix) {
-            return skip("the test image is a Linux one, made with tar");
         }
         let docker = Docker::default();
         if let Err(error) = docker.run(&["version"], READ_LIMIT) {
@@ -66,24 +102,8 @@ impl Scratch {
             return skip("no static BusyBox: name one with WEEP_TEST_BUSYBOX");
         };
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("root/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::copy(busybox, bin.join("busybox")).unwrap();
-        #[cfg(unix)]
-        for name in ["sh", "sleep", "echo", "true"] {
-            std::os::unix::fs::symlink("busybox", bin.join(name)).unwrap();
-        }
         let tar = dir.path().join("root.tar");
-        let made = Command::new("tar")
-            .arg("-C")
-            .arg(dir.path().join("root"))
-            .arg("-cf")
-            .arg(&tar)
-            .arg("bin")
-            .status();
-        if !made.is_ok_and(|s| s.success()) {
-            return skip("no tar");
-        }
+        std::fs::write(&tar, image_tar(&std::fs::read(busybox).unwrap())).unwrap();
         let prefix = format!("weep-test-{}-{test}", std::process::id());
         let image = format!("{prefix}-img:latest");
         let scratch = Scratch {

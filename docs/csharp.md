@@ -70,7 +70,8 @@ The probe's tiers after reconciling its two lanes (`00-synthesis.md`): of 187 fe
   no server before Smart Mode; no other process before the user asks; nothing to the network
   unless a `weep.` key in the user's own settings turns it on; WEEP downloads no server, adapter
   or SDK by itself (an install into WEEP's folder on the user's click, once, never updated).
-  That covers restore: Rider restores on open, WEEP never does.
+  That covers restore: Rider restores on open, WEEP never does. One exception, accepted by the
+  owner (2026-12-28): csharp-ls, the fallback server, restores by itself ("Restore, never" below).
 - **Decided (rule 5).** No project model, no wizard, no dialog tree: a folder is opened; no
   New Project or New Solution dialog; no virtual project tree beside Files.
 - **Decided (rule 8).** The pack is a bundled pack in `packs/<id>/` (rows as data), with code
@@ -978,6 +979,21 @@ the line's own prefix, `[project/open] `, and a path outside the workspace: rosl
 project for loose files, `roslyn-canonical-misc/` in its `TMPDIR`). The Restore offer is rung
 5's. A project with no package loads unrestored with its compiler and analyzer diagnostics.
 
+**roslyn-ls 5.13** (seen 2026-12-28 with 5.13.0-1.26514.10; the pin is 5.8): told of a created
+source it does nothing, though a deleted one, a changed project and a restore's
+`project.assets.json` load the project again. And it registers `**/*.json` under a project where
+5.8 names that file, which git ignores and WEEP follows only by name. So for a server that is told
+its projects and names no file one by one (`Watchers::loose`), a created source is told with its
+project as changed (`weep_lsp::projects::projects_of_created`), and the files a restore writes are
+followed as if named.
+
+**The exception: csharp-ls** (0.30.0, seen on Windows 2026-12-28; 0.24.0 did not). Once a file is
+open it restores an unrestored project by itself, writes its `obj/`, and has no option against it.
+The owner keeps it as the fallback all the same. The network stays shut: under the row's dead proxy
+a project with a package not on the machine got none (the same run without the proxy downloaded
+it). With the user's own `weep.json.schemaDownload.enable` on, which lifts that proxy, it may
+download packages.
+
 **Diagnostics** are pulled (`textDocument/diagnostic`, registered after the handshake with
 several identifiers; asked with none, the answer holds all of them: the compiler's, the SDK's
 analyzers'). The first answers are of a loose file (`IDE0290`, `IDE0005`): roslyn-ls then
@@ -1059,7 +1075,7 @@ notification (not opened in a shot). csharp-ls was not run on screen.
 **What each lacks.** csharp-ls: the analyzers (`IDE`, `CA`: the compiler's diagnostics only),
 code action kinds, source generators' documents (not checked further), the decompiled view
 without `metadata-uris`, a single maintainer (decision 1). roslyn-ls: nothing of the requests
-above; against Rider, groups A and B of the list as they stand. Both: no restore (rung 5's
+above; against Rider, groups A and B of the list as they stand. Both: no Restore offer (rung 5's
 click), no choice among several solutions but WEEP's plainest rule.
 
 **Left after C#'s rung 1**: the Restore offer on the notice (rung 5); workspace diagnostics

@@ -62,6 +62,51 @@ pub fn opening_chosen(
     (!uris.is_empty()).then(|| (open.projects_method, json!({ "projects": uris })))
 }
 
+/// The project files among `files` that `created` files belong to, each
+/// file to the nearest above it below `root`. For a server that watches a
+/// project's sources but takes no new one up (roslyn-ls 5.13, told of a
+/// created `.cs`, does nothing; 5.8 loads the project again): told that the
+/// project changed, it loads it again with the file.
+pub fn projects_of_created<'a>(
+    open: &weep_lang::OpenProjects,
+    root: &Path,
+    created: impl IntoIterator<Item = &'a Path>,
+    files: impl IntoIterator<Item = PathBuf>,
+) -> Vec<PathBuf> {
+    let is_project = |path: &Path| {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| open.projects.iter().any(|p| weep_lang::matches_name(p, n)))
+    };
+    let created: Vec<&Path> = created
+        .into_iter()
+        .filter(|f| f.starts_with(root) && !out_of_build(f, root) && !is_project(f))
+        .collect();
+    if created.is_empty() {
+        return Vec::new();
+    }
+    let projects: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|p| p.starts_with(root) && is_project(p) && !out_of_build(p, root))
+        .collect();
+    let mut found = Vec::new();
+    for file in created {
+        let mut above = file
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(root));
+        let Some(dir) = above.find(|dir| projects.iter().any(|p| p.parent() == Some(*dir))) else {
+            continue;
+        };
+        for project in projects.iter().filter(|p| p.parent() == Some(dir)) {
+            if !found.contains(project) {
+                found.push(project.clone());
+            }
+        }
+    }
+    found
+}
+
 /// Whether a file lies in a build's output (`bin`, `obj`) below `root`: a
 /// copied or generated project there is no project of the workspace's.
 fn out_of_build(path: &Path, root: &Path) -> bool {
@@ -82,6 +127,35 @@ mod tests {
 
     fn files(root: &Path, rel: &[&str]) -> Vec<PathBuf> {
         rel.iter().map(|r| root.join(r)).collect()
+    }
+
+    #[test]
+    fn a_created_file_belongs_to_the_nearest_project() {
+        let root = std::env::temp_dir().join("w");
+        let all = [
+            "Top.csproj",
+            "src/A/A.csproj",
+            "src/A/obj/Copy.csproj",
+            "src/A/X.cs",
+        ];
+        let of = |created: &[&str]| -> Vec<PathBuf> {
+            let created = files(&root, created);
+            let created = created.iter().map(PathBuf::as_path);
+            projects_of_created(&open(), &root, created, files(&root, &all))
+        };
+        assert_eq!(
+            of(&["src/A/new/N.cs", "src/A/M.cs"]),
+            files(&root, &["src/A/A.csproj"])
+        );
+        assert_eq!(of(&["src/N.cs"]), files(&root, &["Top.csproj"]));
+        // What a build writes, a project itself, a file elsewhere: none.
+        let other = std::env::temp_dir().join("else.cs");
+        assert!(of(&[
+            "src/A/obj/Gen.cs",
+            "src/A/A.csproj",
+            other.to_str().unwrap()
+        ])
+        .is_empty());
     }
 
     #[test]

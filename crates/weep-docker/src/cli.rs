@@ -383,13 +383,22 @@ mod tests {
         assert_eq!(Docker::new(Some("  ")), Docker::default());
     }
 
-    /// A stand-in for the CLI: a shell script.
+    /// A stand-in for the CLI: a shell script. A child writes it: open for
+    /// writing here, it could be inherited by a program another test starts
+    /// meanwhile, and running it would fail with "Text file busy".
     #[cfg(unix)]
     pub(crate) fn stand_in(dir: &Path, script: &str) -> Docker {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("docker");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let wrote = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s\\n' '#!/bin/sh' \"$1\" >\"$0\" && chmod 755 \"$0\"",
+            ])
+            .arg(&path)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(wrote.success());
         Docker { program: path }
     }
 

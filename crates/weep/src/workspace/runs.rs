@@ -948,6 +948,9 @@ impl Workspace {
     }
 
     pub(super) fn open_run_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.instead_of_menu(window, cx, Self::open_run_popup) {
+            return;
+        }
         if let Some(popup) = self.run_popup.clone() {
             popup.read(cx).focus_handle(cx).focus(window, cx);
             return;

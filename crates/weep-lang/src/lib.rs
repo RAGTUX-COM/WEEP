@@ -163,6 +163,19 @@ pub struct Program {
     /// load after the handshake, for one that finds none by itself
     /// (roslyn-ls'). `None` for a program that looks for them itself.
     pub open_projects: Option<OpenProjects>,
+    /// How a newer version of the program wants to be started, where it
+    /// differs (csharp-ls'). `None` for a program started one way.
+    pub subcommand: Option<Subcommand>,
+}
+
+/// A subcommand a program's newer versions are started with and its older
+/// ones refuse: a program that answers `<name> --help` with success is
+/// started with `name` and `args` in place of [`Program::args`]
+/// (`weep_lsp::ServerCommand::settle_subcommand`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subcommand {
+    pub name: &'static str,
+    pub args: &'static [&'static str],
 }
 
 impl Program {
@@ -173,6 +186,7 @@ impl Program {
             args,
             plugins_at: None,
             open_projects: None,
+            subcommand: None,
         }
     }
 }

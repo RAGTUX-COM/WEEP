@@ -46,10 +46,11 @@ pub enum Answer {
 }
 
 /// yaml-language-server's word for a schema it did not get, before the
-/// schema's name in quotes, and what it says for the reason, whatever the
-/// reason was (1.23.0).
+/// schema's name in quotes and the reason. 1.23.0 says "No content." for
+/// every reason; 1.25.0 and later say WEEP's own for an address it refused,
+/// and still "No content." for a file.
 const YAML_FAILED: &str = "Unable to load schema from '";
-const YAML_REASON: &str = "': No content.";
+const YAML_NO_CONTENT: &str = "No content.";
 
 /// The YAML pack: that server's errors for a schema it did not get, said
 /// with WEEP's reason and as warnings: the file's `$schema` is at an
@@ -57,19 +58,71 @@ const YAML_REASON: &str = "': No content.";
 /// (`weep_toolchain::node::confined`). Every other diagnostic is as sent.
 pub fn say_refusals(diagnostics: &mut [lsp_types::Diagnostic], config: &Value) {
     for d in diagnostics {
-        let name = d
+        let said = d
             .message
             .strip_prefix(YAML_FAILED)
-            .and_then(|rest| rest.split_once(YAML_REASON))
-            .map(|(name, _)| name.to_string());
-        let Some(name) = name else { continue };
+            .and_then(|rest| rest.split_once("': "))
+            .map(|(name, reason)| (name.to_string(), reason.starts_with(YAML_NO_CONTENT)));
+        let Some((name, no_content)) = said else {
+            continue;
+        };
         let why = match (fetchable(&name), downloads_enabled(config)) {
             (true, false) => DOWNLOADS_OFF,
-            (true, true) => continue,
-            (false, _) => "it is no file of this workspace that can be read",
+            (false, _) if no_content => "it is no file of this workspace that can be read",
+            _ => continue,
         };
         d.message = format!("Schema '{name}' not loaded: {why}");
         d.severity = Some(lsp_types::DiagnosticSeverity::WARNING);
+    }
+}
+
+/// The YAML pack: yaml-language-server 1.25.0 and later match a pattern of
+/// its `schemas` against a file's whole address, where `**` enters no folder
+/// whose name starts with a dot: in a workspace below one (`~/.config/app`,
+/// a worktree in `.cache`) no pattern matches any file. So there each
+/// pattern is given a second time with those folders of `root` named.
+/// Older servers match by the first.
+pub fn name_dot_folders(config: &mut Value, root: &Path) {
+    // The YAML server's settings, as `servers::trusted` tells them.
+    if config.get("schemaStore").is_none() {
+        return;
+    }
+    let mut dotted = String::new();
+    for part in root.components() {
+        let std::path::Component::Normal(name) = part else {
+            continue;
+        };
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            // `?`: any one char, for what a pattern has a meaning for.
+            dotted.extend(name.chars().map(|c| match c {
+                '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' | '!' | '+' | '@' | '|' | '\\'
+                | '"' | '\'' | '^' | '$' | '#' => '?',
+                c => c,
+            }));
+            dotted.push_str("/**/");
+        }
+    }
+    let Some(Value::Object(schemas)) = config.get_mut("schemas").filter(|_| !dotted.is_empty())
+    else {
+        return;
+    };
+    for patterns in schemas.values_mut() {
+        let mut all = match patterns {
+            Value::String(one) => vec![Value::String(one.clone())],
+            Value::Array(list) => list.clone(),
+            _ => continue,
+        };
+        let named: Vec<Value> = all
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|p| {
+                let (not, p) = p.strip_prefix('!').map_or(("", p), |p| ("!", p));
+                format!("{not}{dotted}{}", p.trim_start_matches('/')).into()
+            })
+            .collect();
+        all.extend(named);
+        *patterns = Value::Array(all);
     }
 }
 
@@ -222,6 +275,10 @@ mod tests {
         let remote = "Unable to load schema from 'https://x.invalid/a.json': No content.";
         let (message, warning) = said(remote, false);
         assert!(warning && message.contains("weep.json.schemaDownload.enable"));
+        // The server's words since 1.25.0, WEEP's reason in them.
+        let newer =
+            format!("Unable to load schema from 'https://x.invalid/a.json': {DOWNLOADS_OFF}.");
+        assert_eq!(said(&newer, false), (message, true));
         // With downloads on the fetch failed: the server's own words.
         assert_eq!(said(remote, true), (remote.into(), false));
         let local = "Unable to load schema from '/etc/passwd': No content.";
@@ -233,6 +290,31 @@ mod tests {
             said("Value is not accepted.", false).0,
             "Value is not accepted."
         );
+    }
+
+    #[test]
+    fn a_dot_folder_above_the_workspace_is_named_in_the_patterns() {
+        let given = json!({"schemaStore": {"enable": false},
+            "schemas": {"./a.json": "*.yaml", "./b.json": ["/k8s/*.yml", "!x.yml"]}});
+        let made = |root: &str| {
+            let mut config = given.clone();
+            name_dot_folders(&mut config, Path::new(root));
+            config["schemas"].clone()
+        };
+        assert_eq!(made("/home/me/work"), given["schemas"]);
+        assert_eq!(
+            made("/home/me/.cache/w/.a+b/ws"),
+            json!({
+                "./a.json": ["*.yaml", ".cache/**/.a?b/**/*.yaml"],
+                "./b.json": ["/k8s/*.yml", "!x.yml",
+                    ".cache/**/.a?b/**/k8s/*.yml", "!.cache/**/.a?b/**/x.yml"],
+            })
+        );
+        // The JSON server's, a list, is not touched.
+        let mut other = json!({"schemas": [{"url": "x", "fileMatch": ["*.json"]}]});
+        let before = other.clone();
+        name_dot_folders(&mut other, Path::new("/home/me/.cache"));
+        assert_eq!(other, before);
     }
 
     #[test]

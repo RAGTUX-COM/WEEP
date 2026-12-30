@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::formatters::{Cli, Formatter, Mode, Param, Runs, Source};
 use crate::{
     AtRule, Bundles, Documents, ImportPaths, Install, Language, Marker, OpenProjects, Package,
-    Program, ProjectSaid, Reworded, Roots, Rows, Section, SemanticKey, Server, Text, Then, ToldOf,
-    TsPlugin, Tsdk,
+    Program, ProjectSaid, Reworded, Roots, Rows, Section, SemanticKey, Server, Subcommand, Text,
+    Then, ToldOf, TsPlugin, Tsdk,
 };
 
 /// The rows of a `languages.toml`, or what is wrong with it (the TOML
@@ -121,6 +121,15 @@ struct ProgramDoc {
     args: Vec<String>,
     plugins_at: Option<String>,
     open_projects: Option<OpenProjectsDoc>,
+    subcommand: Option<SubcommandDoc>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SubcommandDoc {
+    name: String,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -546,6 +555,10 @@ impl ServerDoc {
                     projects: texts(o.projects),
                     projects_method: text(o.projects_method),
                 }),
+                subcommand: p.subcommand.map(|c| Subcommand {
+                    name: text(c.name),
+                    args: texts(c.args),
+                }),
             }),
             root_markers: texts(self.root_markers),
             roots: match self.roots {
@@ -810,6 +823,10 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                             solution_method: s(x.solution_method),
                             projects: v(x.projects),
                             projects_method: s(x.projects_method),
+                        }),
+                        subcommand: p.subcommand.as_ref().map(|c| SubcommandDoc {
+                            name: s(c.name),
+                            args: v(c.args),
                         }),
                     })
                     .collect(),

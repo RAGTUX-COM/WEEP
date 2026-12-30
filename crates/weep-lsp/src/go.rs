@@ -835,10 +835,9 @@ func main() {
         .file_watchers()
         .map(|w| serde_json::to_string(w).unwrap())
         .collect();
+    // 0.25.0 names `vet` after them.
     assert!(
-        watchers
-            .iter()
-            .any(|w| w.contains("**/*.{go,mod,sum,work}")),
+        watchers.iter().any(|w| w.contains("**/*.{go,mod,sum,work")),
         "{watchers:?}"
     );
     #[cfg(target_os = "linux")]
