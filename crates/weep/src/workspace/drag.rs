@@ -1153,7 +1153,7 @@ impl Workspace {
             }
             self.remove_tab(p, ix, cx);
         }
-        self.prune_discarding(&moved, cx);
+        self.prune_documents(&moved, cx);
         if tiling::torn_closes(self.every_tab().count()) {
             // As the close button: what else the window holds is asked about.
             self.close_window_command(cx);
@@ -1544,7 +1544,7 @@ impl Workspace {
                 self.closed.extend(http::reopens(path, None));
             }
         }
-        self.prune_documents(cx);
+        self.prune_documents(&[], cx);
         cx.notify();
         true
     }

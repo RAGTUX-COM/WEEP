@@ -2062,12 +2062,9 @@ impl Workspace {
         doc
     }
 
-    /// Drops the documents no tab shows any more (their server hears `didClose`).
-    fn prune_documents(&mut self, cx: &mut Context<Self>) {
-        self.prune_discarding(&[], cx);
-    }
-
-    fn prune_discarding(&mut self, discarded: &[EntityId], cx: &mut Context<Self>) {
+    /// Release clean documents after their last tab closes. Dirty ones stay
+    /// for auto save unless the edits were discarded or moved to another window.
+    fn prune_documents(&mut self, release_dirty: &[EntityId], cx: &mut Context<Self>) {
         let shown: Vec<Entity<Document>> = self
             .every_tab()
             .filter_map(|t| t.editor())
@@ -2079,7 +2076,7 @@ impl Workspace {
         let mut gone = Vec::new();
         self.documents.retain(|d| {
             let doc = d.read(cx);
-            if shown.contains(d) || (doc.is_dirty() && !discarded.contains(&d.entity_id())) {
+            if shown.contains(d) || (doc.is_dirty() && !release_dirty.contains(&d.entity_id())) {
                 return true;
             }
             if let Some(path) = doc.path.clone() {
@@ -2345,7 +2342,7 @@ impl Workspace {
         };
         pane.active = Some(ix);
         pane.scroll.scroll_to_item(ix);
-        self.prune_documents(cx);
+        self.prune_documents(&[], cx);
         self.after_activate(cx);
     }
 
@@ -2522,7 +2519,7 @@ impl Workspace {
             self.tool_tab_gone(hosted.tab, place, cx);
         }
         drop(tab);
-        self.prune_documents(cx);
+        self.prune_documents(&[], cx);
         let pane = &mut self.panes[p];
         pane.active = if pane.tabs.is_empty() {
             None
@@ -3476,7 +3473,7 @@ impl Workspace {
             }
         }
         self.closed.retain(|c| c.path().is_none_or(|p| !deleted(p)));
-        self.prune_discarding(&discarded, cx);
+        self.prune_documents(&discarded, cx);
         self.files_changed(cx);
         self.focus_active_editor(cx);
         self.after_activate(cx);

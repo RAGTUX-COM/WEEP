@@ -455,7 +455,7 @@ impl Workspace {
                 let tabs = close.to_close(&open);
                 this.remove_tabs(&tabs, cx);
                 if answer == Answer::Discard {
-                    this.prune_discarding(&would_lose(&open, &tabs), cx);
+                    this.prune_documents(&would_lose(&open, &tabs), cx);
                 }
                 if let Some((side, id)) = from_panel {
                     let panel = this.panel(side);
