@@ -1739,7 +1739,6 @@ impl Render for DebugTool {
         }
         let root = div()
             .id("debug-tool")
-            .key_context(crate::list::context("DebugTool"))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::add_watch))
@@ -1750,14 +1749,20 @@ impl Render for DebugTool {
             .relative()
             .overflow_hidden();
         let root = crate::list::keys(root, cx);
+        let context = crate::list::context("DebugTool");
         if Skin::current(cx) == Skin::Tui {
             let body = self.render_tui(rows, window, cx);
-            return root.child(body);
+            return root.key_context(context).child(body);
         }
+        let Some(session) = self.shown_session(cx) else {
+            return no_session(cx).in_tool(root, &self.focus_handle, Vec::new(), window, cx);
+        };
         let tool = cx.entity();
-        root.child(
+        root.key_context(context).child(
             gpui::container_query(move |size, window, cx| {
-                tool.update(cx, |this, cx| this.render_fleet(rows, size, window, cx))
+                tool.update(cx, |this, cx| {
+                    this.render_fleet(session, rows, size, window, cx)
+                })
             })
             .size_full(),
         )
@@ -1767,6 +1772,7 @@ impl Render for DebugTool {
 impl DebugTool {
     fn render_fleet(
         &mut self,
+        session: Entity<DebugSession>,
         rows: Vec<TreeRow>,
         size: gpui::Size<Pixels>,
         window: &mut Window,
@@ -1775,9 +1781,6 @@ impl DebugTool {
         let theme = cx.global::<Theme>().clone();
         let mut m = *cx.global::<Metrics>();
         let focused = self.focus_handle.contains_focused(window, cx);
-        let Some(session) = self.shown_session(cx) else {
-            return no_session(cx).fleet(&theme, &m);
-        };
         let sessions = Debugger::global(cx).read(cx).sessions().len();
         let layout = layout::Sections::fit(size.height.into(), sessions, &mut m);
         if self.sections.replace(layout) != Some(layout) {

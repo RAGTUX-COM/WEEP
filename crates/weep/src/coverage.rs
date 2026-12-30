@@ -291,8 +291,9 @@ impl Render for CoverageTool {
         let root = crate::list::keys(self.shell.list_root("CoverageTool", cx), cx);
         let (rows, totals) = self.table(cx);
         if rows.is_empty() && !matches!(self.status, CoverageStatus::Running(_)) {
-            let empty = self.shell.empty(nothing(&self.status), cx);
-            return root.child(empty);
+            return self
+                .shell
+                .empty_actions(root, nothing(&self.status), Vec::new(), window, cx);
         }
         if self.selected >= rows.len() {
             self.selected = rows.len().saturating_sub(1);

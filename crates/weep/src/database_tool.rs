@@ -1653,8 +1653,7 @@ impl Render for DatabaseTool {
         let connections = store.connections();
         if connections.is_empty() && problems.is_empty() {
             let (state, more) = nothing(&cx.entity());
-            let empty = self.shell.empty_with(state, more, cx);
-            return root.child(empty);
+            return self.shell.empty_actions(root, state, more, window, cx);
         }
         let rows = tree_rows(&connections, &self.open);
         let body = if Skin::current(cx) == Skin::Tui {

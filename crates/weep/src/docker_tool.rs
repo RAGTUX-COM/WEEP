@@ -704,13 +704,9 @@ impl Render for DockerTool {
         let rows = self.rows();
         if rows.is_empty() {
             let state = self.empty_state(cx);
-            return root.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(self.shell.empty(state, cx)),
-            );
+            return self
+                .shell
+                .empty_actions(root, state, Vec::new(), window, cx);
         }
         let selected = self.selected_index(&rows);
         let marks: HashMap<usize, Vec<usize>> = self.matches(&rows).into_iter().collect();

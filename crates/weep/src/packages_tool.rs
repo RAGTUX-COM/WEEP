@@ -311,8 +311,9 @@ impl Render for PackagesTool {
         let root = crate::list::keys(self.shell.list_root("PackagesTool", cx), cx);
         if self.rows.is_empty() || self.state != State::Done {
             let state = empty(&self.state, cx);
-            let shown = self.shell.empty(state, cx);
-            return root.child(shown);
+            return self
+                .shell
+                .empty_actions(root, state, Vec::new(), window, cx);
         }
         self.selected = self.selected.min(self.rows.len() - 1);
         let body = if Skin::current(cx) == Skin::Tui {

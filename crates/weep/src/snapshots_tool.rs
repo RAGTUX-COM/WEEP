@@ -258,8 +258,9 @@ impl Render for SnapshotsTool {
             return root;
         }
         if self.snapshots.is_empty() {
-            let empty = self.shell.empty(nothing(cx), cx);
-            return root.child(empty);
+            return self
+                .shell
+                .empty_actions(root, nothing(cx), Vec::new(), window, cx);
         }
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(window, cx)

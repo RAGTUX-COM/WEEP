@@ -9327,3 +9327,19 @@ when the gap below the button matches the gap below the title. The 12 px
 gap clipped the last line. The compact gap applies only when the button
 moves ahead of the message. Smaller tools still scroll. This is a WEEP
 adjustment.
+
+### Keyboard access to empty tools, 30 December 2026
+
+WEEP on Windows at 120% and 155%. In an empty Database tool at 952 × 479,
+Shift+Tab from the panel reaches Import from DataGrip. The layout counts
+all five rows of buttons before deciding whether the database icon fits.
+Tab from the panel reaches Open Connections File, then SQLite. Enter on
+SQLite and Space on PostgreSQL open their respective forms. Tab in an
+empty Debug or TODO tool outlines Run & Debug or Refresh. Enter on the
+panel itself does not start a command. These are WEEP choices using the
+existing component focus cycle.
+
+In the bundled light theme a secondary button has a transparent fill and
+relies on its border. The same frame now draws those buttons, Run and
+Debug in the chooser, and Add Watch. Two dark-theme window captures
+matched their previous images after the border change.

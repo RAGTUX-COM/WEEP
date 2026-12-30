@@ -660,8 +660,9 @@ impl Render for CargoTool {
             _ => None,
         };
         if let Some(empty) = empty {
-            let empty = self.shell.empty(empty, cx);
-            return root.child(empty);
+            return self
+                .shell
+                .empty_actions(root, empty, Vec::new(), window, cx);
         }
         let rows = self.rows();
         if self.selected >= rows.len() {

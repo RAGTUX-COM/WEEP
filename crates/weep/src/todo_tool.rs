@@ -420,8 +420,9 @@ impl Render for TodoTool {
         let root = crate::list::keys(self.shell.list_root("TodoTool", cx), cx);
         let empty = self.during_scan.is_none() && self.error.is_none() && self.files.is_empty();
         if empty {
-            let state = self.shell.empty(nothing(cx), cx);
-            return root.child(state);
+            return self
+                .shell
+                .empty_actions(root, nothing(cx), Vec::new(), window, cx);
         }
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(window, cx)
