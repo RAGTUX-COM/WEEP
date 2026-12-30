@@ -100,6 +100,7 @@ enum Host {
     Editor,
     Terminal,
     Diff,
+    Grid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +162,17 @@ impl FindBar {
             host: Host::Diff,
             ..Self::new(cx)
         }
+    }
+
+    pub(crate) fn grid(cx: &mut Context<Self>) -> Self {
+        let bar = Self {
+            host: Host::Grid,
+            ..Self::new(cx)
+        };
+        bar.find.update(cx, |input, cx| {
+            input.set_placeholder("Find on this page", cx)
+        });
+        bar
     }
 
     /// A detached bar opens: seeded with `seed` (the host's selection),
@@ -685,7 +697,7 @@ impl FindBar {
     fn tally(&self) -> (Option<usize>, usize) {
         match self.host {
             Host::Editor => (self.current, self.matches.len()),
-            Host::Terminal | Host::Diff => self.tally,
+            Host::Terminal | Host::Diff | Host::Grid => self.tally,
         }
     }
 
@@ -971,6 +983,10 @@ pub(crate) fn terminal_bar_height(bounds: gpui::Size<gpui::Pixels>, m: &Metrics)
     m.find_bar_height * if layout.stacked { 2. } else { 1. }
 }
 
+pub(crate) fn grid_bar_height(m: &Metrics) -> f32 {
+    m.find_bar_cover_top + m.find_bar_height + m.find_bar_cover_bottom
+}
+
 impl Render for FindBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.is_open() {
@@ -998,11 +1014,15 @@ impl FindBar {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = if self.host == Host::Diff {
+        let mut m = if self.host == Host::Diff {
             crate::diff_view::view_metrics(window, cx).0
         } else {
             *cx.global::<Metrics>()
         };
+        if self.host == Host::Grid {
+            m.find_bar_top = m.find_bar_cover_top;
+            m.find_bar_detached_right = m.find_bar_cover_left;
+        }
         let entity = cx.entity();
         let find_focused = self.find.read(cx).is_focused(window);
         let replace_focused = self.replace.read(cx).is_focused(window);
@@ -1042,6 +1062,14 @@ impl FindBar {
             &m,
         );
         let field_width = layout.width;
+        let counter = if self.host == Host::Grid
+            && self.error.is_none()
+            && field_width >= m.find_bar_detached_width
+        {
+            counter.map(|c| SharedString::from(format!("Page · {c}")))
+        } else {
+            counter
+        };
         let button = |id, path, stop, tip: &'static str| {
             let enabled = has_matches || !matches!(stop, Stop::Prev | Stop::Next);
             let entity = entity.clone();
@@ -1146,6 +1174,8 @@ impl FindBar {
                 e.set_find_inset(px(inset), self.current.is_some(), cx)
             });
             inset == 0.
+        } else if self.host == Host::Grid {
+            f32::from(size.height) + 1. < grid_bar_height(&m)
         } else {
             self.host == Host::Diff && layout.outside_diff(size.height.into(), &m)
         };
@@ -1249,12 +1279,14 @@ impl FindBar {
             use gpui::{anchored, deferred, Anchor, AnchoredPositionMode};
             let popup = anchored().position_mode(AnchoredPositionMode::Local);
             let popup = if outside {
+                let edge = if self.host == Host::Grid {
+                    Anchor::BottomRight
+                } else {
+                    Anchor::TopRight
+                };
                 popup
                     .anchor(Anchor::BottomRight)
-                    .attach(
-                        gpui::Bounds::new(point(px(0.), px(0.)), size),
-                        Anchor::TopRight,
-                    )
+                    .attach(gpui::Bounds::new(point(px(0.), px(0.)), size), edge)
                     .offset(point(-right, px(0.)))
             } else {
                 popup

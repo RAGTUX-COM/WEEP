@@ -57,6 +57,7 @@
 //! through the centre of the right one, the selection and the current cell
 //! are filled cells, and scrolling lands on whole cells.
 
+use crate::actions::{Find, NextOccurrence, PopupDown, PopupUp, PrevOccurrence};
 use crate::actions::{
     GridAddRow, GridCopy, GridCopyAsMarkdown, GridCopyAsSqlInserts, GridDeleteRows, GridEditCell,
     GridExport, GridExportCsv, GridExportJson, GridExportMarkdown, GridExportSqlInserts,
@@ -64,7 +65,6 @@ use crate::actions::{
     GridRevert, GridRevertAll, GridSelectAll, GridSelectColumn, GridSelectRow, GridSetDefault,
     GridSetNull, GridSort, GridSubmit,
 };
-use crate::actions::{PopupDown, PopupUp};
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::{scrollbar, EmptyView};
@@ -85,6 +85,8 @@ use weep_db::edit::{self, Applied, Changes, Failed, NewValue, RowState, Statemen
 use weep_db::export::Format as ExportFormat;
 use weep_db::grid::{self, Cell, Direction, Grid, Kind, Move, Rect, Selection, Span};
 use weep_db::{Driver, ResultSet, Value};
+
+mod find;
 
 // Estimates, in Fleet-skin pixels at zoom 1 (`docs/fleet-probe.md`).
 /// A cell's text from its column's edges.
@@ -409,15 +411,18 @@ fn bind_keys_once(cx: &mut App) {
     let key = |chord: &str, action: Box<dyn gpui::Action>| {
         crate::keymap::key_binding(chord, action, c, cx)
     };
+    let page = |chord: &str, action: Box<dyn gpui::Action>| {
+        crate::keymap::key_binding(chord, action, Some("GridPage"), cx)
+    };
     let keys = [
         key("secondary-c", Box::new(GridCopy)),
         key("secondary-a", Box::new(GridSelectAll)),
         key("shift-space", Box::new(GridSelectRow)),
         key("ctrl-space", Box::new(GridSelectColumn)),
-        key("alt-pagedown", Box::new(GridNextPage)),
-        key("alt-pageup", Box::new(GridPreviousPage)),
-        key("alt-home", Box::new(GridFirstPage)),
-        key("alt-end", Box::new(GridLastPage)),
+        page("alt-pagedown", Box::new(GridNextPage)),
+        page("alt-pageup", Box::new(GridPreviousPage)),
+        page("alt-home", Box::new(GridFirstPage)),
+        page("alt-end", Box::new(GridLastPage)),
         // Step 7, the grid's editing (an open cell editor's own keys, in
         // its `Input` context, come first).
         key("enter", Box::new(GridEditCell)),
@@ -431,6 +436,54 @@ fn bind_keys_once(cx: &mut App) {
         key("secondary-enter", Box::new(GridSubmit)),
     ];
     cx.bind_keys(keys.into_iter().flatten());
+}
+
+enum Shown<'a> {
+    Value(&'a Value),
+    Default,
+    Empty,
+}
+
+impl<'a> Shown<'a> {
+    fn at(grid: &'a Grid, edit: Option<&'a Editing>, cell: Cell) -> (Self, bool) {
+        if let (Some(edit), Some(src)) = (edit, grid.source_row(cell.row)) {
+            match edit.changes.cell(src, cell.col) {
+                Some(NewValue::Value(v)) => return (Self::Value(v), true),
+                Some(NewValue::Default) => return (Self::Default, true),
+                None if edit.changes.row(src) == RowState::Inserted => {
+                    let editable = edit.target.as_ref().is_ok_and(|t| t.editable(cell.col));
+                    return (if editable { Self::Default } else { Self::Empty }, false);
+                }
+                None => {}
+            }
+        }
+        (Self::Value(grid.value(cell).unwrap_or(&Value::Null)), false)
+    }
+
+    fn text(&self) -> grid::CellText {
+        match self {
+            Self::Value(v) => grid::cell_text(v),
+            Self::Default => grid::CellText {
+                text: "DEFAULT".into(),
+                kind: Kind::Null,
+                whole: true,
+            },
+            Self::Empty => grid::CellText {
+                text: String::new(),
+                kind: Kind::Text,
+                whole: true,
+            },
+        }
+    }
+
+    fn searchable(&self) -> std::borrow::Cow<'a, str> {
+        match self {
+            Self::Value(Value::Text(s) | Value::Other(s) | Value::Number(s)) => {
+                std::borrow::Cow::Borrowed(s)
+            }
+            _ => std::borrow::Cow::Owned(self.text().text),
+        }
+    }
 }
 
 /// The editing of a result's grid (step 7): what can be edited, what is
@@ -506,6 +559,8 @@ pub fn failure_words(failed: &Failed, statements: &[Statement]) -> String {
 
 pub struct DataGrid {
     grid: Grid,
+    find: Option<find::PageFind>,
+    text_toggle: bool,
     selection: Selection,
     /// The export's file name without its extension.
     export_name: String,
@@ -538,9 +593,11 @@ struct HThumbDrag {
 }
 
 impl DataGrid {
-    /// An empty grid, for a host whose first page is still being read.
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::for_result(ResultSet::default(), cx)
+    pub fn for_file(text_toggle: bool, cx: &mut Context<Self>) -> Self {
+        Self {
+            text_toggle,
+            ..Self::for_result(ResultSet::default(), cx)
+        }
     }
 
     /// The grid on a result's first page.
@@ -548,6 +605,8 @@ impl DataGrid {
         bind_keys_once(cx);
         DataGrid {
             grid: Grid::new(result, 0, None),
+            find: None,
+            text_toggle: false,
             selection: Selection::default(),
             export_name: String::new(),
             dialect: Driver::Sqlite,
@@ -587,6 +646,7 @@ impl DataGrid {
             });
         }
         self.grid = grid;
+        self.laid = None;
         self.selection = self
             .selection
             .clamped(self.grid.row_count(), self.grid.column_count());
@@ -607,6 +667,7 @@ impl DataGrid {
                 cx.emit(GridEvent::Pending(0));
             }
         }
+        self.refresh_find(true, cx);
         cx.notify();
     }
 
@@ -732,7 +793,9 @@ impl DataGrid {
             ("escape", false) => {
                 // Back to the current cell alone.
                 let head = self.selection.head;
-                if self.selection != Selection::at(head) {
+                if self.close_find(cx) {
+                    cx.stop_propagation();
+                } else if self.selection != Selection::at(head) {
                     self.selection = Selection::at(head);
                     cx.stop_propagation();
                     cx.notify();
@@ -786,7 +849,7 @@ impl DataGrid {
                     };
                     self.drag = Some(Drag::Select);
                 } else {
-                    self.grid.toggle_sort(col);
+                    self.sort_column(col, cx);
                 }
             }
             Hit::Number(row) => {
@@ -899,9 +962,14 @@ impl DataGrid {
     fn sort(&mut self, _: &GridSort, _: &mut Window, cx: &mut Context<Self>) {
         if self.grid.column_count() > 0 {
             let col = self.selection.head.col.min(self.grid.column_count() - 1);
-            self.grid.toggle_sort(col);
+            self.sort_column(col, cx);
             cx.notify();
         }
+    }
+
+    fn sort_column(&mut self, col: usize, cx: &mut Context<Self>) {
+        self.grid.toggle_sort(col);
+        self.refresh_find(true, cx);
     }
 
     fn request(&mut self, request: PageRequest, cx: &mut Context<Self>) {
@@ -1029,17 +1097,32 @@ impl DataGrid {
             })
             .collect();
         let mut changed = Vec::new();
+        let mut matched = Vec::new();
         let cells = cols
             .clone()
             .map(|col| {
                 let chars = self.grid.widths()[col];
                 rows.clone()
                     .map(|row| {
-                        let (shown, edited) = self.shown_cell(row, col);
+                        let cell = Cell { row, col };
+                        let (value, edited) = Shown::at(&self.grid, self.edit.as_ref(), cell);
                         if edited {
-                            changed.push(Cell { row, col });
+                            changed.push(cell);
                         }
-                        (skin::fit_text(&shown.text, chars), shown.kind)
+                        let shown = value.text();
+                        let text = if let Some(hit) = self.find.as_ref().and_then(|f| f.hit(cell)) {
+                            matched.push(cell);
+                            let room =
+                                ((room_w - geo.pad_l - geo.pad_r) / geo.char_w).floor() as usize;
+                            grid::match_excerpt(
+                                &value.searchable(),
+                                hit.bytes.clone(),
+                                chars.min(room.max(1)),
+                            )
+                        } else {
+                            skin::fit_text(&shown.text, chars)
+                        };
+                        (text, shown.kind)
                     })
                     .collect()
             })
@@ -1066,6 +1149,7 @@ impl DataGrid {
             numbers,
             cells,
             changed,
+            matched,
             states,
             editing,
             rect,
@@ -1098,6 +1182,7 @@ impl DataGrid {
                     true => theme.list_bg_focused,
                     false => theme.list_bg_selected,
                 },
+                matched: theme.search_result_bg,
                 changed: theme.diff_modified_bg,
                 added: theme.diff_added_bg,
                 deleted: theme.diff_deleted_bg,
@@ -1455,6 +1540,14 @@ impl DataGrid {
             .children(note)
             .child(div().flex_1())
             .children(edit)
+            .child(button(
+                "grid-find",
+                "/",
+                "expui/general/search",
+                "Find on This Page",
+                self.grid.column_count() > 0,
+                Self::show_find,
+            ))
             .child(export)
     }
 }
@@ -1492,6 +1585,7 @@ impl DataGrid {
                 })
             }
         }
+        self.refresh_find(false, cx);
         cx.notify();
     }
 
@@ -1514,6 +1608,7 @@ impl DataGrid {
         if had {
             cx.emit(GridEvent::Pending(0));
         }
+        self.refresh_find(false, cx);
         cx.notify();
     }
 
@@ -1577,6 +1672,7 @@ impl DataGrid {
                 cx.emit(GridEvent::Pending(0));
             }
         }
+        self.refresh_find(false, cx);
         cx.notify();
     }
 
@@ -1607,6 +1703,7 @@ impl DataGrid {
         if now != before {
             cx.emit(GridEvent::Pending(now));
         }
+        self.refresh_find(false, cx);
         cx.notify();
     }
 
@@ -1988,42 +2085,6 @@ impl DataGrid {
                 None => RowState::Kept,
             },
             None => RowState::Kept,
-        }
-    }
-
-    /// What a cell in view shows: its pending value where it has one.
-    fn shown_cell(&self, row: usize, col: usize) -> (grid::CellText, bool) {
-        let loaded = || {
-            self.grid
-                .text(Cell { row, col })
-                .unwrap_or_else(|| grid::cell_text(&Value::Null))
-        };
-        let Some(edit) = &self.edit else {
-            return (loaded(), false);
-        };
-        let Some(src) = self.grid.source_row(row) else {
-            return (loaded(), false);
-        };
-        let default = || grid::CellText {
-            text: "DEFAULT".into(),
-            kind: Kind::Null,
-            whole: true,
-        };
-        match edit.changes.cell(src, col) {
-            Some(NewValue::Value(value)) => (grid::cell_text(value), true),
-            Some(NewValue::Default) => (default(), true),
-            None if edit.changes.row(src) == RowState::Inserted => match &edit.target {
-                Ok(t) if t.editable(col) => (default(), false),
-                _ => (
-                    grid::CellText {
-                        text: String::new(),
-                        kind: Kind::Text,
-                        whole: true,
-                    },
-                    false,
-                ),
-            },
-            None => (loaded(), false),
         }
     }
 
@@ -2413,6 +2474,7 @@ struct Colors {
     head_fill: Hsla,
     /// Step 7's marks: a cell with a pending value, a row added, a row to
     /// be deleted; the row numbers' colours for each.
+    matched: Hsla,
     changed: Hsla,
     added: Hsla,
     deleted: Hsla,
@@ -2436,6 +2498,7 @@ struct Frame {
     cells: Vec<Vec<(String, Kind)>>,
     /// The cells in view with a pending value.
     changed: Vec<Cell>,
+    matched: Vec<Cell>,
     /// The rows in view's states among the pending changes.
     states: Vec<RowState>,
     /// The cell the editor is open on: its text is the editor's.
@@ -2534,6 +2597,18 @@ impl Frame {
 
         // The selection and the current cell, under the text.
         window.with_content_mask(Some(ContentMask { bounds: cells_area }), |window| {
+            for cell in &self.matched {
+                let width = self.laid.offsets[cell.col + 1] - self.laid.offsets[cell.col];
+                let fill = if Some(*cell) == self.head {
+                    self.colors.selection
+                } else {
+                    self.colors.matched
+                };
+                window.paint_quad(gpui::fill(
+                    area(col_x(cell.col), row_y(cell.row), width, geo.row_h),
+                    fill,
+                ));
+            }
             let one = self.rect.is_one_cell();
             if !self.rect.rows.is_empty() && (!one || geo.tui) {
                 let x0 = col_x(self.rect.cols.start);
@@ -2714,7 +2789,11 @@ impl Render for DataGrid {
         let geo = Geo::current(cx);
         let laid = Laid::of(&self.grid, geo);
         let (content_w, content_h) = laid.content();
-        let focused = self.focus_handle.is_focused(window);
+        let focused = self.focus_handle.is_focused(window)
+            || self
+                .find
+                .as_ref()
+                .is_some_and(|f| f.bar.read(cx).is_focused(window, cx));
         let resizing = self.on_edge || matches!(self.drag, Some(Drag::Resize { .. }));
         let entity = cx.entity();
         let painted = canvas(
@@ -2729,7 +2808,12 @@ impl Render for DataGrid {
         .left_0()
         .size_full();
         let hbar = self.hbar(&laid, &theme, &m, cx);
-        let detail = self.detail(geo, &theme, &m);
+        let bar = self.find_row(geo, &m, window, cx);
+        let detail = if bar.is_some() {
+            None
+        } else {
+            self.detail(geo, &theme, &m)
+        };
         let edit_area = self.edit_area(geo, &theme, &m);
         let overlay = self.editor_overlay(&laid, &theme, &m);
         let footer = self.footer(geo, &theme, &m, cx);
@@ -2762,7 +2846,7 @@ impl Render for DataGrid {
                 &m,
             ))
             .child(hbar);
-        div()
+        let grid = div()
             .id("data-grid")
             .key_context("DataGrid")
             .track_focus(&self.focus_handle)
@@ -2811,6 +2895,32 @@ impl Render for DataGrid {
             .on_action(cx.listener(Self::revert_all))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::preview))
+            .flex_1()
+            .min_h_0()
+            .when(bar.is_some(), |g| {
+                g.min_h(px(geo.header_h
+                    + geo.row_h
+                    + geo.bar_h
+                    + if geo.tui {
+                        geo.row_h
+                    } else {
+                        GRID_FOOTER_HEIGHT * m.zoom
+                    }))
+            })
+            .flex()
+            .flex_col()
+            .font(gpui::font(theme.mono_font.clone()))
+            .text_size(px(geo.font_size))
+            .child(body)
+            .children(detail)
+            .children(edit_area)
+            .child(footer);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.island_background)
+            .key_context("GridPage")
             .on_action(
                 cx.listener(|this, _: &GridNextPage, _, cx| this.request(PageRequest::Next, cx)),
             )
@@ -2823,16 +2933,24 @@ impl Render for DataGrid {
             .on_action(
                 cx.listener(|this, _: &GridLastPage, _, cx| this.request(PageRequest::Last, cx)),
             )
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme.island_background)
-            .font(gpui::font(theme.mono_font.clone()))
-            .text_size(px(geo.font_size))
-            .child(body)
-            .children(detail)
-            .children(edit_area)
-            .child(footer)
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.show_find(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NextOccurrence, window, cx| {
+                    this.step_find(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &PrevOccurrence, window, cx| {
+                    this.step_find(false, window, cx)
+                }),
+            )
+            .map(|outer| {
+                if geo.tui {
+                    outer.child(grid).children(bar)
+                } else {
+                    outer.children(bar).child(grid)
+                }
+            })
     }
 }
 

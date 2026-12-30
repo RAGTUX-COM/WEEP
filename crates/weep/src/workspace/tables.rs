@@ -409,7 +409,7 @@ impl Workspace {
         let Some(file) = Self::table_kind(editor, cx) else {
             return;
         };
-        let view = cx.new(DataGrid::new);
+        let view = cx.new(|cx| DataGrid::for_file(!file, cx));
         let document = editor.read(cx).document.clone();
         let path = editor.read(cx).path(cx);
         if let Some(path) = &path {

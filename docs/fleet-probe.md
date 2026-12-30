@@ -5266,6 +5266,7 @@ estimate, and every size and colour that could be is an existing metric or token
 | `GRID_EDGE_REACH` | 4 either side of a column's edge for a resize | estimate |
 | `GRID_DETAIL_LINES` | 5 wrapped lines for a cut cell's value | estimate |
 | `GRID_FOOTER_HEIGHT`, `GRID_FOOTER_BUTTON`, `GRID_FOOTER_PAD` | 28, 24, 8 | estimate |
+| Find on this page | the detached find field above the header, leaving the CSV text switch clear. It floats when the panel would lose the last visible row. `search_result_bg` marks matching cells, `selection_focused` the current one. | WEEP only, using the existing field and grid metrics |
 | Grid colours | `editor_text`, `text_disabled` (NULL), `line_number`, the header in `text_secondary`, `separator`, `selection`, `border_focused`, the scrollbar's | existing tokens; Fleet's themes have no table keys |
 | The grid's editing (step 7) | a changed cell in `diff_modified_bg`, an added row in `diff_added_bg`, a row to be deleted in `diff_deleted_bg` with its text struck through, their row numbers in `git_modified_text`, `git_added_text`, `git_deleted_text`; the cell editor in `input_bg` framed in `input_focus_border`; the count in `git_modified_text`; Submit a text button framed in `border_focused`; the footer's buttons `GRID_FOOTER_BUTTON` | existing tokens and metrics |
 | `GRID_PREVIEW_LINES` | 6 lines of the statements' preview before it scrolls; the notes under the grid 3 wrapped lines at most | estimate |
