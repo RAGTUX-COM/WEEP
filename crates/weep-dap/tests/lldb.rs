@@ -910,6 +910,22 @@ fn an_attach_to_a_c_program_loads_no_rust_formatters() {
     let _ = child.0.wait();
 }
 
+fn launch_output(adapter: &AdapterCommand, start: Start) -> String {
+    let mut s = Session::start(adapter, start, Vec::new());
+    s.wait("exited", |e| matches!(e, Event::Exited(_)).then_some(()));
+    s.terminated();
+    s.log
+        .iter()
+        .filter_map(|event| match event {
+            Event::Output {
+                category: OutputCategory::Stdout,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// lldb-dap lays a launch's `env` over its own variable by variable: a
 /// `PATH` named there is the program's whole `PATH`, the other variables
 /// stay. On Windows the client counts on it to hand the program WEEP's own
@@ -932,14 +948,8 @@ fn a_launchs_path_replaces_the_adapters_for_the_program() {
     if let Start::Launch(l) = &mut start {
         l.env = vec![("PATH".into(), "/weep/own/path".into())];
     }
-    let mut s = Session::start(&adapter, start, Vec::new());
-    let text = s.wait("the program's output", |e| match e {
-        Event::Output { text, .. } if text.contains("path=[") => Some(text.clone()),
-        _ => None,
-    });
-    assert!(text.contains("path=[/weep/own/path] kept=1"), "{text:?}");
-    s.wait("exited", |e| matches!(e, Event::Exited(_)).then_some(()));
-    s.terminated();
+    let text = launch_output(&adapter, start);
+    assert_eq!(text.trim_end(), "path=[/weep/own/path] kept=1");
 }
 
 /// Windows: an `lldb-python` folder beside the running program (WEEP's
@@ -958,34 +968,24 @@ fn the_lldb_python_folder_stays_out_of_the_programs_path() {
         eprintln!("skipped: no {}", runtime.display());
         return;
     }
-    let Some((_dir, _source, program)) = build_c_from(C_ENV_SOURCE) else {
+    // A Windows PATH can span multiple DAP events. Keep non-ASCII paths
+    // intact across both the C runtime's code page and event boundaries.
+    let probe = r#"
+fn main() {
+    assert_eq!(std::env::var("WEEP_DAP_TEST").unwrap(), "1");
+    print!("{}", std::env::var("PATH").unwrap().escape_default());
+}
+"#;
+    let Some((_dir, _source, program)) = build_rust_from(probe) else {
         return;
     };
-    let mut s = Session::start(
-        &adapter,
-        launch(&program, &["WEEP_DAP_TEST"], false),
-        Vec::new(),
-    );
-    let text = s.wait("the program's output", |e| match e {
-        Event::Output { text, .. } if text.contains("path=[") => Some(text.clone()),
-        _ => None,
-    });
-    eprintln!("{text}");
-    let path = text
-        .split_once("path=[")
-        .and_then(|(_, rest)| rest.split_once("] kept="))
-        .map(|(path, _)| path.to_string())
-        .unwrap();
+    let text = launch_output(&adapter, launch(&program, &[], false));
     let ours = std::env::var("PATH").unwrap();
-    assert_eq!(path, ours);
+    assert!(text == ours.escape_default().to_string());
     let runtime = runtime.display().to_string().to_lowercase();
     assert!(
-        std::env::split_paths(&path).all(|d| d.display().to_string().to_lowercase() != runtime),
-        "{path}"
+        std::env::split_paths(&ours).all(|dir| dir.display().to_string().to_lowercase() != runtime)
     );
-    assert!(text.contains("kept=1"), "{text:?}");
-    s.wait("exited", |e| matches!(e, Event::Exited(_)).then_some(()));
-    s.terminated();
 }
 
 // PDBs may give LLDB several locations for a local. The displayed name
