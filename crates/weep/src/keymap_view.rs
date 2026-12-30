@@ -768,6 +768,27 @@ impl KeymapView {
         }
     }
 
+    pub fn select_binding(
+        &mut self,
+        action: &str,
+        chord: &str,
+        when: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.style != Style::Table {
+            return;
+        }
+        if let Some(ix) = self.shown.iter().position(|&i| {
+            let entry = &self.entries[i];
+            entry.spelt == action
+                && entry.when.as_deref() == when
+                && entry.chord.as_deref() == Some(chord)
+        }) {
+            self.select(ix, cx);
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.selected != ix {
             self.selected = ix;

@@ -370,18 +370,18 @@ impl Workspace {
                 KeymapViewEvent::SetWhen { entry, when } if !entry.is_vim() => {
                     let action = entry.spelt.trim_start_matches('-').to_string();
                     if let Some(chord) = entry.chord.clone() {
-                        let old = entry.when.clone();
-                        let new = when.clone();
-                        edit_keymap_file(cx, |text| {
+                        if edit_keymap_file(cx, |text| {
                             weep_keymap::user::set_when(
                                 text,
                                 &action,
                                 &chord,
-                                old.as_deref(),
-                                new.as_deref(),
+                                entry.when.as_deref(),
+                                when.as_deref(),
                                 weep_keymap::Platform::current(),
                             )
-                        });
+                        }) {
+                            reveal_binding(view, action, chord, when.clone(), cx);
+                        }
                     }
                 }
                 KeymapViewEvent::SetWhen { .. } => {}
@@ -678,15 +678,25 @@ impl Workspace {
             this.shortcut_dialog = None;
             if let ShortcutEvent::Save(chord) = event {
                 let platform = weep_keymap::Platform::current();
-                let chord = chord.clone();
-                let replace = replace.clone();
-                let when = when.as_deref();
-                edit_keymap_file(cx, |text| match &replace {
-                    Some(old) => {
-                        weep_keymap::user::replace(text, &action, old, &chord, when, platform)
-                    }
-                    None => weep_keymap::user::add(text, &action, &chord, when, platform),
-                });
+                if edit_keymap_file(cx, |text| match &replace {
+                    Some(old) => weep_keymap::user::replace(
+                        text,
+                        &action,
+                        old,
+                        chord,
+                        when.as_deref(),
+                        platform,
+                    ),
+                    None => weep_keymap::user::add(text, &action, chord, when.as_deref(), platform),
+                }) {
+                    reveal_binding(
+                        view.clone(),
+                        action.clone(),
+                        chord.clone(),
+                        when.clone(),
+                        cx,
+                    );
+                }
             }
             let handle = view.read(cx).focus_handle(cx);
             this.focus_later(handle, cx);
@@ -706,18 +716,37 @@ impl Workspace {
     }
 }
 
-fn edit_keymap_file(cx: &mut App, edit: impl FnOnce(Option<&str>) -> anyhow::Result<String>) {
+fn reveal_binding(
+    view: Entity<KeymapView>,
+    action: String,
+    chord: String,
+    when: Option<String>,
+    cx: &mut App,
+) {
+    cx.defer(move |cx| {
+        view.update(cx, |view, cx| {
+            view.select_binding(&action, &chord, when.as_deref(), cx);
+        });
+    });
+}
+
+fn edit_keymap_file(
+    cx: &mut App,
+    edit: impl FnOnce(Option<&str>) -> anyhow::Result<String>,
+) -> bool {
     let Some(path) = crate::settings::keymap_file() else {
-        return;
+        return false;
     };
     let file = weep_folder::FilePaths::alone(path);
-    match write_keymap(&file, edit) {
-        Ok(()) => crate::keymap::reload(cx),
-        Err(e) => crate::workspace::notify_settings_error(
+    if let Err(e) = write_keymap(&file, edit) {
+        crate::workspace::notify_settings_error(
             format!("keymap.json: {e:#}\n{}", file.write.display()),
             cx,
-        ),
+        );
+        return false;
     }
+    crate::keymap::reload(cx);
+    true
 }
 
 fn write_keymap(
