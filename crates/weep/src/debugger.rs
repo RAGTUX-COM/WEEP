@@ -1171,6 +1171,8 @@ impl DebugSession {
         }
         Some(if description.is_empty() {
             "Exception".to_string()
+        } else if description.split([' ', ':']).next() == Some("Exception") {
+            description.to_string()
         } else {
             format!("Exception: {description}")
         })

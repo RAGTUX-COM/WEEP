@@ -2053,20 +2053,23 @@ impl DebugTool {
         }
         let text_x = m.debug_row_pad + m.icon_size + m.debug_chevron_gap;
         let status = status.map(|(text, failed)| {
+            let text = SharedString::from(text);
             div()
+                .id(text.clone())
+                .when(failed, |d| d.tooltip(Tooltip::text(text.clone())))
                 .h(px(m.tree_row_height))
                 .flex_shrink_0()
                 .pl(px(text_x))
+                .pr(px(m.debug_row_pad))
                 .flex()
                 .items_center()
-                .whitespace_nowrap()
                 .overflow_hidden()
                 .text_color(if failed {
                     theme.text_dangerous
                 } else {
                     theme.text_secondary
                 })
-                .child(SharedString::from(text))
+                .child(div().flex_1().min_w_0().child(fitted(text).middle()))
                 .into_any_element()
         });
         let list: Vec<AnyElement> = rows
@@ -3184,6 +3187,20 @@ mod tests {
         assert!(!Restart.enabled(&SessionState::Exited(None), false));
         assert_eq!(Restart.title(), "Restart");
         assert_eq!(StepInto.title(), "Step Into");
+    }
+
+    #[test]
+    fn a_debugger_interrupt_is_quiet_but_the_programs_exception_is_visible() {
+        let mut s = fake_session();
+        let message = "Exception 0x80000003 encountered at address 0x7ffe86fd5245";
+        for reason in ["pause", "entry", "exception"] {
+            s.state = SessionState::Stopped {
+                reason: reason.into(),
+                description: Some(message.into()),
+            };
+            let expected = (reason == "exception").then(|| (message.to_owned(), true));
+            assert_eq!(status_text(&s), expected);
+        }
     }
 
     #[test]
