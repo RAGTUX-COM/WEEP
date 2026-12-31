@@ -878,6 +878,7 @@ pub(super) fn pad_layout(shaped: &mut ShapedLine, line: &DisplayLine) {
 
 struct HoverRow {
     display: usize,
+    gutter_action: bool,
     x: Pixels,
     start: usize,
     line_end: Option<usize>,
@@ -907,6 +908,7 @@ impl HoverRows {
                 .zip(offsets)
                 .map(|(row, (start, end))| HoverRow {
                     display: row.display,
+                    gutter_action: row.gutter_icon.is_some(),
                     x: text_x + px(row.wrap_x),
                     start,
                     line_end: (!row.continues && row.folded.is_none()).then_some(end),
@@ -916,13 +918,7 @@ impl HoverRows {
         );
     }
 
-    pub(super) fn offset(
-        &self,
-        map: &DisplayMap,
-        y: Pixels,
-        x: Pixels,
-        include_end: bool,
-    ) -> Option<usize> {
+    fn row(&self, map: &DisplayMap, y: Pixels) -> Option<&HoverRow> {
         if self.generation != map.generation {
             return None;
         }
@@ -931,7 +927,21 @@ impl HoverRows {
             .rows
             .binary_search_by_key(&display, |r| r.display)
             .ok()?;
-        let row = &self.rows[i];
+        self.rows.get(i)
+    }
+
+    pub(super) fn has_gutter_action(&self, map: &DisplayMap, y: Pixels) -> bool {
+        self.row(map, y).is_some_and(|row| row.gutter_action)
+    }
+
+    pub(super) fn offset(
+        &self,
+        map: &DisplayMap,
+        y: Pixels,
+        x: Pixels,
+        include_end: bool,
+    ) -> Option<usize> {
+        let row = self.row(map, y)?;
         if x < row.x {
             return None;
         }
@@ -1444,6 +1454,7 @@ mod tests {
             generation: map.generation,
             rows: vec![HoverRow {
                 display,
+                gutter_action: true,
                 x: origin,
                 start: cols.start,
                 line_end: Some(cols.end),
@@ -1452,6 +1463,8 @@ mod tests {
             }],
         };
         let y = map.top(display) + px(1.);
+        assert!(rows.has_gutter_action(&map, y));
+        assert!(!rows.has_gutter_action(&map, map.top(map.total)));
         assert_eq!(rows.offset(&map, y, origin - px(1.), true), None);
         assert_eq!(rows.offset(&map, y, hint_x, true), None);
         assert_eq!(rows.offset(&map, y, word_x + px(19.), false), Some(target));
@@ -1462,6 +1475,7 @@ mod tests {
         assert_eq!(rows.offset(&map, y, origin + x, false), None);
         assert_eq!(rows.offset(&map, y, origin + x, true), Some(cols.end));
         map.rebuild(&buffer, None);
+        assert!(!rows.has_gutter_action(&map, y));
         assert_eq!(rows.offset(&map, y, word_x, false), None);
     }
 

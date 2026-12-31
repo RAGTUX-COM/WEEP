@@ -277,7 +277,6 @@ fn gutter_digits(line_count: usize, numbers: bool) -> usize {
     line_count.max(1).to_string().len().max(3)
 }
 
-/// `v` on a whole multiple of `pitch` (a row or a column).
 /// The run icons of a SQL text attached to a connection: the line each
 /// statement starts on with its index in `weep_db::script::split`, the
 /// first of a line's statements alone.
@@ -292,6 +291,7 @@ fn statement_rows(text: &str, driver: &weep_db::Driver) -> Vec<(usize, usize)> {
     rows
 }
 
+/// `v` on a whole multiple of `pitch` (a row or a column).
 fn snap_to(v: f32, pitch: f32) -> f32 {
     if pitch <= 0. {
         return v;
@@ -602,6 +602,20 @@ impl TextMetrics {
         self.coverage_x += shift;
         self.gutter_width += shift;
         self
+    }
+
+    /// Keep a separate click target for folding when Run follows the line numbers.
+    fn with_run_column(mut self) -> Self {
+        self.run_icon_x = self.fold_chevron_x;
+        self.fold_chevron_x += self.icon_size;
+        self.coverage_x += self.icon_size;
+        self.gutter_width += self.icon_size;
+        self
+    }
+
+    fn in_run_column(&self, x: Pixels) -> bool {
+        let left = px(self.run_icon_x);
+        x >= left && x < left + px(self.icon_size)
     }
 
     /// The editor on the tui skin's grid: the line height is a cell's,
@@ -1479,9 +1493,7 @@ pub struct EditorView {
     /// The pointer is over the view: a bar that follows it
     /// (`weep.scrollbar.thumb` `vscode`) is drawn again when this changes.
     pointer_over: bool,
-    /// The pointer is on a fold chevron: it is the hand there, as the
-    /// IDEs' is on what the gutter lets one click.
-    chevron_hovered: bool,
+    gutter_action_hovered: bool,
     /// Where the bar's track starts below the view's top: under the "ide"
     /// corner's row, which ends over the bar's column (`corner::track_top`),
     /// else 0. Set as the corner renders, read by the bar's paint and pointer.
@@ -1690,7 +1702,7 @@ impl EditorView {
             bar: crate::scrollbar::BarState::default(),
             bar_hovered: false,
             pointer_over: false,
-            chevron_hovered: false,
+            gutter_action_hovered: false,
             bar_top: px(0.),
             hbar: crate::scrollbar::BarState::default(),
             hbar_hovered: false,
@@ -4238,16 +4250,6 @@ impl EditorView {
 
     // ---- mouse ----------------------------------------------------------
 
-    /// The run icon's box's left edge, from the gutter's left. The tui
-    /// gutter keeps the run icon in its own first cell.
-    fn run_icon_left(&self) -> Pixels {
-        if self.options.run_after_numbers && self.tm.cell.is_none() {
-            px(self.tm.gutter_number_right + 4.)
-        } else {
-            px(self.tm.run_icon_x)
-        }
-    }
-
     /// Where the menu of the run icon clicked at `position` goes, in window
     /// coordinates: its top-left corner `run_icon_menu_dx` left of the
     /// icon's 16 px box and `run_icon_menu_dy` under it (twenty-fourth
@@ -4260,7 +4262,7 @@ impl EditorView {
             .map
             .row_at(position.y - bounds.origin.y + self.scroll_y);
         let row_top = bounds.origin.y + self.map.top(d) - self.scroll_y;
-        let left = bounds.origin.x + self.text_offset() + self.run_icon_left();
+        let left = bounds.origin.x + self.text_offset() + px(self.tm.run_icon_x);
         if self.tm.cell.is_some() {
             return point(left, row_top + lh);
         }
@@ -4313,22 +4315,13 @@ impl EditorView {
         if on_spot && self.breakpoint_rows(cx).contains(&row) {
             return Hit::Breakpoint(row);
         }
-        let run_left = self.run_icon_left();
-        if self.options.run_in_gutter
-            && seg == 0
-            && x_in >= run_left
-            && x_in < run_left + px(self.tm.icon_size)
-        {
+        let on_icon = seg == 0 && self.tm.in_run_column(x_in);
+        if on_icon && self.options.run_in_gutter {
             if let Some((_, ix)) = self.run_rows(cx).iter().find(|(r, _)| *r == row) {
                 return Hit::RunIcon(*ix);
             }
         }
-        // M9: a gutter mark, in the run icon's place.
-        if self.options.gutter_marks
-            && seg == 0
-            && x_in >= run_left
-            && x_in < run_left + px(self.tm.icon_size)
-        {
+        if on_icon && self.options.gutter_marks {
             if let Some(ix) = self.gutter_marks.iter().position(|(r, _)| *r == row) {
                 return Hit::GutterMark(ix);
             }
@@ -4769,10 +4762,10 @@ impl EditorView {
         }
         let x_in = position.x - bounds.origin.x - self.text_offset();
         let in_gutter = bounds.contains(&position) && x_in < px(self.tm.gutter_width);
+        let y = position.y - bounds.top() + self.scroll_y;
         let mut lens = None;
         let menu_row = self.breakpoint_menu_row;
         let row = if bounds.contains(&position) {
-            let y = position.y - bounds.origin.y + self.scroll_y;
             let d = self.map.row_at(y);
             match self.map.lens_at(d) {
                 // A code vision row is no line's: no breakpoint hint on it.
@@ -4796,30 +4789,33 @@ impl EditorView {
             && x_in >= chevron_left
             && x_in < chevron_left + px(self.tm.icon_size)
             && row.is_some_and(|row| {
-                let y = position.y - bounds.origin.y + self.scroll_y;
                 self.map.at(self.map.row_at(y)).1 == 0
                     && (self.map.fold_at_head(row).is_some() || self.document.update_folds(cx, row))
             });
-        if on_chevron != self.chevron_hovered {
-            self.chevron_hovered = on_chevron;
-            cx.notify();
-        }
+        let on_icon = in_gutter
+            && self.tm.cell.is_none()
+            && self.tm.in_run_column(x_in)
+            && position.y >= bounds.top() + self.line_height() * self.sticky_rows.len() as f32
+            && self.hover_rows.has_gutter_action(&self.map, y);
+        let on_action = on_chevron || on_icon;
         let status = match row {
             Some(r) if self.in_status_cell(x_in) => self.tui_hunk_at(r, cx),
             _ => self.status_at(position),
         };
-        let row = row.filter(|_| status.is_none() || self.tm.cell.is_some());
+        let row = row.filter(|_| !on_action && (status.is_none() || self.tm.cell.is_some()));
         let blame_hovered = self.tm.cell.is_some()
             && self.blame.is_some()
             && bounds.contains(&position)
             && x_in < px(0.)
             && x_in >= -px(self.tm.blame_width);
         if in_gutter != self.gutter_hovered
+            || on_action != self.gutter_action_hovered
             || row != self.hovered_row
             || status != self.status_hovered
             || blame_hovered != self.blame_hovered
         {
             self.gutter_hovered = in_gutter;
+            self.gutter_action_hovered = on_action;
             self.hovered_row = row;
             self.status_hovered = status;
             self.blame_hovered = blame_hovered;
@@ -6795,6 +6791,12 @@ struct IndentGuide {
     dashed: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+enum GutterIcon {
+    Run,
+    Mark(crate::annotations::MarkKind),
+}
+
 struct LaidOutRow {
     row: usize,
     byte_start: usize,
@@ -6811,12 +6813,7 @@ struct LaidOutRow {
     guides: Vec<IndentGuide>,
     /// A fold chevron: open, or folded.
     chevron: Option<bool>,
-    /// The row carries a run icon (`run_rows`).
-    run_icon: bool,
-    /// M9: the row's gutter mark (none beside a run icon), the notes after
-    /// its last glyph with their x from the row's text start, and its
-    /// coverage stripe (`editor/annotate.rs`).
-    mark: Option<crate::annotations::MarkKind>,
+    gutter_icon: Option<GutterIcon>,
     /// M12: the row carries a bookmark (first segment only).
     bookmark: bool,
     /// The bookmark's mnemonic, drawn in the icon's place.
@@ -7113,6 +7110,13 @@ impl Element for EditorElement {
         if tm.cell.is_none() {
             // Fleet's gutter holds the line count's digits in the editor font.
             tm = tm.with_number_column(gutter_digits(lines, true), f32::from(space_width));
+            if options.run_after_numbers
+                && (options.run_in_gutter || options.gutter_marks)
+                && !goto_preview
+                && !self.editor.read(cx).bare
+            {
+                tm = tm.with_run_column();
+            }
             if goto_preview {
                 options.foldings = false;
                 options.bookmarks = false;
@@ -7833,20 +7837,19 @@ impl Element for EditorElement {
                         tail,
                     }
                 });
-                let run_index = if seg == 0 && options.run_in_gutter {
-                    run_rows.iter().find(|(r, _)| *r == row).map(|(_, i)| *i)
-                } else {
+                let gutter_icon = if seg != 0 {
                     None
+                } else if options.run_in_gutter && run_rows.iter().any(|(r, _)| *r == row) {
+                    Some(GutterIcon::Run)
+                } else {
+                    gutter_marks
+                        .iter()
+                        .find(|(r, _)| *r == row)
+                        .map(|(_, m)| GutterIcon::Mark(m.kind))
                 };
-                let mark = (seg == 0)
-                    .then(|| gutter_marks.iter().find(|(r, _)| *r == row))
-                    .flatten()
-                    .map(|(_, m)| m.kind);
                 let show_number = seg == 0
                     && options.line_numbers != LineNumbers::Off
-                    && ((run_index.is_none() && mark.is_none())
-                        || options.run_after_numbers
-                        || tm.cell.is_some());
+                    && (gutter_icon.is_none() || options.run_after_numbers || tm.cell.is_some());
                 // The notes go after the row's last glyph (the folded
                 // block's tail on a folded head), cut at the view's right edge.
                 let end_note = notes
@@ -8075,8 +8078,7 @@ impl Element for EditorElement {
                     boxes: row_boxes,
                     guides,
                     chevron,
-                    run_icon: run_index.is_some(),
-                    mark,
+                    gutter_icon,
                     bookmark: seg == 0
                         && bookmark_marks.binary_search_by_key(&row, |m| m.0).is_ok(),
                     mnemonic: bookmark_marks
@@ -8335,7 +8337,7 @@ impl Element for EditorElement {
             } else {
                 CursorStyle::ClosedHand
             }
-        } else if self.editor.read(cx).chevron_hovered
+        } else if self.editor.read(cx).gutter_action_hovered
             || self
                 .editor
                 .read(cx)
@@ -8351,6 +8353,7 @@ impl Element for EditorElement {
         let origin_x = bounds.origin.x + prepaint.text_offset;
         let text_x = origin_x + px(tm.gutter_width) - prepaint.scroll_x;
         let number_right = origin_x + px(tm.gutter_number_right);
+        let run_left = origin_x + px(tm.run_icon_x);
         let right = bounds.origin.x + bounds.size.width;
         // The current line's wash starts past the blame column's bar while
         // the column is shown (M10 git pass), at the island's edge else.
@@ -8789,13 +8792,12 @@ impl Element for EditorElement {
                 // number out there (fifteenth pass, the `fold` scene).
                 // M8: a breakpoint takes the number's place the same way
                 // (batch 13). Fleet draws no execution arrow.
-                // M9: not over a gutter mark, which takes the click there.
-                // Once a line: a wrapped line's later rows show no hint.
+                let icon_over_number = laid.gutter_icon.is_some() && !options.run_after_numbers;
                 let hinted = !laid.continuation
                     && options.show_breakpoints
                     && prepaint.gutter_hovered
                     && prepaint.hovered_row == Some(laid.row)
-                    && laid.mark.is_none();
+                    && !icon_over_number;
                 let breakpoint = prepaint.breakpoint_on(laid);
                 let marked = breakpoint.is_some();
                 // M12: the bookmark, in the fold column or over the number.
@@ -8803,11 +8805,8 @@ impl Element for EditorElement {
                     .bookmark
                     .then(|| {
                         bookmarks::spot(
-                            laid.chevron.is_some() || (laid.run_icon && options.run_after_numbers),
-                            marked
-                                || hinted
-                                || laid.mark.is_some()
-                                || (laid.run_icon && !options.run_after_numbers),
+                            laid.chevron.is_some(),
+                            marked || hinted || icon_over_number,
                         )
                     })
                     .flatten();
@@ -8826,40 +8825,17 @@ impl Element for EditorElement {
                         cx,
                     );
                 }
-                // The run icon (M6, batch 11): `icon.background.green` in a 16 px
-                // box in place of the number, or after it (`ff.runIconsAfterLineNumbers`).
-                // A breakpoint in the same place hides it (M8).
-                if laid.run_icon && (options.run_after_numbers || !marked) {
-                    let x = if options.run_after_numbers {
-                        number_right + px(4.)
-                    } else {
-                        origin_x + px(tm.run_icon_x)
+                if let Some(icon) = laid.gutter_icon.filter(|_| !marked || !icon_over_number) {
+                    let (path, color) = match icon {
+                        GutterIcon::Run => ("icons/weep/run-gutter.svg", theme.icon_green),
+                        GutterIcon::Mark(kind) => {
+                            let (path, _, color) = annotate::mark_look(kind, &theme);
+                            (path, color)
+                        }
                     };
-                    let icon_bounds = Bounds::new(
-                        point(x, y + (lh - px(tm.icon_size)) / 2.),
-                        size(px(tm.icon_size), px(tm.icon_size)),
-                    );
-                    let _ = window.paint_svg(
-                        icon_bounds,
-                        "icons/weep/run-gutter.svg".into(),
-                        None,
-                        gpui::TransformationMatrix::unit(),
-                        theme.icon_green,
-                        cx,
-                    );
-                }
-                // M9: the gutter mark in the run icon's place (a row with a
-                // run icon has none; a breakpoint hides it).
-                if let Some(kind) = laid.mark.filter(|_| !marked) {
-                    let x = if options.run_after_numbers {
-                        number_right + px(4.)
-                    } else {
-                        origin_x + px(tm.run_icon_x)
-                    };
-                    let (path, _, color) = annotate::mark_look(kind, &theme);
                     let _ = window.paint_svg(
                         Bounds::new(
-                            point(x, y + (lh - px(tm.icon_size)) / 2.),
+                            point(run_left, y + (lh - px(tm.icon_size)) / 2.),
                             size(px(tm.icon_size), px(tm.icon_size)),
                         ),
                         path.into(),
@@ -8890,7 +8866,7 @@ impl Element for EditorElement {
                 if let Some(spot) = bookmark_spot {
                     let x = match spot {
                         bookmarks::Spot::Fold => origin_x + px(tm.fold_chevron_x),
-                        bookmarks::Spot::Icon => origin_x + px(tm.run_icon_x),
+                        bookmarks::Spot::Icon => origin_x + px(cx.global::<Metrics>().run_icon_x),
                     };
                     if let Some(mnemonic) = laid.mnemonic {
                         // WEEP's chip: the character on the bookmark's yellow
@@ -9699,7 +9675,7 @@ fn paint_tui(
             .then(|| {
                 bookmarks::spot(
                     laid.chevron.is_some(),
-                    first.is_some() || laid.run_icon || laid.mark.is_some(),
+                    first.is_some() || laid.gutter_icon.is_some(),
                 )
             })
             .flatten();
@@ -9712,7 +9688,7 @@ fn paint_tui(
                 window,
                 cx,
             );
-        } else if laid.run_icon {
+        } else if let Some(GutterIcon::Run) = laid.gutter_icon {
             let _ = run_glyph.paint(
                 point(in_cell(&run_glyph, origin_x), y),
                 lh,
@@ -9721,7 +9697,7 @@ fn paint_tui(
                 window,
                 cx,
             );
-        } else if let Some(kind) = laid.mark {
+        } else if let Some(GutterIcon::Mark(kind)) = laid.gutter_icon {
             // M9: the gutter mark, `↓`, `↑` or `∞`.
             let (_, text, color) = annotate::mark_look(kind, &theme);
             let g = glyph(text, color, window);
@@ -10744,6 +10720,26 @@ mod tests {
         close(at(16., 4), (50.4, 76.4, 54.4));
         close(at(20., 3), (48., 74., 52.));
         close(at(24., 4), (69.6, 95.6, 73.6));
+    }
+
+    #[test]
+    fn run_after_numbers_keeps_the_fold_and_breakpoint_targets_separate() {
+        for zoom in [0.8, 1., 1.1, 1.2, 1.55, 2.] {
+            for digits in [3, 5] {
+                let tm = TextMetrics::fleet(&Metrics::at(zoom), 15. * zoom, 26. * zoom)
+                    .with_number_column(digits, 9. * zoom);
+                let after = tm.with_run_column();
+                let (left, width) = breakpoint_spot(&after);
+                assert!(after.run_icon_x >= after.gutter_number_right);
+                assert!(px(after.run_icon_x) >= left + width);
+                assert!(after.in_run_column(px(after.run_icon_x)));
+                assert!(!after.in_run_column(px(after.fold_chevron_x)));
+                assert!(after.fold_chevron_x + after.icon_size <= after.coverage_x);
+                assert!(after.coverage_x + after.coverage_width <= after.gutter_width);
+                assert_eq!(after.gutter_width, tm.gutter_width + tm.icon_size);
+                assert_eq!(after.gutter_number_right, tm.gutter_number_right);
+            }
+        }
     }
 
     #[test]
