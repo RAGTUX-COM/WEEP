@@ -364,6 +364,27 @@ impl Row {
         self.brief.as_deref().unwrap_or(&self.note)
     }
 
+    fn tooltip(&self) -> Option<String> {
+        let detail = if let Some(tip) = &self.tip {
+            tip.clone()
+        } else if self.tone == Tone::Error
+            || self.name.is_some()
+            || self.note.chars().count() > LONG_NOTE
+        {
+            format!("{} {}", self.label, self.note)
+                .trim_end()
+                .to_owned()
+        } else {
+            return None;
+        };
+        Some(match (self.tone, self.quick) {
+            (Tone::Error, _) => detail,
+            (_, Some(Verb::Connect)) => format!("{detail} · Disconnected"),
+            (_, Some(Verb::Disconnect)) => format!("{detail} · Connected"),
+            _ => detail,
+        })
+    }
+
     fn nameless(mut self) -> Row {
         self.name = None;
         self
@@ -462,6 +483,13 @@ fn connection_row(info: &ConnectionInfo) -> Row {
             .any(|part| part.eq_ignore_ascii_case(driver));
         if named {
             row.brief = Some(String::new());
+            if let Some(version) = row
+                .note
+                .strip_prefix(driver)
+                .filter(|v| v.is_empty() || v.starts_with(' '))
+            {
+                row.tip = Some(format!("{}{version}", info.name));
+            }
         } else if row.note != driver {
             row.brief = Some(driver.to_owned());
         }
@@ -2147,18 +2175,11 @@ fn fleet_row(
     });
     let (click, menu) = (entity.clone(), entity.clone());
     let (click_row, menu_row) = (row.clone(), row.clone());
-    let tip = row.tip.clone().or_else(|| {
-        (row.tone == Tone::Error || row.name.is_some() || row.note.chars().count() > LONG_NOTE)
-            .then(|| format!("{} {}", row.label, row.note).trim_end().to_owned())
-    });
-    let tip = tip.map(|detail| match (row.tone, row.quick) {
-        (Tone::Error, _) => detail,
-        (_, Some(Verb::Connect)) => format!("{detail} · Disconnected"),
-        (_, Some(Verb::Disconnect)) => format!("{detail} · Connected"),
-        _ => detail,
-    });
+    let tip = row.tooltip().map(SharedString::from);
+    // GPUI keeps a pending tooltip by element ID, even after the connection changes.
+    let id = tip.clone().unwrap_or_else(|| "database-row".into());
     div()
-        .id(ElementId::NamedInteger("database-row".into(), ix as u64))
+        .id((id, ix))
         .when(selected, |d| d.child(anchor.child()))
         .h(px(m.tree_row_height))
         .py(px(m.tree_row_inset))
@@ -2613,6 +2634,24 @@ mod tests {
         assert_eq!(fruit.note, "character varying(56)");
         let aliases = rows.iter().find(|row| row.label == "aliases").unwrap();
         assert_eq!(aliases.caption(), "varchar[]");
+    }
+
+    #[test]
+    fn connection_tooltip_follows_the_state_without_repeating_the_driver() {
+        let mut source = info("Orchard SQLite", ConnectionState::Disconnected, None);
+        let tip = |source: &ConnectionInfo| connection_row(source).tooltip().unwrap();
+        assert_eq!(tip(&source), "Orchard SQLite · Disconnected");
+        source.state = ConnectionState::Failed("Missing file".into());
+        assert_eq!(tip(&source), "Orchard SQLite Missing file");
+        source.state = ConnectionState::Connected;
+        source.server = Some(ServerInfo {
+            product: "SQLite".into(),
+            version: "3.54.1".into(),
+            ..ServerInfo::default()
+        });
+        assert_eq!(tip(&source), "Orchard SQLite 3.54.1 · Connected");
+        source.name = "SQLiteBackup".into();
+        assert_eq!(tip(&source), "SQLiteBackup SQLite 3.54.1 · Connected");
     }
 
     #[test]
