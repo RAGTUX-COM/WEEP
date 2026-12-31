@@ -3418,19 +3418,20 @@ impl Metrics {
         let snap = snap_at(scale);
         self.git_row = snap_row_pitch(self.git_row, self.checkbox, scale);
         self.checkbox = snap(self.checkbox);
-        // Fleet rounds the text, leading and outer space separately. Subtract
-        // the gap from the wash so its margin never changes the row pitch.
-        let inset = snap(metrics::HISTORY_INSET * self.zoom);
+        // Fleet rounds each inset and the text box at 1×. Snap their sum
+        // once so rounding on a denser screen cannot accumulate down the log.
+        let inset = (metrics::HISTORY_INSET * self.zoom).round();
+        let line = (metrics::HISTORY_TEXT_HEIGHT * self.zoom).round() + inset;
         self.git_rows_gap = snap(self.git_rows_gap);
-        self.history_commit_line = snap(metrics::HISTORY_TEXT_HEIGHT * self.zoom) + inset;
-        self.history_commit_height = 2. * (self.history_commit_line + inset) - self.git_rows_gap;
+        self.history_commit_line = snap(line);
+        self.history_commit_height = snap(2. * (line + inset)) - self.git_rows_gap;
         self.history_commit_dot = snap(self.history_commit_dot);
         self.history_rail = snap(self.history_rail);
         self.history_dot_y = snap(self.history_dot_y);
         let filter_space = snap(self.history_filter_gap + self.history_rows_gap);
         self.history_filter_gap = snap(self.history_filter_gap);
         self.history_rows_gap = filter_space - self.history_filter_gap;
-        self.git_field_top = snap(self.git_field_top);
+        self.git_field_top = snap(self.git_field_top.round());
         self.git_field_height = snap(self.git_field_height);
         self.git_header_height = snap(self.git_header_height);
         self.git_sync_chip_x = snap(self.panel_pad_x + self.git_sync_chip_x) - self.panel_pad_x;
@@ -3525,22 +3526,25 @@ impl Metrics {
         self
     }
 
-    // The 40 px header includes the gap above the field. The tab is an
-    // icon with two independently rounded insets. An odd pixel goes above it.
+    // At 1× Fleet rounds the icon and the two insets separately.
+    // The extra logical pixel in an odd gap goes above the tab.
     fn snap_tabs(mut self, scale: f32) -> Self {
         let snap = snap_at(scale);
-        let bar = snap(self.editor_tab_bar_height);
-        self.panel_tab_pad_x = snap(self.panel_tab_pad_x);
-        let height = snap(self.icon_size) + 2. * self.panel_tab_pad_x;
-        let top = (((bar - height) * scale).round() / 2.).ceil() / scale;
-        self.editor_tab_bar_height = bar;
-        self.panel_tab_height = height;
-        self.editor_tab_height = height;
-        self.panel_header_pad_top = top;
-        self.panel_header_pad_bottom = bar - height - top - self.git_field_top;
-        self.panel_tab_gap = snap(self.panel_tab_gap);
-        self.panel_tab_margin_right = snap(self.panel_tab_margin_right);
-        self.panel_tab_min_width = 2. * snap(self.panel_tab_min_width / 2.);
+        let bar = self.editor_tab_bar_height.round();
+        let pad = self.panel_tab_pad_x.round();
+        let height = self.icon_size.round() + 2. * pad;
+        self.editor_tab_bar_height = snap(bar);
+        self.panel_tab_pad_x = snap(pad);
+        self.panel_tab_height = snap(height);
+        self.editor_tab_height = self.panel_tab_height;
+        self.panel_header_pad_top = snap(((bar - height) / 2.).ceil());
+        self.panel_header_pad_bottom = self.editor_tab_bar_height
+            - self.panel_tab_height
+            - self.panel_header_pad_top
+            - self.git_field_top;
+        self.panel_tab_gap = snap(self.panel_tab_gap.round());
+        self.panel_tab_margin_right = snap(self.panel_tab_margin_right.round());
+        self.panel_tab_min_width = snap(2. * (self.panel_tab_min_width / 2.).round());
         // The stroke grows inwards. Titles and close targets keep their width.
         let extra = self.control_border - snap(self.editor_tab_border).max(1. / scale);
         self.editor_tab_border = self.control_border;
@@ -5209,10 +5213,6 @@ mod tests {
                 let pad = m.settings_scope_pad_x + m.control_border;
                 assert!((pad - snap_at(scale)(8. * zoom)).abs() < 0.001);
                 assert_eq!(m.panel_tab_gap, m.panel_tab_margin_right);
-                assert_eq!(
-                    m.panel_tab_height,
-                    2. * m.panel_tab_pad_x + snap_at(scale)(m.icon_size)
-                );
                 assert_eq!(m.settings_column_width, snap_at(scale)(720. * zoom));
             }
         }
@@ -5492,6 +5492,31 @@ mod tests {
     }
 
     #[test]
+    fn tab_boxes_follow_zoom_when_display_density_changes() {
+        for (zoom, top, height, pad, min_width, gap) in [
+            (0.8, 5., 23., 5., 28., 2.),
+            (1.1, 6., 32., 7., 40., 2.),
+            (1.2, 8., 33., 7., 44., 2.),
+            (1.55, 10., 43., 9., 56., 3.),
+            (1.7, 11., 47., 10., 62., 3.),
+        ] {
+            for scale in [1., 1.25, 1.5, 1.75, 2., 2.5] {
+                let m = Metrics::at(zoom).snap_controls(scale);
+                let snap = snap_at(scale);
+                assert_eq!(m.panel_header_pad_top, snap(top));
+                assert_eq!(m.panel_tab_height, snap(height));
+                assert_eq!(m.editor_tab_height, m.panel_tab_height);
+                assert_eq!(m.panel_tab_pad_x, snap(pad));
+                assert_eq!(m.panel_tab_min_width, snap(min_width));
+                assert_eq!(m.panel_tab_gap, snap(gap));
+                let bottom =
+                    m.panel_header_pad_top + m.panel_tab_height + m.panel_header_pad_bottom;
+                assert!((bottom + m.git_field_top - m.editor_tab_bar_height).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
     fn tab_boxes_match_the_header_at_each_zoom() {
         for (zoom, top, height, stroke) in [
             (0.8, 5., 23., 1.),
@@ -5757,9 +5782,15 @@ mod tests {
             (1.5, 27., 72.),
             (1.7, 30., 80.),
         ] {
-            let m = Metrics::at(zoom).snap_controls(1.);
-            assert_eq!(m.history_commit_line, line);
-            assert_eq!(m.history_commit_height + m.git_rows_gap, pitch);
+            for scale in [1., 1.25, 1.5, 1.75, 2., 2.5] {
+                let m = Metrics::at(zoom).snap_controls(scale);
+                assert_eq!(m.history_commit_line, snap_at(scale)(line));
+                let row = m.history_commit_height + m.git_rows_gap;
+                assert!(
+                    (row - snap_at(scale)(pitch)).abs() < 0.001,
+                    "{zoom} × {scale}: {row}"
+                );
+            }
         }
     }
 

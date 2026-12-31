@@ -8868,6 +8868,16 @@ so changes in the stroke do not displace the label, close target or neighbour.
 The focused input also has a ring outside the field. Its outermost ink is
 not the edge of the layout box.
 
+On the 2× Mac display, WEEP at 110% measured 30.5 logical px for the
+file tab against 32 on Windows at 1×. At 155% the same comparison gave
+44 and 43. Use the 1× measurements above for the logical layout of
+file, panel and result tabs and for the pitch of the Git log. Round
+the icon, text and insets at that density before snapping the resulting
+boxes to the current display. Measure the top relative to the panel
+because the native window frame differs. For editor lines, set
+`editor.fontSize` explicitly. At 100%, 13 gives a 22 px line and 15
+gives 26 px, including when WEEP inherits 15 from Fleet.
+
 Compare the two lower corners of a long History with the same corners in
 Files while its contents fit. At 110% the list ran from x=9 to 404 but
 the rows ran from x=16 to 397. Painting the bottom fade across the whole
