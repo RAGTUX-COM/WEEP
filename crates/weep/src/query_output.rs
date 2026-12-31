@@ -477,6 +477,18 @@ impl QueryOutput {
         grids.find(|grid| grid.entity_id() == id).cloned()
     }
 
+    pub(crate) fn grids_where(
+        &self,
+        include: impl Fn(&EditSource) -> bool,
+    ) -> Vec<Entity<DataGrid>> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.body.grid())
+            .filter(|grid| self.sources.get(&grid.entity_id()).is_some_and(&include))
+            .cloned()
+            .collect()
+    }
+
     /// Shows the log.
     pub fn show_log(&mut self, cx: &mut Context<Self>) {
         self.active = None;

@@ -84,6 +84,7 @@ use std::ops::Range;
 use weep_db::edit::{self, Applied, Changes, Failed, NewValue, RowState, Statement, Target, Verb};
 use weep_db::export::Format as ExportFormat;
 use weep_db::grid::{self, Cell, Direction, Grid, Kind, Move, Rect, Selection, Span};
+use weep_db::session::Ended;
 use weep_db::{Driver, ResultSet, Value};
 
 mod find;
@@ -524,6 +525,43 @@ impl<'a> Shown<'a> {
     }
 }
 
+enum EditNote {
+    Info(String),
+    Error(String),
+    InTransaction(usize),
+}
+
+impl EditNote {
+    fn submitted(count: usize, committed: bool) -> Self {
+        if committed {
+            Self::Info(submit_words(count, true))
+        } else {
+            Self::InTransaction(count)
+        }
+    }
+
+    fn transaction_ended(&mut self, end: Ended) -> bool {
+        let Self::InTransaction(count) = self else {
+            return false;
+        };
+        *self = Self::Info(match end {
+            Ended::Committed => submit_words(*count, true),
+            Ended::RolledBack => "Rolled back. Run the query again to refresh these rows.".into(),
+            Ended::Nothing => {
+                "Transaction ended. Run the query again to refresh these rows.".into()
+            }
+        });
+        true
+    }
+
+    fn words(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Info(text) | Self::Error(text) => text.as_str().into(),
+            Self::InTransaction(count) => submit_words(*count, false).into(),
+        }
+    }
+}
+
 /// The editing of a result's grid (step 7): what can be edited, what is
 /// pending, the cell editor that is open.
 struct Editing {
@@ -532,10 +570,7 @@ struct Editing {
     target: Result<Target, String>,
     changes: Changes,
     editor: Option<CellEditor>,
-    /// A line under the grid: why it is read-only (after an attempt to
-    /// edit), a typed value refused, how a submit ended; `true` in the error
-    /// colour.
-    note: Option<(String, bool)>,
+    note: Option<EditNote>,
     /// The statements the changes become are shown under the grid.
     preview: bool,
     /// A submit is out: nothing changes until it answers.
@@ -1691,7 +1726,7 @@ impl DataGrid {
     pub fn not_submitted(&mut self, words: impl Into<String>, cx: &mut Context<Self>) {
         if let Some(edit) = &mut self.edit {
             edit.submitting = None;
-            edit.note = Some((words.into(), true));
+            edit.note = Some(EditNote::Error(words.into()));
             cx.notify();
         }
     }
@@ -1705,7 +1740,7 @@ impl DataGrid {
         };
         match result {
             Err(failed) => {
-                edit.note = Some((failure_words(&failed, &statements), true));
+                edit.note = Some(EditNote::Error(failure_words(&failed, &statements)));
             }
             Ok(applied) => {
                 let columns = self.grid.column_count();
@@ -1732,7 +1767,7 @@ impl DataGrid {
                 }
                 edit.changes.clear();
                 edit.preview = false;
-                edit.note = Some((submit_words(statements.len(), applied.committed), false));
+                edit.note = Some(EditNote::submitted(statements.len(), applied.committed));
                 self.selection = self
                     .selection
                     .clamped(self.grid.row_count(), self.grid.column_count());
@@ -1741,6 +1776,14 @@ impl DataGrid {
         }
         self.refresh_find(false, cx);
         cx.notify();
+    }
+
+    pub fn transaction_ended(&mut self, end: Ended, cx: &mut Context<Self>) {
+        if let Some(note) = self.edit.as_mut().and_then(|edit| edit.note.as_mut()) {
+            if note.transaction_ended(end) {
+                cx.notify();
+            }
+        }
     }
 
     /// The statements of the submit that is out.
@@ -1794,7 +1837,7 @@ impl DataGrid {
     /// Says why nothing was edited, under the grid.
     fn refuse(&mut self, why: String, cx: &mut Context<Self>) {
         if let Some(edit) = &mut self.edit {
-            edit.note = Some((why, false));
+            edit.note = Some(EditNote::Info(why));
             cx.notify();
         }
     }
@@ -1946,7 +1989,7 @@ impl DataGrid {
                 true
             }
             Err(words) => {
-                edit.note = Some((words, true));
+                edit.note = Some(EditNote::Error(words));
                 cx.notify();
                 false
             }
@@ -2421,12 +2464,12 @@ impl DataGrid {
         let width = f32::from(self.scroll.bounds().size.width);
         let cols = (((width - 2. * pad) / geo.char_w).floor() as usize).max(8);
         let mut lines: Vec<gpui::AnyElement> = Vec::new();
-        if let Some((words, bad)) = &edit.note {
-            let color = match bad {
-                true => theme.text_dangerous,
-                false => theme.text_secondary,
+        if let Some(note) = &edit.note {
+            let color = match note {
+                EditNote::Error(_) => theme.text_dangerous,
+                _ => theme.text_secondary,
             };
-            for line in detail_lines(words, cols, 3) {
+            for line in detail_lines(&note.words(), cols, 3) {
                 lines.push(
                     div()
                         .h(px(line_h))
@@ -3079,6 +3122,28 @@ impl Render for DataGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manual_submit_follows_its_transaction_until_it_ends() {
+        let mut note = EditNote::submitted(1, false);
+        assert!(note.words().contains("commit or roll back"));
+        assert!(note.transaction_ended(Ended::RolledBack));
+        assert!(note.words().starts_with("Rolled back."));
+        assert!(note.words().contains("Run the query again"));
+        assert!(!note.transaction_ended(Ended::Committed));
+        assert!(note.words().starts_with("Rolled back."));
+
+        let mut note = EditNote::submitted(2, false);
+        assert!(note.transaction_ended(Ended::Committed));
+        assert_eq!(note.words(), "2 changes submitted and committed");
+        assert!(!note.transaction_ended(Ended::Nothing));
+        assert!(!EditNote::submitted(1, true).transaction_ended(Ended::RolledBack));
+        assert!(!EditNote::Error("Invalid date".into()).transaction_ended(Ended::Committed));
+        let mut note = EditNote::submitted(1, false);
+        assert!(note.transaction_ended(Ended::Nothing));
+        assert!(!note.words().contains("committed"));
+        assert!(!note.words().contains("commit or roll back"));
+    }
 
     fn geo() -> Geo {
         Geo {

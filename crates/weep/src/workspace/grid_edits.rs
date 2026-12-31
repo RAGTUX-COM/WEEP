@@ -26,6 +26,7 @@ use crate::query_output::{EditSource, LogEntry, PendingEvent};
 use std::sync::Arc;
 use std::time::SystemTime;
 use weep_db::edit::{self, Statement};
+use weep_db::session::{Ended, TransactionState};
 use weep_db::ResultSet;
 
 /// The words of the question asked before pending changes are dropped.
@@ -51,6 +52,22 @@ impl Workspace {
                 ..
             } => this.grid_submit_lost(*request, error.to_string(), cx),
             StoreEvent::Connection(id) => this.grid_targets_again(id, cx),
+            StoreEvent::Ended {
+                connection,
+                result: Ok(end),
+                ..
+            } => this.grid_transaction_ended(connection, *end, cx),
+            StoreEvent::RolledBack { connection, .. } => {
+                this.grid_transaction_ended(connection, Ended::RolledBack, cx)
+            }
+            StoreEvent::Transaction {
+                connection,
+                state: TransactionState::Idle,
+                ..
+            }
+            | StoreEvent::Closed { connection, .. } => {
+                this.grid_transaction_ended(connection, Ended::Nothing, cx)
+            }
             _ => {}
         })
         .detach();
@@ -124,15 +141,29 @@ impl Workspace {
             .info(connection)
             .and_then(|info| info.catalog)
             .map_or(0, |c| Arc::as_ptr(&c) as usize);
-        let output = self.console.output.read(cx);
-        let grids: Vec<Entity<DataGrid>> = output
-            .sources
-            .iter()
-            .filter(|(_, s)| &s.connection == connection && s.catalog != address)
-            .filter_map(|(id, _)| output.grid_of(*id))
-            .collect();
+        let grids = self
+            .console
+            .output
+            .read(cx)
+            .grids_where(|s| &s.connection == connection && s.catalog != address);
         for grid in grids {
             self.grid_target(&grid, cx);
+        }
+    }
+
+    fn grid_transaction_ended(
+        &self,
+        connection: &ConnectionId,
+        end: Ended,
+        cx: &mut Context<Self>,
+    ) {
+        let grids = self
+            .console
+            .output
+            .read(cx)
+            .grids_where(|s| &s.connection == connection);
+        for grid in grids {
+            grid.update(cx, |grid, cx| grid.transaction_ended(end, cx));
         }
     }
 
