@@ -3160,6 +3160,10 @@ fn snap_at(scale: f32) -> impl Fn(f32) -> f32 {
     move |length: f32| (length * scale).round() / scale
 }
 
+fn snap_row_pitch(row: f32, content: f32, scale: f32) -> f32 {
+    snap_at(scale)(content.round() + (row - content).round())
+}
+
 impl Metrics {
     pub fn set_ui_scale(&self, window: &mut Window) {
         window.set_rem_size(px(self.ui_text_size()));
@@ -3207,6 +3211,10 @@ impl Metrics {
 
     pub fn for_file_tree(window: &Window, cx: &gpui::App) -> Self {
         Self::for_window(window, cx).snap_file_tree(window.scale_factor())
+    }
+
+    pub fn for_tree_rows(window: &Window, cx: &gpui::App) -> Self {
+        cx.global::<Metrics>().snap_tree_rows(window.scale_factor())
     }
 
     pub fn for_search(window: &Window, cx: &gpui::App) -> Self {
@@ -3301,9 +3309,10 @@ impl Metrics {
             - self.search_counter_top
             - self.search_counter_row
             - self.search_result_fill_inset;
-        let gap = snap(self.search_result_row - self.search_row_height);
-        self.search_row_height = snap(self.search_row_height);
-        self.search_result_row = self.search_row_height + gap;
+        self.search_result_row =
+            snap_row_pitch(self.search_result_row, self.search_row_height, scale);
+        self.search_row_height = snap(self.search_row_height)
+            .min(self.search_result_row - self.search_result_fill_inset);
         self
     }
 
@@ -3344,20 +3353,25 @@ impl Metrics {
 
     fn snap_selector(mut self, scale: f32) -> Self {
         let snap = snap_at(scale);
-        let gap = snap(self.goto_row_pitch - self.goto_row_height);
+        self.goto_row_pitch = snap_row_pitch(self.goto_row_pitch, self.goto_row_height, scale);
         self.goto_row_height = snap(self.goto_row_height);
-        self.goto_row_pitch = self.goto_row_height + gap;
         self.goto_top = snap(metrics::SELECTOR_TOP * self.zoom);
         self.selector_list_gap = snap(self.selector_list_gap);
         self
     }
 
+    fn snap_tree_rows(mut self, scale: f32) -> Self {
+        let snap = snap_at(scale);
+        self.tree_row_height = snap_row_pitch(self.tree_row_height, self.tree_row_wash, scale);
+        // A 3 px gap has a different leading inset at 130% and 150%.
+        self.tree_row_inset = snap(self.tree_row_inset);
+        self.tree_row_wash =
+            snap(self.tree_row_wash).min(self.tree_row_height - self.tree_row_inset);
+        self
+    }
+
     fn snap_file_tree(mut self, scale: f32) -> Self {
         let snap = snap_at(scale);
-        // A 3 px gap has a different leading inset at 130% and 150%.
-        self.tree_row_wash = snap(self.tree_row_wash);
-        self.tree_row_height = self.tree_row_wash + snap(2. * self.tree_row_inset);
-        self.tree_row_inset = snap(self.tree_row_inset);
         let root = snap(self.panel_pad_x + self.tree_root_pad_left);
         let icon = snap(2. * self.panel_pad_x);
         let name =
@@ -3367,7 +3381,7 @@ impl Metrics {
         self.tree_pad_left = icon - self.panel_pad_x;
         self.icon_size = snap(self.icon_size);
         self.tree_icon_gap = name - icon - self.icon_size;
-        self
+        self.snap_tree_rows(scale)
     }
 
     fn snap_menu(mut self, scale: f32) -> Self {
@@ -3402,9 +3416,8 @@ impl Metrics {
 
     fn snap_controls(mut self, scale: f32) -> Self {
         let snap = snap_at(scale);
-        let space = snap(self.git_row - self.checkbox);
+        self.git_row = snap_row_pitch(self.git_row, self.checkbox, scale);
         self.checkbox = snap(self.checkbox);
-        self.git_row = self.checkbox + space;
         // Fleet rounds the text, leading and outer space separately. Subtract
         // the gap from the wash so its margin never changes the row pitch.
         let inset = snap(metrics::HISTORY_INSET * self.zoom);
@@ -5428,6 +5441,39 @@ mod tests {
         }
         assert_eq!(Metrics::at(1.3).snap_file_tree(1.).tree_row_inset, 1.);
         assert_eq!(Metrics::at(1.5).snap_file_tree(1.).tree_row_inset, 2.);
+    }
+
+    #[test]
+    fn repeated_rows_keep_their_logical_pitch_across_displays() {
+        for zoom in [0.7, 0.725, 0.8, 1., 1.1, 1.2, 1.5, 1.55, 1.7, 2., 3.] {
+            let raw = Metrics::at(zoom);
+            let files = raw.snap_file_tree(1.).tree_row_height;
+            let git = raw.snap_controls(1.).git_row;
+            for scale in [1.25, 1.5, 1.75, 2., 2.5] {
+                let m = raw.snap_controls(scale);
+                let tree = m.snap_file_tree(scale);
+                let rows = raw.snap_tree_rows(scale);
+                assert_eq!(rows.tree_icon_gap, raw.tree_icon_gap);
+                let search = m.snap_search(scale);
+                let pitch = snap_at(scale)(files);
+                for row in [
+                    tree.tree_row_height,
+                    rows.tree_row_height,
+                    search.search_result_row,
+                    m.snap_selector(scale).goto_row_pitch,
+                ] {
+                    assert!(
+                        (row - pitch).abs() < 0.001,
+                        "{zoom} × {scale}: {row} vs {pitch}"
+                    );
+                }
+                assert!((m.snap_git(scale).git_row - snap_at(scale)(git)).abs() < 0.001);
+                assert!(tree.tree_row_inset + tree.tree_row_wash <= pitch + 0.001);
+                assert!(
+                    search.search_result_fill_inset + search.search_row_height <= pitch + 0.001
+                );
+            }
+        }
     }
 
     #[test]
