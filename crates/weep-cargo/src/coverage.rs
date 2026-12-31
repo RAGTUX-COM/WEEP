@@ -168,12 +168,11 @@ fn home() -> Option<PathBuf> {
 
 /// The `LLVM version` line's value in `rustc -vV` or `llvm-cov --version`.
 fn llvm_version(text: &str) -> Option<String> {
-    text.lines().find_map(|l| {
-        let l = l.trim();
-        let rest = l
-            .strip_prefix("LLVM version:")
-            .or_else(|| l.strip_prefix("LLVM version"))?;
-        Some(rest.trim().to_string())
+    text.lines().find_map(|line| {
+        let (_, rest) = line.split_once("LLVM version")?;
+        let version = rest.trim_start_matches(':').split_whitespace().next()?;
+        major(version).parse::<u32>().ok()?;
+        Some(version.to_string())
     })
 }
 
@@ -913,6 +912,9 @@ mod tests {
         assert_eq!(llvm_version(rustc).as_deref(), Some("21.1.8"));
         let tool = "LLVM (http://llvm.org/):\n  LLVM version 21.1.8\n  Optimized build.\n";
         assert_eq!(llvm_version(tool).as_deref(), Some("21.1.8"));
+        let brew = "Homebrew LLVM version 23.1.5\n  Optimized build.\n";
+        assert_eq!(llvm_version(brew).as_deref(), Some("23.1.5"));
+        assert_eq!(llvm_version("LLVM version unavailable"), None);
         assert_eq!(llvm_version("nothing"), None);
     }
 
