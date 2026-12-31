@@ -743,7 +743,7 @@ impl HierarchyTool {
         let switch = entity.clone();
         let name_room = theme.ui_text_width("000…000", window).ceil() + m.debug_chevron_gap;
         let title = tree.title();
-        let other = tree.direction.switch_label();
+        let other = SharedString::from(tree.direction.switch_label());
         let heading = theme.ui_text_width(&format!("{} of ", tree.direction.noun()), window);
         let title_room = width
             - 2. * (m.panel_pad_x + m.debug_section_pad_x + m.debug_row_pad)
@@ -777,7 +777,7 @@ impl HierarchyTool {
             )
             .child(
                 div()
-                    .id("hierarchy-switch")
+                    .id(other.clone())
                     .tooltip(Tooltip::text(other.clone()))
                     .flex_shrink_0()
                     .max_w_full()
@@ -1123,6 +1123,19 @@ mod tests {
             json!({"start": {"line": line, "character": 4}, "end": {"line": line, "character": 8}}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_switch_names_the_destination_in_both_directions() {
+        for (start, destination) in [
+            (Direction::Callers, "Show Callees"),
+            (Direction::Callees, "Show Callers"),
+            (Direction::Supertypes, "Show Subtypes"),
+            (Direction::Subtypes, "Show Supertypes"),
+        ] {
+            assert_eq!(start.switch_label(), destination);
+            assert_ne!(start.switch_label(), start.other().switch_label());
+        }
     }
 
     #[test]
