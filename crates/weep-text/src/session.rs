@@ -456,7 +456,7 @@ impl Cursor {
         match Session::new(buffer, &instances, primary_rank) {
             Some(session) => {
                 let (sels, primary) = session.selections();
-                self.set_selections(buffer, sels, primary);
+                self.select_placeholders(buffer, sels, primary);
                 Some(session)
             }
             None => {
@@ -476,7 +476,7 @@ impl Cursor {
                         }
                     })
                     .collect();
-                self.set_selections(buffer, sels, primary_rank);
+                self.select_placeholders(buffer, sels, primary_rank);
                 None
             }
         }
@@ -508,7 +508,7 @@ impl Cursor {
         };
         session.current = next;
         let (sels, primary) = session.selections();
-        self.set_selections(buffer, sels, primary);
+        self.select_placeholders(buffer, sels, primary);
         if session.current_index() == 0 {
             // `$0` (its placeholder selected, as VS Code does): the end.
             return Jump::Finished;
@@ -577,6 +577,15 @@ mod tests {
         assert_eq!(b.text(), "");
         s.sync(&b);
         assert!(!s.holds(&b, &c.selections()));
+    }
+
+    #[test]
+    fn typing_at_an_empty_stop_undoes_as_one_word() {
+        let (mut b, mut c, _) = insert("", &[0], "($1)");
+        c.insert(&mut b, "a");
+        c.insert(&mut b, "b");
+        c.undo(&mut b);
+        assert_eq!(b.text(), "()");
     }
 
     #[test]

@@ -2561,7 +2561,7 @@ both file shapes. In the app (`editor/snippet.rs`):
 | transforms | a mirror rewritten when the session leaves its tabstop | none in Fleet's data; stays an estimate |
 | leaving by the caret | a caret outside the snippet's text ends the session | a `for` session, click below it, Tab: indent or jump |
 | `editor/drop-placeholder` | ends the session as Escape; `editor/activate-placeholder` not bound | Go to Action in a session: "Drop Placeholder", then "Activate Placeholder" |
-| undo of typing over a placeholder | its own step, the typing after it joins (WEEP's typing rule) | a `for` session, type `abc`, Ctrl+Z, shot |
+| undo of typing over a placeholder | replacing the placeholder keeps its own step. Over ordinary selections, including a column, one undo restores the selections and their text. | a `for` session, type `abc`, Ctrl+Z, shot |
 | the mirror's one-cell padding | not drawn (the notes saw the mirror box keep a trailing empty cell) | `snippets-js-linked-typed.png` at full size |
 | tui skin | strokes under the cells, an empty stop one cell wide | Fleet has no tui; WEEP's own form |
 

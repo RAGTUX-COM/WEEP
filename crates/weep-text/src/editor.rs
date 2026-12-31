@@ -181,35 +181,6 @@ fn opener_of(close: char) -> Option<char> {
         .map(|&(o, _)| o)
 }
 
-/// Whether the last transaction can absorb `text` typed at `carets`: plain
-/// typing (no newline) whose last insert per caret ended exactly where that
-/// caret now is, so a word typed in one go undoes in one go.
-fn continues_typing(tx: &Transaction, carets: &[usize], text: &str) -> bool {
-    if text.contains('\n') || carets.is_empty() || tx.changes.len() < carets.len() {
-        return false;
-    }
-    // The last n changes were applied last caret first; bring each insert's
-    // end into the coordinates of the text as it is now.
-    let recent = &tx.changes[tx.changes.len() - carets.len()..];
-    let mut ends: Vec<usize> = Vec::with_capacity(carets.len());
-    for change in recent {
-        if !change.removed.is_empty() || change.inserted.contains('\n') {
-            return false;
-        }
-        let len = change.inserted.chars().count();
-        for end in &mut ends {
-            if *end > change.offset {
-                *end += len;
-            }
-        }
-        ends.push(change.offset + len);
-    }
-    ends.sort_unstable();
-    let mut carets = carets.to_vec();
-    carets.sort_unstable();
-    ends == carets
-}
-
 // ---- text scans shared by the commands ----------------------------------
 
 /// The offset of the previous word boundary before `from`.
@@ -580,6 +551,15 @@ struct Item {
 
 const PRIMARY: usize = usize::MAX;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Typing {
+    #[default]
+    Idle,
+    Continuing,
+    // Replacing a snippet placeholder has its own undo step.
+    Placeholder,
+}
+
 /// The per-view half of an editor: where the carets and selections are, and
 /// the typing group for undo. Every command takes the shared [`Buffer`].
 #[derive(Clone, Debug, Default)]
@@ -590,8 +570,7 @@ pub struct Cursor {
     extra: Vec<Extra>,
     /// The column the caret wants when moving vertically through shorter lines.
     goal_column: Option<usize>,
-    /// Whether the next typed text may join the last undo step.
-    grouping: bool,
+    typing: Typing,
     /// The buffer version this cursor's offsets are valid for (`sync`).
     seen_version: u64,
     /// What the occurrence commands search for, once a word was expanded.
@@ -800,6 +779,7 @@ impl Cursor {
         if self.seen_version == buffer.version() {
             return;
         }
+        self.commit();
         if let Some(edits) = buffer.edits_since(self.seen_version) {
             for edit in edits {
                 let adjust = |s: Selection| s.adjusted(edit.offset, edit.old_len, edit.new_len);
@@ -820,7 +800,7 @@ impl Cursor {
 
     /// Ends the current typing group: the next insert starts a new undo step.
     pub fn commit(&mut self) {
-        self.grouping = false;
+        self.typing = Typing::Idle;
     }
 
     // ---- movement -------------------------------------------------------
@@ -1084,6 +1064,19 @@ impl Cursor {
         self.goal_column = None;
         self.commit();
         self.normalize();
+    }
+
+    pub(crate) fn select_placeholders(
+        &mut self,
+        buffer: &Buffer,
+        selections: Vec<Selection>,
+        primary: usize,
+    ) {
+        let replacing = selections.iter().any(|s| !s.is_empty());
+        self.set_selections(buffer, selections, primary);
+        if replacing {
+            self.typing = Typing::Placeholder;
+        }
     }
 
     /// Alt+click: a new empty caret at `offset` as the primary; on a caret
@@ -1412,26 +1405,27 @@ impl Cursor {
         } else {
             buffer.push_transaction(tx);
         }
-        self.grouping = false;
+        self.commit();
         self.settle(buffer);
     }
 
     /// Types `text` over every selection. Consecutive typing joins one undo step.
     pub fn insert(&mut self, buffer: &mut Buffer, text: &str) {
-        let selections = self.selections();
-        let carets: Vec<usize> = selections.iter().map(|s| s.head).collect();
-        let join = self.grouping
-            && selections.iter().all(Selection::is_empty)
+        let typing = self.typing != Typing::Placeholder && !text.is_empty() && !text.contains('\n');
+        let join = typing
+            && self.typing == Typing::Continuing
             && buffer
                 .last_transaction_mut()
-                .is_some_and(|tx| continues_typing(tx, &carets, text));
+                .is_some_and(|tx| tx.after == self.pairs());
         let len = text.chars().count();
         self.run_edit(buffer, join, |buffer, tx, _, sel| {
             let range = sel.range();
             buffer.replace_in(tx, range.clone(), text);
             Selection::caret(range.start + len)
         });
-        self.grouping = true;
+        if typing {
+            self.typing = Typing::Continuing;
+        }
     }
 
     /// Replaces `range` (char offsets) with `text`, leaving the primary caret
@@ -2580,11 +2574,60 @@ mod tests {
     fn selection_replaced_by_typing() {
         let mut e = TextEditor::new("hello world");
         e.select(0, 5);
-        e.insert("bye");
+        e.insert("b");
+        e.insert("ye");
         assert_eq!(e.text(), "bye world");
         e.undo();
         assert_eq!(e.text(), "hello world");
         assert_eq!(e.selection(), Selection { anchor: 0, head: 5 });
+    }
+
+    #[test]
+    fn typing_over_a_column_restores_each_selection_in_one_undo() {
+        let mut e = TextEditor::new("pear\nя\n🍏!");
+        let ranges = vec![
+            Selection::forward(0..4),
+            Selection { anchor: 6, head: 5 },
+            Selection::forward(7..8),
+        ];
+        e.set_selections(ranges.clone(), 1);
+        e.insert("x");
+        e.insert("y");
+        assert_eq!(e.text(), "xy\nxy\nxy!");
+        e.undo();
+        assert_eq!(e.text(), "pear\nя\n🍏!");
+        assert_eq!(e.selections(), ranges);
+        assert_eq!(e.selection(), ranges[1]);
+        e.redo();
+        assert_eq!(e.text(), "xy\nxy\nxy!");
+        assert_eq!(carets(&e), vec![2, 5, 8]);
+    }
+
+    #[test]
+    fn typing_stays_separate_across_views_at_the_same_caret() {
+        let mut e = TextEditor::new("");
+        e.insert("a");
+        let mut other = Cursor::new(&e.buffer);
+        other.select(&e.buffer, 0, 1);
+        other.insert(&mut e.buffer, "b");
+        e.cursor.sync(&e.buffer);
+        e.insert("c");
+        e.undo();
+        assert_eq!(e.text(), "b");
+        e.undo();
+        assert_eq!(e.text(), "a");
+    }
+
+    #[test]
+    fn multiline_input_ends_typing_on_both_sides() {
+        let mut e = TextEditor::new("");
+        e.insert("a");
+        e.insert("b\nc");
+        e.insert("d");
+        e.undo();
+        assert_eq!(e.text(), "ab\nc");
+        e.undo();
+        assert_eq!(e.text(), "a");
     }
 
     // ---- indentation settings -------------------------------------------
