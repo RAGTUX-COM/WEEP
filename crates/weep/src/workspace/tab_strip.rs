@@ -439,7 +439,8 @@ impl Workspace {
                     .overflow_x_scroll()
                     .track_scroll(&pane.scroll)
                     .flex()
-                    .items_center()
+                    .items_start()
+                    .pt(px(m.panel_header_pad_top))
                     .gap(px(m.editor_tab_gap))
                     .children(tabs),
             )

@@ -29,9 +29,9 @@
 //! ([`PendingEvent::AskClose`], answered by `workspace/grid_edits.rs`).
 //!
 //! Fleet has no such tool. The words, the icon, the panel and the tab
-//! strip are WEEP's own (estimates, `docs/fleet-probe.md`): the strip is
-//! the Breakpoints header's row with chips in the file tree's wash, the
-//! log's text the Run tool's (the terminal's font and line).
+//! strip are WEEP's own (estimates, `docs/fleet-probe.md`). The strip uses
+//! panel tab sizes and the file tree's wash. The log uses the Run tool's
+//! font and line height.
 
 use crate::actions::QueryOutputCopy;
 use crate::assets::icon;
@@ -50,7 +50,8 @@ use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, uniform_list, AnyElement, App, ClipboardItem, Context, ElementId, Entity,
     EntityId, EventEmitter, FocusHandle, Focusable, Global, Hsla, KeyBinding, MouseButton,
-    MouseDownEvent, Render, SharedString, Subscription, UniformListScrollHandle, Window,
+    MouseDownEvent, Render, ScrollHandle, SharedString, Subscription, UniformListScrollHandle,
+    Window,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -274,6 +275,7 @@ pub struct QueryOutput {
     tabs: Vec<ResultTab>,
     /// The result tab shown; none is the log.
     active: Option<usize>,
+    tab_scroll: ScrollHandle,
     /// The selected entry of the log.
     selected: Option<usize>,
     /// Bring the log's end (or the selected entry) into view at the next
@@ -317,6 +319,7 @@ impl QueryOutput {
             entries: Vec::new(),
             tabs: Vec::new(),
             active: None,
+            tab_scroll: ScrollHandle::new(),
             selected: None,
             reveal: false,
             scroll: UniformListScrollHandle::new(),
@@ -428,8 +431,7 @@ impl QueryOutput {
                 self.tabs.len() - 1
             }
         };
-        self.active = Some(ix);
-        cx.notify();
+        self.select_tab(Some(ix), cx);
     }
 
     /// Shows `grid` under `title`: its tab where it has one, else a new
@@ -467,8 +469,7 @@ impl QueryOutput {
                 self.tabs.len() - 1
             }
         };
-        self.active = Some(ix);
-        cx.notify();
+        self.select_tab(Some(ix), cx);
     }
 
     /// A result tab's grid, by its entity.
@@ -477,10 +478,28 @@ impl QueryOutput {
         grids.find(|grid| grid.entity_id() == id).cloned()
     }
 
+    pub(crate) fn grids_where(
+        &self,
+        include: impl Fn(&EditSource) -> bool,
+    ) -> Vec<Entity<DataGrid>> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.body.grid())
+            .filter(|grid| self.sources.get(&grid.entity_id()).is_some_and(&include))
+            .cloned()
+            .collect()
+    }
+
     /// Shows the log.
     pub fn show_log(&mut self, cx: &mut Context<Self>) {
-        self.active = None;
         self.reveal = true;
+        self.select_tab(None, cx);
+    }
+
+    fn select_tab(&mut self, active: Option<usize>, cx: &mut Context<Self>) {
+        self.active = active;
+        self.tab_scroll
+            .scroll_to_item(active.map_or(0, |ix| ix + 1));
         cx.notify();
     }
 
@@ -505,13 +524,13 @@ impl QueryOutput {
         self.sources.remove(&id);
         self.submits.retain(|_, grid| *grid != id);
         self._grids.remove(&id);
-        self.active = match self.active {
+        let active = match self.active {
             Some(active) if active == ix => None,
             Some(active) if active > ix => Some(active - 1),
             other => other,
         };
+        self.select_tab(active, cx);
         cx.emit(OutputEvent::Closed(id));
-        cx.notify();
     }
 
     fn toggle_pin(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -656,19 +675,21 @@ impl Render for QueryOutput {
 impl QueryOutput {
     fn render_fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let entity = cx.entity();
         let focused = self.shell.focus_handle().is_focused(window);
         let chip = |id: ElementId, selected: bool| {
             div()
                 .id(id)
-                .h(px(m.tree_row_height - 2. * m.tree_row_inset))
+                .h(px(m.panel_tab_height))
+                .min_w(px(m.panel_tab_min_width))
                 .flex_shrink_0()
-                .px(px(m.debug_section_pad_x))
+                .px(px(m.panel_tab_pad_x))
                 .flex()
                 .items_center()
-                .gap(px(m.tree_icon_gap))
-                .rounded(px(m.tree_row_radius))
+                .justify_center()
+                .gap(px(m.panel_tab_icon_gap))
+                .rounded(px(m.panel_tab_radius))
                 .cursor_pointer()
                 .whitespace_nowrap()
                 .text_color(if selected {
@@ -698,14 +719,16 @@ impl QueryOutput {
                 ))
         };
         let mut strip = div()
+            .id("query-output-tabs")
             .flex_shrink_0()
-            .h(px(m.breakpoints_header))
+            .h(px(m.panel_tab_height + 2. * m.tree_row_inset))
             .mt(px(m.breakpoints_top))
             .mx(px(m.panel_pad_x))
             .flex()
             .items_center()
-            .gap(px(m.tree_icon_gap))
-            .overflow_hidden()
+            .gap(px(m.panel_tab_gap))
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .child(
                 chip("query-output-log".into(), self.active.is_none())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -716,34 +739,29 @@ impl QueryOutput {
             );
         for (ix, tab) in self.tabs.iter().enumerate() {
             let named = |name: &'static str| ElementId::NamedInteger(name.into(), ix as u64);
-            let pin_tip = if tab.pinned {
-                "Unpin"
+            let (pin_id, pin_tip) = if tab.pinned {
+                ("query-output-unpin", "Unpin")
             } else {
-                "Pin: the next result opens another tab"
+                ("query-output-pin", "Pin: the next result opens another tab")
             };
             strip = strip.child(
                 chip(named("query-output-tab"), self.active == Some(ix))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.active = Some(ix);
+                        this.select_tab(Some(ix), cx);
                         let handle = this.focus_handle(cx);
                         handle.focus(window, cx);
-                        cx.notify();
                     }))
                     .child(SharedString::from(tab_title(
                         &tab.title,
                         self.pending_of(tab.body.id()),
                     )))
                     .child(
-                        small(
-                            named("query-output-pin"),
-                            "expui/general/pin",
-                            pin_tip,
-                            tab.pinned,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_pin(ix, cx);
-                        })),
+                        small(named(pin_id), "expui/general/pin", pin_tip, tab.pinned).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_pin(ix, cx);
+                            }),
+                        ),
                     )
                     .child(
                         small(
@@ -759,10 +777,10 @@ impl QueryOutput {
                     ),
             );
         }
-        strip = strip.child(div().flex_1());
         if let Some((text, bad)) = &self.status {
             strip = strip.child(
                 div()
+                    .ml_auto()
                     .flex_shrink_0()
                     .pr(px(m.debug_section_pad_x))
                     .whitespace_nowrap()
@@ -963,10 +981,9 @@ impl QueryOutput {
                     shown(self.active == Some(ix))
                         .id(named("query-output-tab"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.active = Some(ix);
+                            this.select_tab(Some(ix), cx);
                             let handle = this.focus_handle(cx);
                             handle.focus(window, cx);
-                            cx.notify();
                         }))
                         .child(SharedString::from(tab_title(
                             &tab.title,

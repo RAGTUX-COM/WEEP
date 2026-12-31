@@ -5278,7 +5278,7 @@ estimate, and every size and colour that could be is an existing metric or token
 | Model (`weep-db::grid`) | `PAGE_ROWS` 500 (the roadmap's), `CELL_MAX_CHARS` 200, `BYTES_SHOWN` 16, a column 4 to 40 chars by content and 2 to 400 by a drag, `DETAIL_MAX_CHARS` 4000 | estimate |
 | CSV reader | the delimiter and header from the first 50 records within 64 KB; read in 64 KB chunks | estimate |
 | The table button on a CSV file | the Markdown layout button's place and box (`md_layout_*`) | existing metrics |
-| Query Output | the Breakpoints header's row for its strip, chips in the file tree's wash and radius, the Run tool's text for the log | existing metrics |
+| Query Output | panel tab height, padding, radius and gaps for Log, results and plans, the file tree's selection wash and the Run tool's log text | existing metrics |
 | `TIME_COLUMNS`, `LONG_LINE`, `TITLE_CHARS` | 14 mono chars for a log entry's time (a char taken as 0.6 of the font size), 60 chars from which a line gets a tooltip, 24 chars of a result tab's title | estimate |
 | A plan's tab (step 18) | `FIGURE_WIDTH` 84 a column of figures, `DETAILS_WIDTH` 300 for a step's details, shown where the tool is three times as wide; in the tui skin 11 and 40 cells, 2 a level; the rows are the Symbols tool's, the text the Run tool's | estimate |
 | The parameters' form (step 18) | the prompt's frame, field and width; half of it for the names, a char of the mono font taken as 0.6 of its size | existing metrics, the half an estimate |
@@ -5302,6 +5302,13 @@ estimate, and every size and colour that could be is an existing metric or token
 | Step 17 (2026-12-22): the join hint | `1 ↔ 0..n` drawn by the editor's own inlay hints (their metrics and colours, whole cells in the tui skin), before the joined table | existing metrics and tokens |
 | Step 17: the walk for an ignored database file (`workspace/databases.rs`) | `IGNORED_DEPTH` 3 levels of folders, `IGNORED_ENTRIES` 2,000 entries read at most | estimate |
 | Step 17: the MCP history tool (`weep_mcp::tools`) | `HISTORY_PAGE` 50 runs when the agent names no limit, `HISTORY_MAX` 1,000 | estimate |
+
+**Query Output check.** At 100%, compare Log and a result with Files. Each tab is 28 px
+high with 6 px of padding on each side. At 110%, narrow the tool to 476 logical px.
+Run `SELECT 'first result with a long title'` on SQLite and pin it. Hover again for
+Unpin. Repeat with a second title and pin it too. Run a third query. Its tab, pin and
+cross should be visible together. Scroll the strip back to Log, then to the last result.
+Closing it should reveal Log and keep both pinned results. Repeat in the light theme.
 
 ## The Symbols tool (M12; Linux, `xprobe.py` display 105, scale 2, 2026-12-07)
 

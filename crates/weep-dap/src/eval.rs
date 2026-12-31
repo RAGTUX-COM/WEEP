@@ -195,8 +195,8 @@ fn is_fallback_warning(line: &str) -> bool {
     line.starts_with("Expression evaluation in ") && line.contains("Falling back to")
 }
 
-/// An evaluation's error as one line: LLDB's "Falling back to default
-/// language" warning dropped, then the first line left with its
+/// An evaluation's error as one line: LLDB's language notes dropped,
+/// then the first line left with its
 /// `error: <user expression 0>:1:7: ` prefix dropped (the source excerpt
 /// after it goes too). "use of undeclared identifier 'total'" for
 /// lldb-dap's six lines on `total` in a frame without it.
@@ -204,6 +204,7 @@ pub fn clean_error(message: &str) -> String {
     let line = message
         .lines()
         .map(str::trim)
+        .filter(|line| !line.starts_with("Ran expression as '"))
         .find(|l| !l.is_empty() && !is_fallback_warning(l));
     let Some(mut line) = line else {
         return message.trim().to_string();
@@ -291,6 +292,19 @@ mod tests {
         assert_eq!(path("a-b"), None);
         assert!(has_tuple_field(&rust_path("pair.0").unwrap()));
         assert!(!has_tuple_field(&rust_path("points[0].x").unwrap()));
+    }
+
+    #[test]
+    fn an_out_of_scope_watch_names_the_missing_variable() {
+        let note = "Ran expression as 'C++14'.";
+        let failure = format!(
+            "{note}\nerror: <user expression 1>:1:1: use of undeclared identifier 'apples'\n    1 | apples + pears\n      | ^~~~~~"
+        );
+        assert_eq!(
+            clean_error(&failure),
+            "use of undeclared identifier 'apples'"
+        );
+        assert_eq!(clean_error(note), note);
     }
 
     #[test]

@@ -1108,6 +1108,17 @@ mod tests {
     }
 
     #[test]
+    fn space_dots_skip_tab_expansions_and_hint_text() {
+        let wide = line(
+            "\ta\t漢 🍐 ",
+            &[next(1, "n: "), previous(2, "→"), next(3, "ü")],
+        );
+        assert_eq!(wide.spaces().collect::<Vec<_>>(), [19, 24]);
+        let narrow = line("a  \t \t", &[]);
+        assert_eq!(narrow.spaces().collect::<Vec<_>>(), [1, 2, 4]);
+    }
+
+    #[test]
     fn tabs_and_wide_chars_around_hints() {
         // A tab is as wide as without the hint before it.
         let l = line(

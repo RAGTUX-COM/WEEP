@@ -4833,7 +4833,7 @@ impl EditorView {
         }
         if self.problem_tooltip_shown && self.problem_card.bounds().contains(&position) {
             self.hover_task = None;
-        } else if !self.quick_fixes_open() {
+        } else if !self.quick_fixes_open() && !crate::tooltip::menu_shown(cx) {
             self.hover_problem(position, cx);
             self.smart_track_pointer(position, cx);
         }
@@ -6315,6 +6315,17 @@ impl DisplayLine {
         }
     }
 
+    fn spaces(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut tabs = self.tabs.iter().peekable();
+        self.text.match_indices(' ').filter_map(move |(byte, _)| {
+            while tabs.peek().is_some_and(|tab| tab.end <= byte) {
+                tabs.next();
+            }
+            (tabs.peek().is_none_or(|tab| byte < tab.start) && self.hint_at(byte).is_none())
+                .then_some(byte)
+        })
+    }
+
     /// Where the caret before a char is (with hints there, `inlay`).
     pub(crate) fn display_byte_for_char(&self, column: usize) -> usize {
         let column = column.min(self.char_to_display.len() - 1);
@@ -6793,6 +6804,7 @@ struct LaidOutRow {
     cols: Range<usize>,
     line: DisplayLine,
     shaped: ShapedLine,
+    byte_positions: Vec<Pixels>,
     number: Option<ShapedLine>,
     boxes: Vec<(Range<usize>, BoxKind)>,
     /// The row's indent guides.
@@ -6827,6 +6839,15 @@ struct LaidOutRow {
     /// The blame column's bar colour for this row and, on a chunk's first
     /// row, its label.
     blame: Option<BlameLayout>,
+}
+
+impl LaidOutRow {
+    fn x_for_index(&self, byte: usize) -> Pixels {
+        self.byte_positions
+            .get(byte)
+            .copied()
+            .unwrap_or_else(|| self.shaped.x_for_index(byte))
+    }
 }
 
 struct BlameLayout {
@@ -6895,7 +6916,7 @@ impl Prepaint {
     fn caret_x(&self, laid: &LaidOutRow, p: TextPoint) -> Option<Pixels> {
         self.caret_on(laid, p).then(|| {
             let byte = laid.line.display_byte_for_char(p.column - laid.cols.start);
-            laid.shaped.x_for_index(byte)
+            laid.x_for_index(byte)
         })
     }
 
@@ -7925,7 +7946,7 @@ impl Element for EditorElement {
                 let char_end = char_start + seg_cols.end;
                 let seg_char_start = char_start + seg_cols.start;
                 let last_seg = seg_cols.end == cols.end && fold.is_none();
-                let row_boxes = boxes
+                let row_boxes: Vec<_> = boxes
                     .iter()
                     .filter(|(r, kind)| {
                         let at_end =
@@ -8027,12 +8048,7 @@ impl Element for EditorElement {
                     )
                 };
                 let spaces = if options.whitespace || !selected.is_empty() {
-                    line.text
-                        .char_indices()
-                        .filter(|(b, c)| *c == ' ' && !line.tabs.iter().any(|t| t.contains(b)))
-                        .filter(|(b, _)| line.hint_at(*b).is_none() && shows(*b))
-                        .map(|(b, _)| b)
-                        .collect()
+                    line.spaces().filter(|&b| shows(b)).collect()
                 } else {
                     Vec::new()
                 };
@@ -8042,6 +8058,11 @@ impl Element for EditorElement {
                     .map(|t| t.start)
                     .filter(|b| shows(*b))
                     .collect();
+                let byte_positions = if row_boxes.len() + spaces.len() + tab_marks.len() > 1 {
+                    crate::text_rows::byte_positions(&shaped)
+                } else {
+                    Vec::new()
+                };
                 rows.push(LaidOutRow {
                     byte_start: seg_byte_start,
                     display: d,
@@ -8049,6 +8070,7 @@ impl Element for EditorElement {
                     cols: seg_cols,
                     line,
                     shaped,
+                    byte_positions,
                     number,
                     boxes: row_boxes,
                     guides,
@@ -8495,13 +8517,13 @@ impl Element for EditorElement {
                 window.with_content_mask(Some(text_mask), |window| {
                     // Occurrences, the bracket pair and the find matches.
                     for (range, kind) in &laid.boxes {
-                        let x0 = laid.shaped.x_for_index(range.start);
-                        let x1 = laid.shaped.x_for_index(range.end);
                         // The lines under the text are drawn over the
                         // selections, below.
-                        if kind.is_underline() {
+                        if kind.is_underline() || *kind == BoxKind::Rename {
                             continue;
                         }
+                        let x0 = laid.x_for_index(range.start);
+                        let x1 = laid.x_for_index(range.end);
                         // M10: a tabstop's frame as Fleet draws it (the
                         // forms probe, `snippets-rust-test-expanded.png`): a
                         // 1 px line with square corners, the line's full
@@ -8509,9 +8531,6 @@ impl Element for EditorElement {
                         // end of the last; an empty tabstop or `$0` one cell
                         // wide. `snippet.selected` for the active one,
                         // `snippet` for the others.
-                        if *kind == BoxKind::Rename {
-                            continue;
-                        }
                         if let BoxKind::Snippet(current) = kind {
                             let zoom = cx.global::<Metrics>().zoom;
                             let line = crate::theme::device_line(
@@ -8605,8 +8624,8 @@ impl Element for EditorElement {
                     // The lines under the text, over the selections so they
                     // show on selected text.
                     for (range, kind) in laid.boxes.iter().filter(|(_, k)| k.is_underline()) {
-                        let x0 = laid.shaped.x_for_index(range.start);
-                        let x1 = laid.shaped.x_for_index(range.end);
+                        let x0 = laid.x_for_index(range.start);
+                        let x1 = laid.x_for_index(range.end);
                         if let BoxKind::Proof(proof) = kind {
                             paint_proof_line(
                                 *proof,
@@ -8944,8 +8963,8 @@ impl Element for EditorElement {
                     if prepaint.space_glyph.is_some() {
                         let d = px(tm.whitespace_dot);
                         for b in &laid.spaces {
-                            let x0 = laid.shaped.x_for_index(*b);
-                            let x1 = laid.shaped.x_for_index(*b + 1);
+                            let x0 = laid.x_for_index(*b);
+                            let x1 = laid.x_for_index(*b + 1);
                             let centre = point(row_text_x + (x0 + x1) / 2., y + lh / 2.);
                             window.paint_quad(
                                 fill(
@@ -8958,7 +8977,7 @@ impl Element for EditorElement {
                     }
                     if let Some(arrow) = &prepaint.tab_glyph {
                         for t in &laid.tab_marks {
-                            let x = laid.shaped.x_for_index(*t);
+                            let x = laid.x_for_index(*t);
                             let _ = arrow.paint(
                                 point(row_text_x + x, y),
                                 lh,
@@ -8979,7 +8998,7 @@ impl Element for EditorElement {
                     );
                     // The folded mark and the block's last row after it.
                     if let Some(folded) = &laid.folded {
-                        let x = row_text_x + laid.shaped.x_for_index(folded.at);
+                        let x = row_text_x + laid.x_for_index(folded.at);
                         let w = prepaint.space_width * tm.folded_mark_cells;
                         window.paint_quad(
                             fill(Bounds::new(point(x, y), size(w, lh)), theme.folded_mark_bg)
@@ -9585,8 +9604,8 @@ fn paint_tui(
                     | BoxKind::Typo
                     | BoxKind::Proof(_) => continue,
                 };
-                let x0 = laid.shaped.x_for_index(range.start);
-                let x1 = laid.shaped.x_for_index(range.end);
+                let x0 = laid.x_for_index(range.start);
+                let x1 = laid.x_for_index(range.end);
                 fill_cells(window, row_text_x + x0, row_text_x + x1, y, lh, color);
             }
             // M10: a snippet's tabstops, a stroke along the bottom of their
@@ -9596,8 +9615,8 @@ fn paint_tui(
                 let BoxKind::Snippet(current) = kind else {
                     continue;
                 };
-                let x0 = laid.shaped.x_for_index(range.start);
-                let x1 = laid.shaped.x_for_index(range.end);
+                let x0 = laid.x_for_index(range.start);
+                let x1 = laid.x_for_index(range.end);
                 let x1 = if x1 <= x0 { x0 + w } else { x1 };
                 let color = if *current {
                     theme.snippet_selected_border
@@ -9616,8 +9635,8 @@ fn paint_tui(
                     continue;
                 };
                 let bytes = laid.line.selected_bytes(&sel);
-                let x0 = laid.shaped.x_for_index(bytes.start);
-                let mut x1 = laid.shaped.x_for_index(bytes.end);
+                let x0 = laid.x_for_index(bytes.start);
+                let mut x1 = laid.x_for_index(bytes.end);
                 if sel.after && laid.folded.is_none() {
                     x1 += w;
                 }
@@ -9812,7 +9831,7 @@ fn paint_tui(
         window.with_content_mask(Some(text_mask), |window| {
             if let Some(dot) = &prepaint.space_glyph {
                 for b in &laid.spaces {
-                    let x = laid.shaped.x_for_index(*b);
+                    let x = laid.x_for_index(*b);
                     let _ = dot.paint(
                         point(row_text_x + x, y),
                         lh,
@@ -9825,7 +9844,7 @@ fn paint_tui(
             }
             if let Some(arrow) = &prepaint.tab_glyph {
                 for tab in &laid.tab_marks {
-                    let x = laid.shaped.x_for_index(*tab);
+                    let x = laid.x_for_index(*tab);
                     let _ = arrow.paint(
                         point(row_text_x + x, y),
                         lh,
@@ -9841,7 +9860,7 @@ fn paint_tui(
                 .paint(point(row_text_x, y), lh, TextAlign::Left, None, window, cx);
             // The folded block: `⋯` in one filled cell, then the block's tail.
             if let Some(folded) = &laid.folded {
-                let x = row_text_x + laid.shaped.x_for_index(folded.at);
+                let x = row_text_x + laid.x_for_index(folded.at);
                 fill_cells(window, x, x + w, y, lh, theme.folded_mark_bg);
                 let _ = folded.mark.paint(
                     point(in_cell(&folded.mark, x), y),
@@ -9891,8 +9910,8 @@ fn paint_tui(
                 let BoxKind::Colour(rgba) = kind else {
                     continue;
                 };
-                let x0 = laid.shaped.x_for_index(range.start);
-                let x1 = laid.shaped.x_for_index(range.end);
+                let x0 = laid.x_for_index(range.start);
+                let x1 = laid.x_for_index(range.end);
                 let line_y = sn(window, y + lh) - t;
                 paint_underline(
                     window,
@@ -9917,8 +9936,8 @@ fn paint_tui(
                     BoxKind::Proof(_) => (&Severity::Info, false),
                     _ => continue,
                 };
-                let x0 = laid.shaped.x_for_index(range.start);
-                let x1 = laid.shaped.x_for_index(range.end);
+                let x0 = laid.x_for_index(range.start);
+                let x1 = laid.x_for_index(range.end);
                 let x1 = if x1 <= x0 { x0 + w } else { x1 };
                 let color = match severity {
                     Severity::Error => theme.problem_error_underline,
@@ -9949,7 +9968,7 @@ fn paint_tui(
                     continue;
                 }
                 let byte = laid.line.display_byte_for_char(p.column - laid.cols.start);
-                let x = row_text_x + laid.shaped.x_for_index(byte);
+                let x = row_text_x + laid.x_for_index(byte);
                 match options.caret_shape {
                     CaretShape::Line | CaretShape::Thin => {
                         let x = sn(window, x);
@@ -10079,8 +10098,8 @@ fn selection_pieces(
             .map(|(laid, &(line_start, line_end))| {
                 let row = inlay::selection_on_row(&range, &(line_start..line_end), laid.continues)?;
                 let bytes = laid.line.selected_bytes(&row);
-                let x0 = laid.shaped.x_for_index(bytes.start);
-                let mut x1 = laid.shaped.x_for_index(bytes.end);
+                let x0 = laid.x_for_index(bytes.start);
+                let mut x1 = laid.x_for_index(bytes.end);
                 if row.after && laid.folded.is_none() {
                     // The selection runs past the line break: one character
                     // cell more, or a short stub on an empty row.
@@ -10194,9 +10213,7 @@ pub(crate) fn paint_selection_piece(
 /// on a folded head the mark and the block's tail after it.
 fn laid_text_width(laid: &LaidOutRow, space_width: Pixels, tm: &TextMetrics) -> Pixels {
     match &laid.folded {
-        Some(f) => {
-            laid.shaped.x_for_index(f.at) + space_width * tm.folded_mark_cells + f.tail.width
-        }
+        Some(f) => laid.x_for_index(f.at) + space_width * tm.folded_mark_cells + f.tail.width,
         None => laid.shaped.width,
     }
 }

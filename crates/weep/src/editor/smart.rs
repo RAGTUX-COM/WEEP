@@ -365,6 +365,22 @@ impl SmartState {
         self.pending_snippets = None;
     }
 
+    fn close_popups(&mut self) {
+        self.cancel_auto_completion();
+        self.completion = None;
+        self.signature = None;
+        self.pointer_task = None;
+        self.pointer_offset = None;
+        self.hover_close = None;
+        self.hover = None;
+        self.dismiss_quick_fixes();
+    }
+
+    fn still_hovering(&self, anchor: usize, range: Option<&Range<usize>>) -> bool {
+        self.pointer_offset
+            .is_some_and(|p| p == anchor || range.is_some_and(|r| r.contains(&p)))
+    }
+
     pub(super) fn dismiss_quick_fixes(&mut self) -> bool {
         self.fix_serial += 1;
         self.quick_fixes.take().is_some()
@@ -858,15 +874,8 @@ impl EditorView {
         from_mouse: bool,
         cx: &mut Context<Self>,
     ) {
-        if from_mouse {
-            // The pointer moved on since the request: the answer is stale.
-            let still = self
-                .smart
-                .pointer_offset
-                .is_some_and(|p| range.as_ref().is_some_and(|r| r.contains(&p)) || p == anchor);
-            if !still {
-                return;
-            }
+        if from_mouse && !self.smart.still_hovering(anchor, range.as_ref()) {
+            return;
         }
         self.smart.over_hover = false;
         self.smart.hover_close = None;
@@ -977,30 +986,17 @@ impl EditorView {
         let out = cx.on_focus_out(&handle, window, |this, _, _, cx| {
             this.helix_flush(cx);
             this.close_status(cx);
-            this.close_quick_fixes(cx);
-            this.hide_problem_hover();
-            if this.read_only_hint.take().is_some() {
-                cx.notify();
-            }
             this.smart.away = true;
-            this.smart.cancel_auto_completion();
-            if this.smart.completion.is_some() || this.smart.signature.is_some() {
-                this.smart.completion = None;
-                this.smart.signature = None;
-                cx.notify();
-            }
+            this.read_only_hint = None;
+            this.close_smart_popups(cx);
         });
         let back = cx.on_focus_in(&handle, window, |this, _, _| this.smart.away = false);
         self.smart.blur = Some([out, back]);
     }
 
     pub fn close_smart_popups(&mut self, cx: &mut Context<Self>) {
-        self.smart.cancel_auto_completion();
         self.hide_problem_hover();
-        self.smart.completion = None;
-        self.smart.signature = None;
-        self.smart.hover = None;
-        self.smart.dismiss_quick_fixes();
+        self.smart.close_popups();
         cx.notify();
     }
 
@@ -3227,6 +3223,19 @@ fn p_label(c: &Candidate) -> String {
 #[cfg(test)]
 mod hover_card_tests {
     use super::*;
+
+    #[test]
+    fn closing_popups_rejects_a_late_answer_for_the_hovered_word() {
+        let mut state = SmartState {
+            pointer_offset: Some(23),
+            ..Default::default()
+        };
+        let word = 21..26;
+        assert!(state.still_hovering(21, Some(&word)));
+        state.close_popups();
+        assert!(!state.still_hovering(21, Some(&word)));
+        assert!(!state.still_hovering(23, None));
+    }
 
     #[test]
     fn a_card_is_moved_whole_or_by_an_edge_down_to_its_least() {
