@@ -623,6 +623,18 @@ pub fn error_text(command: &str, message: Option<&str>, body: &Value) -> String 
     }
 }
 
+pub(crate) fn evaluation(body: &Value, command: Option<&str>) -> Response {
+    let result = body
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Response::Evaluate {
+        result: crate::eval::clean_result(result, command).to_owned(),
+        type_name: str_field(body, "type").filter(|t| !t.is_empty()),
+        variables_reference: int_field(body, "variablesReference").unwrap_or(0),
+    }
+}
+
 /// A response to one of the owner's requests as the API's [`Response`].
 pub(crate) fn response(pending: &Pending, body: &Value) -> Response {
     match pending {
@@ -676,11 +688,6 @@ pub(crate) fn response(pending: &Pending, body: &Value) -> Response {
                 .map(|rows| rows.iter().map(breakpoint).collect())
                 .unwrap_or_default(),
         ),
-        Pending::Evaluate(_) => Response::Evaluate {
-            result: crate::eval::clean_result(str_field(body, "result").unwrap_or_default()),
-            type_name: str_field(body, "type").filter(|t| !t.is_empty()),
-            variables_reference: int_field(body, "variablesReference").unwrap_or(0),
-        },
         Pending::Custom => Response::Custom(body.clone()),
         _ => Response::Ack,
     }
@@ -865,15 +872,7 @@ mod tests {
 
         let body = json!({"result": "43", "type": "int", "variablesReference": 0});
         assert_eq!(
-            response(
-                &Pending::Evaluate(EvalRequest {
-                    expression: "x + 1".into(),
-                    frame_id: Some(7),
-                    context: EvalContext::Watch,
-                    retried: false,
-                }),
-                &body
-            ),
+            evaluation(&body, None),
             Response::Evaluate {
                 result: "43".into(),
                 type_name: Some("int".into()),

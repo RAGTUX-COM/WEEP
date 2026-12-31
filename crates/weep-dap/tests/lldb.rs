@@ -603,9 +603,14 @@ fn pause_a_looping_program_then_stop() {
         Event::Output { text, .. } if text.contains("result 42") => Some(()),
         _ => None,
     });
-    // lldb-dap answers `threads` only while the process is stopped.
+    // LLDB 18 can list the running thread. LLDB 23 rejects the request.
     let id = s.client.threads();
-    assert!(s.response(id).is_err());
+    if let Ok(reply) = s.response(id) {
+        let Response::Threads(threads) = reply else {
+            panic!("{reply:?}");
+        };
+        assert!(threads.iter().any(|t| t.id == thread), "{threads:?}");
+    }
     let id = s.client.pause(thread);
     assert_eq!(s.ok(id), Response::Ack);
     let (reason, _) = s.stopped();

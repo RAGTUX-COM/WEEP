@@ -227,11 +227,9 @@ pub(crate) struct Connection {
     disconnect_sent: bool,
     terminated_reported: bool,
     running_reported: bool,
-    /// A `pause` went out and no stop came yet (lldb-dap reports the stop
-    /// a pause makes as an "exception", "signal SIGSTOP").
+    /// A `pause` went out and no stop or rejection has arrived.
     pausing: bool,
-    /// `stopOnEntry` was asked and the first stop has not come yet (the
-    /// same SIGSTOP "exception" in lldb-dap).
+    /// `stopOnEntry` was asked and the first stop has not come yet.
     entry_pending: bool,
     /// The LLDB id of the Rust panic's regex breakpoint, while set.
     panic_breakpoint: Option<i64>,
@@ -1041,6 +1039,9 @@ impl Connection {
                 let Some((id, pending)) = self.pending.remove(&request_seq) else {
                     return;
                 };
+                if !success && command == "pause" {
+                    self.pausing = false;
+                }
                 let error =
                     (!success).then(|| protocol::error_text(&command, message.as_deref(), &body));
                 self.answered(id, pending, error, &body, events);
@@ -1414,16 +1415,18 @@ impl Connection {
                     if let Some(pages) = self.pages.as_mut() {
                         pages.clear();
                     }
-                    let sigstop = is_interrupt_stop(&reason, description.as_deref());
+                    let interrupt = self.lldb
+                        && hit_breakpoint_ids.is_empty()
+                        && is_interrupt_stop(&reason, description.as_deref());
                     // lldb-dap reports a watchpoint's stop as a "breakpoint"
                     // described "watchpoint 1", with no hit ids.
                     let watchpoint = reason == "breakpoint"
                         && description
                             .as_deref()
                             .is_some_and(|d| d.starts_with("watchpoint"));
-                    let reason = if sigstop && self.entry_pending {
+                    let reason = if interrupt && self.entry_pending {
                         "entry".to_string()
-                    } else if sigstop && self.pausing {
+                    } else if interrupt && self.pausing {
                         "pause".to_string()
                     } else if watchpoint {
                         "data breakpoint".to_string()
@@ -2128,10 +2131,14 @@ impl Connection {
         events: &mut Vec<Event>,
     ) {
         let Some(error) = error else {
-            let response = protocol::response(&Pending::Evaluate(request), body);
+            let command = if self.lldb && request.context == EvalContext::Repl {
+                request.expression.strip_prefix(COMMAND_ESCAPE)
+            } else {
+                None
+            };
             events.push(Event::Response {
                 id,
-                result: Ok(response),
+                result: Ok(protocol::evaluation(body, command)),
             });
             return;
         };
@@ -2285,9 +2292,7 @@ impl Connection {
         self.request("continue", json!({"threadId": thread_id}), Pending::Ack)
     }
 
-    /// `pause`: a `stopped` event with reason "pause" follows (lldb-dap's
-    /// "exception" for the SIGSTOP is reported as "pause"; so is the first
-    /// stop of a `stopOnEntry` launch, as "entry").
+    /// `pause`: a `stopped` event with reason "pause" follows.
     pub fn pause(&mut self, thread_id: i64) -> RequestId {
         self.pausing = true;
         self.request("pause", json!({"threadId": thread_id}), Pending::Ack)
@@ -2550,12 +2555,18 @@ fn missing_python(line: &str) -> Option<String> {
     ))
 }
 
-/// Whether a stop is the one lldb-dap reports for a pause or a stop on
-/// entry: an "exception" described "signal SIGSTOP" on Linux and macOS,
-/// "interrupt" on Windows (LLDB 23, seen 2026-12-22). Only taken for one
-/// while a pause or an entry stop is waited for.
+/// On Windows LLDB 18 reports the breakpoint used to interrupt a process.
+/// LLDB 23 calls it an interrupt. A program's own DebugBreak can look
+/// identical, so only a pending pause or stop on entry can consume it.
 fn is_interrupt_stop(reason: &str, description: Option<&str>) -> bool {
-    reason == "exception" && description.is_some_and(|d| d.contains("SIGSTOP") || d == "interrupt")
+    let ("exception", Some(text)) = (reason, description) else {
+        return false;
+    };
+    text.contains("SIGSTOP")
+        || text == "interrupt"
+        || text
+            .strip_prefix("Exception 0x80000003 encountered at address 0x")
+            .is_some_and(|address| u64::from_str_radix(address, 16).is_ok())
 }
 
 /// The LLDB command that sets the panic's regex breakpoint. On Windows it
@@ -2623,6 +2634,13 @@ mod tests {
     fn a_pause_is_known_by_each_systems_words() {
         assert!(is_interrupt_stop("exception", Some("signal SIGSTOP")));
         assert!(is_interrupt_stop("exception", Some("interrupt")));
+        let breakpoint = "Exception 0x80000003 encountered at address 0x7ffe86fd6ae0";
+        assert!(is_interrupt_stop("exception", Some(breakpoint)));
+        assert!(!is_interrupt_stop("breakpoint", Some(breakpoint)));
+        assert!(!is_interrupt_stop(
+            "exception",
+            Some("Exception 0xc0000005 encountered at address 0x7ffe86fd6ae0")
+        ));
         assert!(!is_interrupt_stop(
             "exception",
             Some("Exception 0xc0000005")

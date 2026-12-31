@@ -230,11 +230,18 @@ pub fn clean_error(message: &str) -> String {
     line.to_string()
 }
 
-/// A value's text with LLDB's fallback warning dropped, should it ever
-/// come before a value (batch 13 saw it only before errors).
-pub(crate) fn clean_result(result: String) -> String {
+/// LLDB 18 repeats the command that the console already shows above the result.
+pub(crate) fn clean_result<'a>(result: &'a str, command: Option<&str>) -> &'a str {
+    let result = match (command, result.split_once('\n')) {
+        (Some(input), Some((first, rest)))
+            if first.trim_end_matches('\r').strip_prefix("(lldb) ") == Some(input) =>
+        {
+            rest
+        }
+        _ => result,
+    };
     match result.split_once('\n') {
-        Some((first, rest)) if is_fallback_warning(first) => rest.to_string(),
+        Some((first, rest)) if is_fallback_warning(first) => rest,
         _ => result,
     }
 }
@@ -320,10 +327,23 @@ mod tests {
         assert_eq!(clean_error("evaluate failed"), "evaluate failed");
         assert_eq!(clean_error("  "), "");
         assert_eq!(
-            clean_result("Expression evaluation in Rust not supported. Falling back to default language.\n28".into()),
+            clean_result("Expression evaluation in Rust not supported. Falling back to default language.\n28", None),
             "28"
         );
-        assert_eq!(clean_result("(int) $1 = 28".into()), "(int) $1 = 28");
+        assert_eq!(clean_result("(int) $1 = 28", None), "(int) $1 = 28");
+    }
+
+    #[test]
+    fn only_the_first_line_echoing_the_command_is_removed() {
+        let out = "(lldb) bt\r\n(lldb) bt\r\nframe #0\n";
+        assert_eq!(clean_result(out, Some("bt")), "(lldb) bt\r\nframe #0\n");
+        assert_eq!(clean_result(out, Some("bt 1")), out);
+        assert_eq!(clean_result(out, None), out);
+        assert_eq!(clean_result("frame #0\n", Some("bt")), "frame #0\n");
+        assert_eq!(
+            clean_result("(lldb) bad\nerror: bad\n", Some("bad")),
+            "error: bad\n"
+        );
     }
 
     #[test]
