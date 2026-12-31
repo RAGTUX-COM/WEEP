@@ -30,6 +30,19 @@ pub(crate) fn closest_byte(line: &LineLayout, x: Pixels) -> usize {
     byte
 }
 
+/// GPUI's x_for_index scans from the first glyph for each byte. Fill each
+/// byte once, in paint order, even where glyph indices repeat or go backwards.
+pub(crate) fn byte_positions(line: &LineLayout) -> Vec<Pixels> {
+    let mut positions = Vec::with_capacity(line.len + 1);
+    for glyph in line.runs.iter().flat_map(|run| run.glyphs.iter()) {
+        if glyph.index >= positions.len() {
+            positions.resize(glyph.index + 1, glyph.position.x);
+        }
+    }
+    positions.resize(line.len + 1, line.width);
+    positions
+}
+
 pub(crate) struct Row {
     pub bytes: Range<usize>,
     pub line_start: usize,
@@ -215,6 +228,32 @@ mod tests {
             }],
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn highlights_land_on_the_same_glyphs_as_the_caret() {
+        let check = |line: &LineLayout| {
+            let caret: Vec<_> = (0..=line.len).map(|byte| line.x_for_index(byte)).collect();
+            assert_eq!(byte_positions(line), caret);
+        };
+        check(&LineLayout::default());
+        let line = shaped("a果bc");
+        check(&line);
+        let mut glyphs = line.runs[0].glyphs.to_vec();
+        glyphs.swap(1, 2);
+        glyphs[3].index = glyphs[1].index;
+        check(&LineLayout {
+            len: line.len,
+            width: line.width,
+            runs: glyphs
+                .chunks(2)
+                .map(|run| gpui::ShapedRun {
+                    font_id: gpui::FontId(0),
+                    glyphs: gpui::ShapedGlyphs::from_vec(run.to_vec()),
+                })
+                .collect(),
+            ..Default::default()
+        });
     }
 
     #[test]

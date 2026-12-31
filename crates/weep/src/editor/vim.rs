@@ -1184,12 +1184,7 @@ pub(super) fn paint_jump_labels(
                 .filter(|(row, column, _)| *row == laid.row && laid.cols.contains(column))
             {
                 let at = column - laid.cols.start;
-                let x = |col: usize| {
-                    row_text_x
-                        + laid
-                            .shaped
-                            .x_for_index(laid.line.display_byte_for_char(col))
-                };
+                let x = |col| row_text_x + laid.x_for_index(laid.line.display_byte_for_char(col));
                 let (x0, x1) = (x(at), x(at + 1).max(x(at) + prepaint.space_width));
                 fill_cells(window, x0, x1, y, lh, theme.link);
                 let glyph = shape_glyph(

@@ -404,8 +404,8 @@ pub(super) fn paint_rename(
                 if *kind != BoxKind::Rename {
                     continue;
                 }
-                let x0 = row_text_x + laid.shaped.x_for_index(range.start);
-                let x1 = row_text_x + laid.shaped.x_for_index(range.end);
+                let x0 = row_text_x + laid.x_for_index(range.start);
+                let x1 = row_text_x + laid.x_for_index(range.end);
                 let x1 = if x1 <= x0 {
                     x0 + prepaint.space_width.min(px(2.))
                 } else {
