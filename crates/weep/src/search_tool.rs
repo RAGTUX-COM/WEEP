@@ -57,7 +57,7 @@ pub(crate) enum SearchToolEvent {
     OpenMatch(OpenMatch),
     /// Replace every match of the current query in the listed files.
     ReplaceAll {
-        query: GrepQuery,
+        query: Box<GrepQuery>,
         replacement: String,
         files: Arc<[FileMatches]>,
     },
@@ -517,7 +517,7 @@ impl SearchTool {
             return;
         };
         cx.emit(SearchToolEvent::ReplaceAll {
-            query,
+            query: Box::new(query),
             replacement: self.replace.read(cx).text().to_string(),
             files,
         });
