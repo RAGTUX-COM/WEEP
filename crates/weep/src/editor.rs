@@ -5700,6 +5700,17 @@ fn byte_of_col(line: &str, col: usize) -> usize {
         .unwrap_or(line.len())
 }
 
+fn chars_before_utf16(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            let before = units < utf16;
+            units += c.len_utf16();
+            before
+        })
+        .count()
+}
+
 impl EntityInputHandler for EditorView {
     fn text_for_range(
         &mut self,
@@ -5814,8 +5825,8 @@ impl EntityInputHandler for EditorView {
         let len = new_text.chars().count();
         self.marked = Some(start..start + len);
         if let Some(sel) = new_selected_range {
-            let a = start + new_text[..new_text.len().min(sel.start)].chars().count();
-            let e = start + new_text[..new_text.len().min(sel.end)].chars().count();
+            let a = start + chars_before_utf16(new_text, sel.start);
+            let e = start + chars_before_utf16(new_text, sel.end);
             self.go(cx, |c, b| c.select(b, a, e));
         }
         self.after_edit(cx);
@@ -10378,6 +10389,15 @@ fn line_step(language: Option<Language>) -> impl Fn(&str) -> weep_text::LineStep
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_composed_texts_range_is_in_utf16_units() {
+        assert_eq!(chars_before_utf16("´", 0), 0);
+        assert_eq!(chars_before_utf16("´", 1), 1);
+        assert_eq!(chars_before_utf16("にほん", 2), 2);
+        assert_eq!(chars_before_utf16("😀a", 2), 1);
+        assert_eq!(chars_before_utf16("´", 9), 1);
+    }
 
     #[test]
     fn the_status_badge_sits_in_the_middle_of_the_first_line() {

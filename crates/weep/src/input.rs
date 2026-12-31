@@ -395,16 +395,7 @@ impl TextInput {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8 = 0;
-        let mut utf16 = 0;
-        for ch in self.content.chars() {
-            if utf16 >= offset {
-                break;
-            }
-            utf16 += ch.len_utf16();
-            utf8 += ch.len_utf8();
-        }
-        utf8
+        byte_of_utf16(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -670,6 +661,19 @@ impl TextInput {
     }
 }
 
+fn byte_of_utf16(text: &str, offset: usize) -> usize {
+    let mut utf8 = 0;
+    let mut utf16 = 0;
+    for ch in text.chars() {
+        if utf16 >= offset {
+            break;
+        }
+        utf16 += ch.len_utf16();
+        utf8 += ch.len_utf8();
+    }
+    utf8
+}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -750,8 +754,10 @@ impl EntityInputHandler for TextInput {
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         self.selected_range = new_selected_range_utf16
             .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .map(|r| r.start + range.start..r.end + range.start)
+            .map(|r| {
+                range.start + byte_of_utf16(new_text, r.start)
+                    ..range.start + byte_of_utf16(new_text, r.end)
+            })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         cx.emit(InputEvent::Changed);
         cx.notify();
@@ -1266,7 +1272,15 @@ impl InputElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{masked_offset, scroll_to_show, unmasked_offset};
+    use super::{byte_of_utf16, masked_offset, scroll_to_show, unmasked_offset};
+
+    #[test]
+    fn a_utf16_offset_maps_to_a_char_boundary() {
+        assert_eq!(byte_of_utf16("´", 1), 2);
+        assert_eq!(byte_of_utf16("a´", 1), 1);
+        assert_eq!(byte_of_utf16("😀a", 2), 4);
+        assert_eq!(byte_of_utf16("´", 9), 2);
+    }
 
     #[test]
     fn a_masked_field_maps_offsets_by_chars() {
