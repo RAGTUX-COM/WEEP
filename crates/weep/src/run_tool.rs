@@ -560,10 +560,11 @@ impl RunView {
     /// change it). Command lines and fixes' rows have none. Only a row in
     /// view is read: each path in it is looked for on the disk.
     fn read_links(&mut self, ix: usize, row: &Row) {
+        let line = self.wraps.text(ix);
         let same = self
             .links
             .get(&ix)
-            .is_some_and(|(text, step, _)| *text == row.text && *step == row.step);
+            .is_some_and(|(text, step, _)| text == line && *step == row.step);
         if same {
             return;
         }
@@ -573,7 +574,7 @@ impl RunView {
         let plain = row.kind != RunLineKind::Command
             && row.fix.is_none()
             && row.note.is_none()
-            && row.text.len() <= MAX_LINKED;
+            && line.len() <= MAX_LINKED;
         let found = if plain {
             let bases = self.link_bases(row.step);
             let home = links::home_dir();
@@ -583,12 +584,12 @@ impl RunView {
                 is_file: &Resolver::disk,
                 forms: &self.link_forms,
             };
-            links::find_links(&row.text, &resolver)
+            links::find_links(line, &resolver)
         } else {
             Vec::new()
         };
         self.links
-            .insert(ix, (row.text.clone(), row.step, Rc::new(found)));
+            .insert(ix, (line.clone(), row.step, Rc::new(found)));
     }
 
     fn set_link_mods(&mut self, held: bool, cx: &mut Context<Self>) {
@@ -1303,10 +1304,12 @@ impl RunView {
 /// right-aligned verb plus the kept blank put `0.08s` at column 5 (a fixed
 /// indent of 5 would read the same in that one line: an estimate). An
 /// indent past half the row is dropped (estimate) so a row keeps room.
-/// One column per char, a tab included (estimate: the output seen had none).
+/// One column per char after expanding tabs.
 /// The tool lays out [`wrap_spans`], the same rows as parts of the line.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn wrap_hanging(text: &str, cols: usize) -> Vec<String> {
+    let expanded = expanded_output(text);
+    let text = expanded.as_deref().unwrap_or(text);
     let chars: Vec<char> = text.chars().collect();
     wrap_spans(text, cols)
         .into_iter()
@@ -1378,13 +1381,24 @@ fn block_starts(row: &Row) -> bool {
 /// line it shows after them, and those chars as bytes.
 type WrapSpan = (usize, Range<usize>, Range<usize>);
 
-/// How rows wrap at a number of columns: `None` for one that fits. A run's
-/// output may be hundreds of thousands of lines, or one of many megabytes,
-/// and every frame needs each one's height.
+/// A native tab at a fractional glyph advance can disappear. Measure, link
+/// and draw the same expanded text, keeping the process output untouched.
+pub(crate) fn expanded_output(text: &str) -> Option<SharedString> {
+    text.contains('\t')
+        .then(|| crate::editor::expanded_text(text).into())
+}
+
+struct LineLayout {
+    text: SharedString,
+    spans: Vec<WrapSpan>,
+}
+
+/// Keep only the source for lines that need neither expansion nor wrapping.
+/// A run may print hundreds of thousands of them.
 #[derive(Default)]
 struct Wraps {
     cols: usize,
-    rows: Vec<(SharedString, Option<Rc<Vec<WrapSpan>>>)>,
+    rows: Vec<(SharedString, Option<Box<LineLayout>>)>,
 }
 
 impl Wraps {
@@ -1405,7 +1419,7 @@ impl Wraps {
             if same {
                 continue;
             }
-            let entry = (row.text.clone(), Self::spans(row, cols));
+            let entry = (row.text.clone(), Self::layout(row, cols));
             match self.rows.get_mut(ix) {
                 Some(at) => *at = entry,
                 None => self.rows.push(entry),
@@ -1413,14 +1427,21 @@ impl Wraps {
         }
     }
 
-    fn spans(row: &Row, cols: usize) -> Option<Rc<Vec<WrapSpan>>> {
+    fn layout(row: &Row, cols: usize) -> Option<Box<LineLayout>> {
+        let expanded = expanded_output(&row.text);
+        let text = expanded.as_ref().unwrap_or(&row.text);
         let whole = row.kind == RunLineKind::Command || row.fix.is_some();
         // A text has no more chars than bytes.
-        if whole || row.text.len() <= cols || row.text.chars().count() <= cols {
-            return None;
+        if whole || text.len() <= cols || text.chars().count() <= cols {
+            return expanded.map(|text| {
+                Box::new(LineLayout {
+                    text,
+                    spans: Vec::new(),
+                })
+            });
         }
         let mut at = 0;
-        let mut rest = row.text.char_indices().map(|(byte, _)| byte);
+        let mut rest = text.char_indices().map(|(byte, _)| byte);
         let mut next = rest.next();
         // The spans follow one another: the text is walked once.
         let mut byte = |to: usize| {
@@ -1428,24 +1449,33 @@ impl Wraps {
                 next = rest.next();
                 at += 1;
             }
-            next.unwrap_or(row.text.len())
+            next.unwrap_or(text.len())
         };
-        let spans = wrap_spans(&row.text, cols)
+        let spans = wrap_spans(text, cols)
             .into_iter()
             .map(|(pad, span)| {
                 let bytes = byte(span.start)..byte(span.end);
                 (pad, span, bytes)
             })
             .collect();
-        Some(Rc::new(spans))
+        Some(Box::new(LineLayout {
+            text: text.clone(),
+            spans,
+        }))
+    }
+
+    fn text(&self, ix: usize) -> &SharedString {
+        let (source, layout) = &self.rows[ix];
+        layout.as_ref().map_or(source, |l| &l.text)
+    }
+
+    fn spans(&self, ix: usize) -> &[WrapSpan] {
+        self.rows[ix].1.as_ref().map_or(&[], |l| &l.spans)
     }
 
     /// The lines row `ix` takes.
     fn lines(&self, ix: usize) -> usize {
-        self.rows
-            .get(ix)
-            .and_then(|(_, spans)| spans.as_ref())
-            .map_or(1, |spans| spans.len())
+        self.spans(ix).len().max(1)
     }
 
     /// The `lines` of row `ix`, wrapped where it does not fit.
@@ -1458,15 +1488,15 @@ impl Wraps {
             span,
             note: row.note,
         };
-        let spans = self.rows.get(ix).and_then(|(_, spans)| spans.as_ref());
-        let Some(spans) = spans else {
-            let chars = row.text.chars().count();
-            return vec![piece(row.text.clone(), 0, 0..chars)];
-        };
+        let text = self.text(ix);
+        let spans = self.spans(ix);
+        if spans.is_empty() {
+            return vec![piece(text.clone(), 0, 0..text.chars().count())];
+        }
         spans[lines.start.min(spans.len())..lines.end.min(spans.len())]
             .iter()
             .map(|(pad, span, bytes)| {
-                let text = format!("{}{}", " ".repeat(*pad), &row.text[bytes.clone()]);
+                let text = format!("{}{}", " ".repeat(*pad), &text[bytes.clone()]);
                 piece(text.into(), *pad, span.clone())
             })
             .collect()
@@ -2281,6 +2311,38 @@ mod tests {
             .map(|p| p.text.to_string())
             .collect();
         assert_eq!(shown, wrap_hanging(line, 12));
+    }
+
+    #[test]
+    fn output_tabs_align_before_wrapping_and_leave_the_original_line_intact() {
+        let mut row = Row {
+            kind: RunLineKind::Stdout,
+            text: "FAIL\tgeo\t1s".into(),
+            fix: None,
+            step: 0,
+            note: None,
+        };
+        let mut wraps = Wraps::default();
+        let mut shown = |row: &Row, cols| {
+            wraps.read(std::slice::from_ref(row), Some(cols));
+            wraps
+                .pieces(0, row, 0..wraps.lines(0))
+                .into_iter()
+                .map(|p| p.text.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&row, 80), ["FAIL    geo 1s"]);
+        assert_eq!(shown(&row, 10), ["FAIL    ", "geo 1s"]);
+        assert_eq!(row.text.as_str(), "FAIL\tgeo\t1s");
+        row.text = "α\tb".into();
+        assert_eq!(shown(&row, 10), ["α   b"]);
+        row.text = "no tabs".into();
+        assert_eq!(shown(&row, 10), ["no tabs"]);
+        row.text = "abc\tpath".into();
+        assert_eq!(shown(&row, 10), ["abc path"]);
+        row.text = "FAIL\tsrc/main.rs:3".into();
+        assert_eq!(shown(&row, 12), ["FAIL    ", "src/main.rs:", "3"]);
+        assert_eq!(wraps.text(0).find("src/"), Some(8));
     }
 
     #[test]

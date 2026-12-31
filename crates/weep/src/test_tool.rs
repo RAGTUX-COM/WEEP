@@ -47,7 +47,7 @@ use crate::assets::icon;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
 use crate::menu::MenuEntry;
-use crate::run_tool::{link_parts, next_start, wrap_spans};
+use crate::run_tool::{expanded_output, link_parts, next_start, wrap_spans};
 use crate::rust_tools::{ToolEvent, ToolShell};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
@@ -1262,7 +1262,7 @@ impl TestTool {
                 .map(|_| (ASKING.to_string(), OutKind::Dim))
                 .into_iter()
                 .chain(node_output(&self.tree, id))
-                .map(|(text, kind)| (text.into(), kind))
+                .map(|(text, kind)| (expanded_output(&text).unwrap_or_else(|| text.into()), kind))
                 .collect(),
             _ => {
                 let mut lines: Vec<(SharedString, OutKind)> = Vec::new();
@@ -1273,7 +1273,7 @@ impl TestTool {
                         (_, true) => OutKind::Error,
                         (_, false) => OutKind::Plain,
                     };
-                    lines.push((text.clone(), kind));
+                    lines.push((expanded_output(text).unwrap_or_else(|| text.clone()), kind));
                 }
                 if let Some(error) = &self.error {
                     lines.push((format!("Could not start: {error}").into(), OutKind::Error));
