@@ -195,11 +195,9 @@ fn is_fallback_warning(line: &str) -> bool {
     line.starts_with("Expression evaluation in ") && line.contains("Falling back to")
 }
 
-/// An evaluation's error as one line: LLDB's language notes dropped,
-/// then the first line left with its
-/// `error: <user expression 0>:1:7: ` prefix dropped (the source excerpt
-/// after it goes too). "use of undeclared identifier 'total'" for
-/// lldb-dap's six lines on `total` in a frame without it.
+/// The first diagnostic without LLDB's language notes, severity or
+/// `<user expression 0>:1:7:` prefix. If LLDB only sent language notes,
+/// keep the original message with surrounding whitespace removed.
 pub fn clean_error(message: &str) -> String {
     let line = message
         .lines()

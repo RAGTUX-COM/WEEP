@@ -28,10 +28,7 @@
 //! result opens another tab), and its cross asks first
 //! ([`PendingEvent::AskClose`], answered by `workspace/grid_edits.rs`).
 //!
-//! Fleet has no such tool. The words, the icon, the panel and the tab
-//! strip are WEEP's own (estimates, `docs/fleet-probe.md`). The strip uses
-//! panel tab sizes and the file tree's wash. The log uses the Run tool's
-//! font and line height.
+//! Fleet has no such tool. See `docs/fleet-probe.md` for WEEP's estimates.
 
 use crate::actions::QueryOutputCopy;
 use crate::assets::icon;
