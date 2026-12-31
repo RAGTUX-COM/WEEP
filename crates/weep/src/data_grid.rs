@@ -49,15 +49,14 @@
 //!   answers `Export` alone, for a host that only pages.
 //!
 //! The view is `Focusable`; its key context is `DataGrid`, where the
-//! `weep/grid/*` actions are bound (`keymap.rs`, `bind_keys_once` for
-//! their default chords).
+//! `weep/grid/*` actions are bound.
 //!
 //! The tui skin draws the same grid on character cells: a column is its
 //! characters and a cell either side, the line between columns runs
 //! through the centre of the right one, the selection and the current cell
 //! are filled cells, and scrolling lands on whole cells.
 
-use crate::actions::{Find, NextOccurrence, PopupDown, PopupUp, PrevOccurrence};
+use crate::actions::{Cancel, Find, NextOccurrence, PopupDown, PopupUp, PrevOccurrence};
 use crate::actions::{
     GridAddRow, GridCopy, GridCopyAsMarkdown, GridCopyAsSqlInserts, GridDeleteRows, GridEditCell,
     GridExport, GridExportCsv, GridExportJson, GridExportMarkdown, GridExportSqlInserts,
@@ -472,11 +471,7 @@ fn bind_keys_once(cx: &mut App) {
         key("f2", Box::new(GridEditCell)),
         key("secondary-alt-n", Box::new(GridSetNull)),
         key("secondary-alt-d", Box::new(GridSetDefault)),
-        key("alt-insert", Box::new(GridAddRow)),
-        key("secondary-delete", Box::new(GridDeleteRows)),
-        key("secondary-backspace", Box::new(GridDeleteRows)),
         key("secondary-alt-z", Box::new(GridRevert)),
-        key("secondary-enter", Box::new(GridSubmit)),
     ];
     cx.bind_keys(keys.into_iter().flatten());
 }
@@ -799,6 +794,19 @@ impl DataGrid {
         cx.notify();
     }
 
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if self.close_find(cx) {
+            return;
+        }
+        let cell = Selection::at(self.selection.head);
+        if self.selection == cell {
+            cx.propagate();
+            return;
+        }
+        self.selection = cell;
+        cx.notify();
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         if self.edit.as_ref().is_some_and(|e| e.editor.is_some()) {
@@ -833,18 +841,6 @@ impl DataGrid {
             ("end", true) => Move::Last,
             ("pageup", false) => Move::PageUp(page),
             ("pagedown", false) => Move::PageDown(page),
-            ("escape", false) => {
-                // Back to the current cell alone.
-                let head = self.selection.head;
-                if self.close_find(cx) {
-                    cx.stop_propagation();
-                } else if self.selection != Selection::at(head) {
-                    self.selection = Selection::at(head);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-                return;
-            }
             _ => return,
         };
         cx.stop_propagation();
@@ -2191,7 +2187,7 @@ impl DataGrid {
             |id: &'static str,
              glyph: &'static str,
              path: &'static str,
-             title: &'static str,
+             action: &'static str,
              enabled: bool,
              on: bool,
              act: fn(&mut DataGrid, &mut Window, &mut Context<DataGrid>)| {
@@ -2233,7 +2229,7 @@ impl DataGrid {
                         },
                     )
                 })
-                .tooltip(Tooltip::text(title))
+                .tooltip(Tooltip::action(action))
                 .into_any_element()
             };
         if let Err(why) = &edit.target {
@@ -2294,7 +2290,7 @@ impl DataGrid {
             "grid-add-row",
             "+row",
             "expui/general/add",
-            "Add Row (Alt+Insert)",
+            "weep/grid/add-row",
             !busy,
             false,
             |this, window, cx| this.add_row(&GridAddRow, window, cx),
@@ -2303,7 +2299,7 @@ impl DataGrid {
             "grid-delete-rows",
             "-row",
             "expui/general/delete",
-            "Delete Rows",
+            "weep/grid/delete-rows",
             !busy && !self.grid.is_empty(),
             false,
             |this, window, cx| this.delete_rows(&GridDeleteRows, window, cx),
@@ -2312,7 +2308,7 @@ impl DataGrid {
             "grid-revert-all",
             "revert",
             "expui/general/undo",
-            "Revert All Changes",
+            "weep/grid/revert-all",
             !busy && pending > 0,
             false,
             |this, window, cx| this.revert_all(&GridRevertAll, window, cx),
@@ -2321,7 +2317,7 @@ impl DataGrid {
             "grid-preview",
             "sql",
             "expui/general/show",
-            "Preview the Statements",
+            "weep/grid/preview",
             pending > 0,
             edit.preview,
             |this, window, cx| this.preview(&GridPreview, window, cx),
@@ -2336,7 +2332,7 @@ impl DataGrid {
                 font_size: geo.font_size,
             };
             let submit = skin::button("grid-submit", "Submit", enabled, theme, cell)
-                .tooltip(Tooltip::text("Submit the Changes (Ctrl+Enter)"));
+                .tooltip(Tooltip::action("weep/grid/submit"));
             let submit = match enabled {
                 true => {
                     let entity = entity.clone();
@@ -2359,7 +2355,7 @@ impl DataGrid {
                 "grid-submit",
                 "",
                 "weep/check",
-                "Submit the Changes (Ctrl+Enter)",
+                "weep/grid/submit",
                 enabled,
                 false,
                 |this, window, cx| this.submit(&GridSubmit, window, cx),
@@ -2377,7 +2373,7 @@ impl DataGrid {
                 true => theme.text_primary,
                 false => theme.text_disabled,
             })
-            .tooltip(Tooltip::text("Submit the Changes (Ctrl+Enter)"))
+            .tooltip(Tooltip::action("weep/grid/submit"))
             .h(px(GRID_FOOTER_BUTTON * m.zoom))
             .px(px(GRID_FOOTER_PAD * m.zoom))
             .rounded(px(m.md_layout_radius))
@@ -2946,6 +2942,7 @@ impl Render for DataGrid {
             .key_context("DataGrid")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::select_row))

@@ -1156,7 +1156,7 @@ pub const SECTIONS: &[Section] = &[
                         "Run the whole file when the caret is in no statement",
                         "weep.database.runFileOutsideStatement",
                         "false",
-                        "Run (Ctrl+Enter) with the caret on a blank line between statements runs every statement of the file, up to the first error",
+                        "With the caret on a blank line between statements, Run executes the whole file up to the first error",
                     ),
                     check(
                         "Show column names before INSERT values",

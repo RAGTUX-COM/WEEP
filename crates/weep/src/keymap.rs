@@ -774,7 +774,7 @@ action_table! {
     "comment-line" => CommentLine, EDITOR;
     "join-lines" => JoinLines, EDITOR;
     "complete-statement" => CompleteStatement, EDITOR;
-    "cancel" => Cancel, EDITOR + DIFF_TEXT;
+    "cancel" => Cancel, EDITOR + DIFF_TEXT + DATA_GRID;
 }
 
 /// Ids that are plain key names rather than commands; the Goto panel's
@@ -1525,6 +1525,7 @@ fn mac_chord(chord: &str) -> String {
         "escape" | "esc" => "⎋".to_string(),
         "tab" => "⇥".to_string(),
         "space" => "Space".to_string(),
+        "insert" => "Insert".to_string(),
         "up" => "↑".to_string(),
         "down" => "↓".to_string(),
         "left" => "←".to_string(),
@@ -1880,6 +1881,16 @@ mod tests {
             push(maximize.into(), "weep/maximize-editor".into());
             // Fleet's own keymap's, in a SQL file's editor: every preset.
             push(ret.to_string(), "weep/database/run".to_string());
+            push(ret.into(), "weep/grid/submit".into());
+            push("alt-insert".into(), "weep/grid/add-row".into());
+            let modifier = if platform == Platform::Mac {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            for key in ["delete", "backspace"] {
+                push(format!("{modifier}-{key}"), "weep/grid/delete-rows".into());
+            }
             // The bookmarks' digits, in the bundled keymap where Fleet's
             // leaves the chord free: not Ctrl+Shift+7 (`comment-line`) and
             // 0 (`zoom-in`), Ctrl+0 (`reset-zoom`) and 9 (the breakpoint's
@@ -2156,6 +2167,55 @@ mod tests {
             return;
         };
         assert_eq!(intellij_own_bindings(&text), intellij_own_expected(true));
+    }
+
+    #[test]
+    fn escape_reaches_the_grid_before_the_workspace() {
+        let grid = &["Workspace", "GridPage", "DataGrid"];
+        for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+            let first = |stack: &[&str]| heard(platform, None, r#"{"keymap":[]}"#, "escape", stack);
+            assert_eq!(first(grid).as_deref(), Some("cancel"));
+            assert_eq!(first(&["Workspace"]).as_deref(), Some("focus-editor"));
+        }
+    }
+
+    #[test]
+    fn grid_buttons_use_the_shortcuts_heard_in_the_grid() {
+        let grid = &["Workspace", "GridPage", "DataGrid"];
+        let map = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        for (platform, submit, add, delete) in [
+            (Platform::Mac, "⌘↩", "⌥Insert", "⌘⌦"),
+            (Platform::Windows, "Ctrl+Enter", "Alt+Insert", "Ctrl+Delete"),
+            (Platform::Linux, "Ctrl+Enter", "Alt+Insert", "Ctrl+Delete"),
+        ] {
+            let keys = map.resolved(platform);
+            for (action, hint) in [
+                ("weep/grid/submit", submit),
+                ("weep/grid/add-row", add),
+                ("weep/grid/delete-rows", delete),
+            ] {
+                let binding = keys.iter().find(|r| r.action == action).unwrap();
+                assert_eq!(presentable_on(&binding.chord, platform), hint);
+                let first = heard(platform, None, r#"{"keymap":[]}"#, &binding.keystroke, grid);
+                assert_eq!(first.as_deref(), Some(action));
+                assert_eq!(contexts_of(action), ["DataGrid"]);
+            }
+        }
+    }
+
+    #[test]
+    fn grid_hints_follow_removal_and_reassignment() {
+        let submit = "weep/grid/submit";
+        let mut keys = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        assert!(Hints::from_keymap(&keys).get(submit).is_some());
+        let remove = r#"{"keymap": [
+            {"mac": "cmd-return", "key": "ctrl-return", "action": "-weep/grid/submit"}
+        ]}"#;
+        keys.merge(Keymap::parse(remove).unwrap());
+        assert_eq!(Hints::from_keymap(&keys).get(submit), None);
+        let reassign = r#"{"keymap": [{"key": "f8", "action": "weep/grid/submit"}]}"#;
+        keys.merge(Keymap::parse(reassign).unwrap());
+        assert_eq!(Hints::from_keymap(&keys).get(submit), Some("F8"));
     }
 
     #[test]

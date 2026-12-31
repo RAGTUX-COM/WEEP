@@ -404,6 +404,25 @@
       "action": "weep/database/run"
     },
     {
+      "mac": "cmd-return",
+      "key": "ctrl-return",
+      "action": "weep/grid/submit"
+    },
+    {
+      "key": "alt-insert",
+      "action": "weep/grid/add-row"
+    },
+    {
+      "mac": "cmd-delete",
+      "key": "ctrl-delete",
+      "action": "weep/grid/delete-rows"
+    },
+    {
+      "mac": "cmd-backspace",
+      "key": "ctrl-backspace",
+      "action": "weep/grid/delete-rows"
+    },
+    {
       "mac": "alt-cmd-numpadenter",
       "key": "ctrl-alt-return",
       "action": "editor/insert-new-line-above"
