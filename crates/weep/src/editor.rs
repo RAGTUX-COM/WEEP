@@ -4833,7 +4833,7 @@ impl EditorView {
         }
         if self.problem_tooltip_shown && self.problem_card.bounds().contains(&position) {
             self.hover_task = None;
-        } else if !self.quick_fixes_open() {
+        } else if !self.quick_fixes_open() && !crate::tooltip::menu_shown(cx) {
             self.hover_problem(position, cx);
             self.smart_track_pointer(position, cx);
         }

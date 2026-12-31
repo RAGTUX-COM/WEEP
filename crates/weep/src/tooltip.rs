@@ -287,6 +287,10 @@ pub struct MenuShown(pub bool);
 
 impl gpui::Global for MenuShown {}
 
+pub(crate) fn menu_shown(cx: &App) -> bool {
+    cx.try_global::<MenuShown>().is_some_and(|menu| menu.0)
+}
+
 fn path_parts(path: &str, separator: char) -> (String, Vec<std::ops::Range<usize>>) {
     let mut label = String::with_capacity(path.len());
     let mut ranges = Vec::new();
@@ -319,8 +323,7 @@ fn path_label(path: &str, theme: &Theme) -> gpui::StyledText {
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !matches!(self.layout, Layout::Menu) && cx.try_global::<MenuShown>().is_some_and(|m| m.0)
-        {
+        if !matches!(self.layout, Layout::Menu) && menu_shown(cx) {
             return div().into_any_element();
         }
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
