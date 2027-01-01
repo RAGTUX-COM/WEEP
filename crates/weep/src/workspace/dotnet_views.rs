@@ -315,23 +315,12 @@ impl Workspace {
     /// `line` (0-based).
     fn open_generated(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
         self.record_history(cx);
-        self.open_path(path.clone(), false, cx);
-        if let Some(doc) = self
-            .documents
-            .iter()
-            .find(|d| d.read(cx).path.as_deref() == Some(path.as_path()))
-            .cloned()
-        {
-            doc.update(cx, |d, cx| d.hold_read_only(cx));
+        if let Some(editor) = self.edit_path(&path, cx) {
+            editor.update(cx, |e, cx| {
+                e.document.update(cx, |d, cx| d.hold_read_only(cx));
+                e.goto(line, 0, cx);
+            });
         }
-        let editor = self
-            .active_editor()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-            .cloned();
-        if let Some(editor) = editor {
-            editor.update(cx, |e, cx| e.goto(line, 0, cx));
-        }
-        self.focus_active_editor(cx);
     }
 
     /// No `ilspycmd`: said with its install line and the link that

@@ -309,6 +309,11 @@
       "action": "hide-all-panels"
     },
     {
+      "mac": "cmd-shift-f12",
+      "key": "ctrl-shift-f12",
+      "action": "weep/maximize-editor"
+    },
+    {
       "mac": "cmd-left",
       "action": "home"
     },
@@ -397,6 +402,25 @@
       "mac": "cmd-return",
       "key": "ctrl-return",
       "action": "weep/database/run"
+    },
+    {
+      "mac": "cmd-return",
+      "key": "ctrl-return",
+      "action": "weep/grid/submit"
+    },
+    {
+      "key": "alt-insert",
+      "action": "weep/grid/add-row"
+    },
+    {
+      "mac": "cmd-delete",
+      "key": "ctrl-delete",
+      "action": "weep/grid/delete-rows"
+    },
+    {
+      "mac": "cmd-backspace",
+      "key": "ctrl-backspace",
+      "action": "weep/grid/delete-rows"
     },
     {
       "mac": "alt-cmd-numpadenter",

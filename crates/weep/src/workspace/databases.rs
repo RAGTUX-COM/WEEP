@@ -336,18 +336,10 @@ pub fn tested_words(
     result: &Result<(weep_db::ServerInfo, Duration), String>,
 ) -> (String, String) {
     match result {
-        Ok((server, took)) => {
-            let mut what = format!("{} {}", server.product, server.version)
-                .trim()
-                .to_string();
-            if let Some(link) = server.link() {
-                what = format!("{what} ({link})");
-            }
-            (
-                format!("Connected to {name}"),
-                format!("{what}, answered in {:.1} ms", took.as_secs_f64() * 1000.),
-            )
-        }
+        Ok((server, took)) => (
+            format!("Connected to {name}"),
+            crate::connection_form::server_reply(server, *took),
+        ),
         Err(error) => (format!("Cannot connect to {name}"), error.clone()),
     }
 }
@@ -859,8 +851,7 @@ impl Workspace {
                 doc.check_file(cx);
             });
         }
-        self.open_path(path, false, cx);
-        self.focus_active_editor(cx);
+        self.edit_path(&path, cx);
     }
 
     /// `weep/database/reveal`: the object named at the active SQL file's
@@ -982,8 +973,7 @@ impl Workspace {
                 .update(cx, |store, cx| store.reload_now(cx));
             self.files_changed(cx);
         }
-        self.open_path(path, false, cx);
-        self.focus_active_editor(cx);
+        self.edit_path(&path, cx);
     }
 }
 

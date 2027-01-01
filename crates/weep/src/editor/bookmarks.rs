@@ -40,10 +40,7 @@ pub(super) enum Spot {
     Icon,
 }
 
-/// The bookmark's place on a row: the fold column unless something shows
-/// there (a chevron, a run icon put after the numbers), else the icon spot
-/// unless a breakpoint, a run icon, a gutter mark or the breakpoint hint is
-/// there; `None` when both are taken.
+/// A bookmark prefers the fold column, then the line number. Hide it when both are taken.
 pub(super) fn spot(fold_taken: bool, icon_taken: bool) -> Option<Spot> {
     if !fold_taken {
         Some(Spot::Fold)
@@ -161,10 +158,7 @@ impl EditorView {
     pub(super) fn bookmark_in_fold_column(&mut self, row: usize, cx: &App) -> bool {
         let chevron = self.options.foldings
             && (self.map.fold_at_head(row).is_some() || self.document.update_folds(cx, row));
-        let run_after = self.options.run_after_numbers
-            && self.options.run_in_gutter
-            && self.run_rows(cx).iter().any(|(r, _)| *r == row);
-        !chevron && !run_after && self.bookmark_rows(cx).contains(&row)
+        !chevron && self.bookmark_rows(cx).contains(&row)
     }
 
     /// A hover spot over each bookmark in the fold column, saying its

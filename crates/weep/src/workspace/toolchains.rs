@@ -808,11 +808,9 @@ impl Workspace {
         });
         match weep_settings::workspace::prepare_edit(&self.root, empty) {
             Ok((path, at)) => {
-                self.open_path(path, false, cx);
-                if let (Some(at), Some(editor)) = (at, self.active_editor().cloned()) {
+                if let (Some(editor), Some(at)) = (self.edit_path(&path, cx), at) {
                     editor.update(cx, |e, cx| e.select_range(at..at, cx));
                 }
-                self.focus_active_editor(cx);
             }
             Err(e) => self.notify_error("Cannot open the workspace settings", format!("{e:#}"), cx),
         }
@@ -998,11 +996,9 @@ impl Workspace {
     fn edit_toolchains_setting(&mut self, cx: &mut Context<Self>) {
         match setting::prepare_workspace_edit(&self.root) {
             Ok((path, at)) => {
-                self.open_path(path, false, cx);
-                if let (Some(at), Some(editor)) = (at, self.active_editor().cloned()) {
+                if let (Some(editor), Some(at)) = (self.edit_path(&path, cx), at) {
                     editor.update(cx, |e, cx| e.select_range(at..at, cx));
                 }
-                self.focus_active_editor(cx);
             }
             Err(e) => self.notify_error("Cannot open the workspace settings", format!("{e:#}"), cx),
         }
@@ -1014,8 +1010,7 @@ impl Workspace {
     /// brackets. A file without the key gets it as an edit in the editor,
     /// not on disk: nothing is saved that the user did not save.
     fn edit_toolchain_list(&mut self, key: &'static str, cx: &mut Context<Self>) {
-        self.open_own_file(settings::settings_file(cx), "{\n}\n", cx);
-        let Some(editor) = self.active_editor().cloned() else {
+        let Some(editor) = self.open_own_file(settings::settings_file(cx), "{\n}\n", cx) else {
             return;
         };
         let text = editor.read(cx).document.read(cx).buffer.text();
@@ -1029,7 +1024,6 @@ impl Workspace {
         if let Some(at) = caret {
             editor.update(cx, |e, cx| e.select_range(at..at, cx));
         }
-        self.focus_active_editor(cx);
     }
 
     /// A row was chosen: written to the workspace's settings, applied, the

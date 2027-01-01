@@ -1,20 +1,22 @@
-//! A single-line text field: the text area of Fleet's `inputField`, used by
-//! the find and replace bar and the popups. It owns the text, a selection and
+//! A text field, single-line unless its owner opts into wrapping and
+//! paragraphs. It owns the text, a selection and
 //! the platform's text input (IME, dead keys); the container paints the frame
 //! (`inputField.border.*`, the focus ring) around it, since in the find bar
 //! the frame spans the buttons too.
+
+mod multiline;
 
 use crate::skin::{Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     actions, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, ContentMask,
     Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style,
-    TextAlign, TextRun, UTF16Selection, Window,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, Window,
 };
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 use weep_settings::CaretShape;
 
 actions!(
@@ -41,6 +43,7 @@ actions!(
         InputPaste,
         InputSubmit,
         InputSubmitBack,
+        InputLineBreak,
         InputCancel,
         InputTab,
         InputBackTab,
@@ -51,7 +54,7 @@ actions!(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputEvent {
     Changed,
-    /// Enter (`shift` for Shift+Enter).
+    /// Ctrl+Enter (Command+Enter on macOS), also Enter or Shift+Enter on one line.
     Submit {
         shift: bool,
     },
@@ -62,28 +65,58 @@ pub enum InputEvent {
     },
 }
 
-pub fn bind_keys(cx: &mut App) {
+fn submit_keys() -> [KeyBinding; 5] {
+    let single = Some("Input && !Multiline");
+    let multi = Some("Multiline");
+    let chord = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    [
+        KeyBinding::new("enter", InputSubmit, single),
+        KeyBinding::new("shift-enter", InputSubmitBack, single),
+        KeyBinding::new("enter", InputLineBreak, multi),
+        KeyBinding::new("shift-enter", InputLineBreak, multi),
+        KeyBinding::new(chord, InputSubmit, Some("Input && !TextSearchPopup")),
+    ]
+}
+
+fn field_keys() -> impl IntoIterator<Item = KeyBinding> {
     let ctx = Some("Input");
-    cx.bind_keys([
+    let single = Some("Input && !Multiline");
+    [
         KeyBinding::new("left", InputLeft, ctx),
         KeyBinding::new("right", InputRight, ctx),
         KeyBinding::new("shift-left", InputSelectLeft, ctx),
         KeyBinding::new("shift-right", InputSelectRight, ctx),
-        KeyBinding::new("home", InputHome, ctx),
-        KeyBinding::new("end", InputEnd, ctx),
-        KeyBinding::new("shift-home", InputSelectHome, ctx),
-        KeyBinding::new("shift-end", InputSelectEnd, ctx),
+        KeyBinding::new("home", InputHome, single),
+        KeyBinding::new("end", InputEnd, single),
+        KeyBinding::new("shift-home", InputSelectHome, single),
+        KeyBinding::new("shift-end", InputSelectEnd, single),
         KeyBinding::new("backspace", InputBackspace, ctx),
         KeyBinding::new("shift-backspace", InputBackspace, ctx),
         KeyBinding::new("delete", InputDelete, ctx),
         KeyBinding::new("ctrl-insert", InputCopy, ctx),
         KeyBinding::new("shift-insert", InputPaste, ctx),
-        KeyBinding::new("enter", InputSubmit, ctx),
-        KeyBinding::new("shift-enter", InputSubmitBack, ctx),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "shift-delete",
+            InputCut,
+            Some("Input && (!RunPopup || InputSelection)"),
+        ),
         KeyBinding::new("escape", InputCancel, ctx),
         KeyBinding::new("tab", InputTab, ctx),
         KeyBinding::new("shift-tab", InputBackTab, ctx),
-    ]);
+    ]
+}
+
+pub fn bind_keys(cx: &mut App) {
+    let ctx = Some("Input");
+    let single = Some("Input && !Multiline");
+    cx.bind_keys(submit_keys());
+    multiline::bind_keys(cx);
+    cx.bind_keys(field_keys());
     // The platform's own text-field chords: Option moves by words and Command
     // to the line's ends and the clipboard on macOS, Ctrl elsewhere.
     if cfg!(target_os = "macos") {
@@ -92,17 +125,15 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("alt-right", InputWordRight, ctx),
             KeyBinding::new("alt-shift-left", InputSelectWordLeft, ctx),
             KeyBinding::new("alt-shift-right", InputSelectWordRight, ctx),
-            KeyBinding::new("cmd-left", InputHome, ctx),
-            KeyBinding::new("cmd-right", InputEnd, ctx),
-            KeyBinding::new("cmd-shift-left", InputSelectHome, ctx),
-            KeyBinding::new("cmd-shift-right", InputSelectEnd, ctx),
+            KeyBinding::new("cmd-left", InputHome, single),
+            KeyBinding::new("cmd-right", InputEnd, single),
+            KeyBinding::new("cmd-shift-left", InputSelectHome, single),
+            KeyBinding::new("cmd-shift-right", InputSelectEnd, single),
             KeyBinding::new("alt-backspace", InputDeleteWordBackward, ctx),
             KeyBinding::new("cmd-a", InputSelectAll, ctx),
             KeyBinding::new("cmd-c", InputCopy, ctx),
             KeyBinding::new("cmd-x", InputCut, ctx),
             KeyBinding::new("cmd-v", InputPaste, ctx),
-            // The commit field's placeholder: "press ⌘Enter to commit".
-            KeyBinding::new("cmd-enter", InputSubmit, ctx),
         ]);
     } else {
         cx.bind_keys([
@@ -115,17 +146,23 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-c", InputCopy, ctx),
             KeyBinding::new("ctrl-x", InputCut, ctx),
             KeyBinding::new("ctrl-v", InputPaste, ctx),
-            // The commit field's placeholder: "press Ctrl+Enter to commit"
-            // (the chord reached no field and committed nothing; M10 walkthrough).
-            KeyBinding::new("ctrl-enter", InputSubmit, ctx),
         ]);
     }
+}
+
+/// At a soft wrap the same byte ends one row and starts the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WrapSide {
+    PreviousRow,
+    #[default]
+    NextRow,
 }
 
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: String,
     placeholder: SharedString,
+    short_hints: Vec<SharedString>,
     /// Byte offsets into `content`.
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -135,6 +172,7 @@ pub struct TextInput {
     /// How far the text is shifted left to keep the caret in the field
     /// (a path longer than the prompt's field shows its end, as Fleet's).
     scroll_x: f32,
+    multiline: Option<Box<multiline::Multiline>>,
     is_selecting: bool,
     /// Paint with the editor's monospace face (the search tool's fields) or the UI face.
     pub mono: bool,
@@ -188,18 +226,68 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// The message's row pitch scales with the UI font (18 px at 110%).
+pub fn multiline_line_height(m: &Metrics) -> f32 {
+    (m.ui_font_size * 16. / 13.).round().max(1.)
+}
+
+fn field_text(text: &str, multiline: bool) -> Cow<'_, str> {
+    if !text.contains('\r') && (multiline || !text.contains('\n')) {
+        return Cow::Borrowed(text);
+    }
+    let separator = if multiline { "\n" } else { " " };
+    Cow::Owned(
+        text.replace("\r\n", separator)
+            .replace(['\r', '\n'], separator),
+    )
+}
+
+fn replace_content(
+    content: &mut String,
+    range: Range<usize>,
+    text: &str,
+    multiline: bool,
+) -> Range<usize> {
+    let inserted = field_text(text, multiline);
+    let at = range.start;
+    content.replace_range(range, &inserted);
+    at..at + inserted.len()
+}
+
+fn utf16_offset(text: &str, offset: usize) -> usize {
+    let mut bytes = 0;
+    let mut units = 0;
+    for ch in text.chars() {
+        if units >= offset {
+            break;
+        }
+        units += ch.len_utf16();
+        bytes += ch.len_utf8();
+    }
+    bytes
+}
+
+// The IME describes its selection in the original UTF-16 text. Each CRLF
+// becomes one byte in either kind of field, before the next character.
+fn marked_offset(text: &str, units: usize) -> usize {
+    let prefix = &text[..utf16_offset(text, units)];
+    prefix.len() - prefix.matches("\r\n").count()
+}
+
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         TextInput {
             focus_handle: cx.focus_handle(),
             content: String::new(),
             placeholder: placeholder.into(),
+            short_hints: Vec::new(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
             last_layout: None,
             last_bounds: None,
             scroll_x: 0.,
+            multiline: None,
             is_selecting: false,
             mono: false,
             tui_prompt: true,
@@ -208,6 +296,13 @@ impl TextInput {
             pass_tab: false,
             vim: None,
             color: None,
+        }
+    }
+
+    fn content_changed(&mut self) {
+        self.last_layout = None;
+        if let Some(state) = self.multiline.as_mut() {
+            state.invalidate(&self.content);
         }
     }
 
@@ -263,7 +358,8 @@ impl TextInput {
     /// with the selection it opens on), without an event.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.vim = None;
-        self.content = text.to_string();
+        self.content = field_text(text, self.is_multiline()).into_owned();
+        self.content_changed();
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
@@ -272,11 +368,17 @@ impl TextInput {
 
     /// Replaces the text with the caret at its end and nothing selected.
     pub fn set_text_at_end(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.content = text.to_string();
+        self.content = field_text(text, self.is_multiline()).into_owned();
+        self.content_changed();
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
         cx.notify();
+    }
+
+    pub fn short_hints(mut self, hints: impl IntoIterator<Item = SharedString>) -> Self {
+        self.short_hints = hints.into_iter().collect();
+        self
     }
 
     pub fn set_placeholder(
@@ -285,21 +387,21 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.placeholder = placeholder.into();
+        self.short_hints.clear();
         cx.notify();
     }
 
     /// Selects a byte range of the text (the tree's rename selects the stem).
     pub fn select_range(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
-        let len = self.content.len();
-        self.selected_range = range.start.min(len)..range.end.min(len);
+        let start = self.content.floor_char_boundary(range.start);
+        self.selected_range = start..self.content.floor_char_boundary(range.end.max(start));
         self.selection_reversed = false;
+        self.reset_motion();
         cx.notify();
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.selected_range = 0..self.content.len();
-        self.selection_reversed = false;
-        cx.notify();
+        self.select_range(0..self.content.len(), cx);
     }
 
     /// The text painted in `color`, or the theme's input text for none.
@@ -323,12 +425,14 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.reset_motion();
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         cx.notify();
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.reset_motion();
         if self.selection_reversed {
             self.selected_range.start = offset;
         } else {
@@ -395,16 +499,7 @@ impl TextInput {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8 = 0;
-        let mut utf16 = 0;
-        for ch in self.content.chars() {
-            if utf16 >= offset {
-                break;
-            }
-            utf16 += ch.len_utf16();
-            utf8 += ch.len_utf8();
-        }
-        utf8
+        utf16_offset(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -428,15 +523,26 @@ impl TextInput {
         self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+    fn index_for_mouse_position(&self, position: Point<Pixels>) -> (usize, WrapSide) {
         if self.content.is_empty() {
-            return 0;
+            return (0, WrapSide::NextRow);
+        }
+        if let Some(state) = self.multiline.as_deref().filter(|_| !self.masked) {
+            return state
+                .hit(position)
+                .unwrap_or((self.cursor_offset(), WrapSide::NextRow));
         }
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
-            return 0;
+            return (0, WrapSide::NextRow);
         };
-        self.unshown(line.closest_index_for_x(position.x - bounds.left()))
+        (
+            self.unshown(crate::text_rows::closest_byte(
+                line,
+                position.x - bounds.left(),
+            )),
+            WrapSide::NextRow,
+        )
     }
 
     // ---- actions --------------------------------------------------------
@@ -565,7 +671,6 @@ impl TextInput {
     }
     fn paste(&mut self, _: &InputPaste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = text.replace("\r\n", "\n").replace('\n', " ");
             self.replace_text_in_range(None, &text, window, cx);
         }
     }
@@ -574,6 +679,9 @@ impl TextInput {
     }
     fn submit_back(&mut self, _: &InputSubmitBack, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(InputEvent::Submit { shift: true });
+    }
+    fn line_break(&mut self, _: &InputLineBreak, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(None, "\n", window, cx);
     }
     fn cancel(&mut self, _: &InputCancel, _: &mut Window, cx: &mut Context<Self>) {
         // Vim mode (`weep.vim.fields`): the first Escape is normal mode, the
@@ -621,7 +729,8 @@ impl TextInput {
             self.vim = None;
         }
         if text != self.content {
-            self.content = text;
+            self.content = field_text(&text, self.is_multiline()).into_owned();
+            self.content_changed();
             cx.emit(InputEvent::Changed);
         }
         let byte = self.byte_of_char(at);
@@ -647,26 +756,69 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        self.ensure_rows(window, cx);
         self.is_selecting = true;
-        let at = self.index_for_mouse_position(event.position);
-        if event.click_count >= 2 {
+        if self.is_multiline() && event.click_count == 2 {
+            let at = self.index_for_mouse_position(event.position).0;
+            self.select_range(weep_markdown::select::word_at(&self.content, at), cx);
+        } else if event.click_count >= 2 {
             self.select_all(cx);
-        } else if event.modifiers.shift {
+        } else {
+            self.move_to_point(event.position, event.modifiers.shift, cx);
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.finish_selection(cx);
+    }
+
+    fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        if self.is_selecting && self.is_multiline() {
+            cx.notify();
+        }
+        self.is_selecting = false;
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_selecting {
+            return;
+        }
+        // The release may have happened outside the window.
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.finish_selection(cx);
+        }
+        self.ensure_rows(window, cx);
+        self.move_to_point(event.position, true, cx);
+    }
+
+    fn move_to_point(&mut self, position: Point<Pixels>, select: bool, cx: &mut Context<Self>) {
+        let (at, wrap_side) = self.index_for_mouse_position(position);
+        if select {
             self.select_to(at, cx);
         } else {
             self.move_to(at, cx);
         }
-    }
-
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
-    }
-
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting {
-            let at = self.index_for_mouse_position(event.position);
-            self.select_to(at, cx);
+        if let Some(state) = self.multiline.as_mut() {
+            state.wrap_side = wrap_side;
         }
+    }
+
+    fn replace(&mut self, range_utf16: Option<Range<usize>>, text: &str) -> Range<usize> {
+        let range = range_utf16
+            .as_ref()
+            .map(|r| self.range_from_utf16(r))
+            .or(self.marked_range.take())
+            .unwrap_or(self.selected_range.clone());
+        let multiline = self.is_multiline();
+        let inserted = replace_content(&mut self.content, range, text, multiline);
+        self.content_changed();
+        self.selection_reversed = false;
+        inserted
     }
 }
 
@@ -716,17 +868,8 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        self.content =
-            self.content[..range.start].to_owned() + new_text + &self.content[range.end..];
-        let at = range.start + new_text.len();
+        let at = self.replace(range_utf16, new_text).end;
         self.selected_range = at..at;
-        self.selection_reversed = false;
-        self.marked_range = None;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -739,20 +882,12 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        self.content =
-            self.content[..range.start].to_owned() + new_text + &self.content[range.end..];
-        self.marked_range =
-            (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
+        let marked = self.replace(range_utf16, new_text);
+        let at = |i| marked.start + marked_offset(new_text, i);
         self.selected_range = new_selected_range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .map(|r| r.start + range.start..r.end + range.start)
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+            .map(|r| at(r.start)..at(r.end))
+            .unwrap_or(marked.end..marked.end);
+        self.marked_range = (!marked.is_empty()).then_some(marked);
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -761,11 +896,15 @@ impl EntityInputHandler for TextInput {
         &mut self,
         range_utf16: Range<usize>,
         bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let layout = self.last_layout.as_ref()?;
+        self.ensure_rows(window, cx);
         let range = self.range_from_utf16(&range_utf16);
+        if let Some(state) = self.multiline.as_deref().filter(|_| !self.masked) {
+            return state.bounds_for_range(range);
+        }
+        let layout = self.last_layout.as_ref()?;
         Some(Bounds::from_corners(
             point(
                 bounds.left() + layout.x_for_index(self.shown(range.start)),
@@ -781,9 +920,13 @@ impl EntityInputHandler for TextInput {
     fn character_index_for_point(
         &mut self,
         point: Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.is_multiline() {
+            self.ensure_rows(window, cx);
+            return Some(self.offset_to_utf16(self.index_for_mouse_position(point).0));
+        }
         let bounds = self.last_bounds?;
         let layout = self.last_layout.as_ref()?;
         let index = layout.index_for_x(point.x - bounds.left())?;
@@ -791,10 +934,22 @@ impl EntityInputHandler for TextInput {
     }
 }
 
+fn field_context(multiline: bool, selected: bool) -> gpui::KeyContext {
+    let mut context = gpui::KeyContext::default();
+    context.add("Input");
+    if multiline {
+        context.add("Multiline");
+    }
+    if selected {
+        context.add("InputSelection");
+    }
+    context
+}
+
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .key_context("Input")
+            .key_context(field_context(self.is_multiline(), self.has_selection()))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::vim_key_down))
             .on_action(cx.listener(Self::left))
@@ -818,6 +973,11 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::submit_back))
+            .when(self.is_multiline(), |field| {
+                field
+                    .on_action(cx.listener(Self::line_break))
+                    .on_action(cx.listener(Self::move_row))
+            })
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::back_tab))
@@ -826,7 +986,11 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .size_full()
-            .child(InputElement { input: cx.entity() })
+            .child(if self.is_multiline() {
+                self.multiline_element(cx).into_any_element()
+            } else {
+                InputElement { input: cx.entity() }.into_any_element()
+            })
     }
 }
 
@@ -880,6 +1044,89 @@ struct TuiPaint {
     mark: Option<ShapedLine>,
 }
 
+impl TextInput {
+    fn display(
+        &self,
+        window: &Window,
+        cx: &App,
+        width: Pixels,
+    ) -> (SharedString, TextRun, f32, Option<Cell>) {
+        let theme = cx.global::<Theme>();
+        let m = cx.global::<Metrics>();
+        let placeholder = self.content.is_empty();
+        let mut text: SharedString = if placeholder && self.placeholder.contains(['\n', '\r']) {
+            field_text(&self.placeholder, false).into_owned().into()
+        } else if placeholder {
+            self.placeholder.clone()
+        } else if self.masked {
+            MASK.to_string().repeat(self.content.chars().count()).into()
+        } else {
+            self.content.clone().into()
+        };
+        let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
+        let font_size = match tui {
+            Some(cell) => cell.font_size,
+            None if self.mono => m.ui_font_size,
+            None => f32::from(window.rem_size()),
+        };
+        let mono = self.mono || tui.is_some();
+        let font = if mono {
+            gpui::font(theme.mono_font.clone())
+        } else {
+            theme.ui_font.clone()
+        };
+        let color = if placeholder {
+            theme.input_hint
+        } else {
+            self.color.unwrap_or(theme.input_text)
+        };
+        let mut run = TextRun {
+            len: text.len(),
+            font,
+            color,
+            background_color: None,
+            underline: self.marked_range.as_ref().map(|_| gpui::UnderlineStyle {
+                thickness: px(1.),
+                color: Some(theme.input_text),
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        if placeholder && tui.is_none() && !text.is_empty() {
+            let size = px(font_size);
+            let room = width.max(px(0.));
+            for next in self.short_hints.iter().map(Some).chain([None]) {
+                let line = window.text_system().shape_line(
+                    text.clone(),
+                    size,
+                    std::slice::from_ref(&run),
+                    None,
+                );
+                if line.width <= room {
+                    break;
+                }
+                text = match next {
+                    Some(hint) => hint.clone(),
+                    None => {
+                        let mut wrapper = cx.text_system().line_wrapper(run.font.clone(), size);
+                        wrapper
+                            .truncate_line(
+                                text,
+                                room,
+                                "…",
+                                std::slice::from_ref(&run),
+                                gpui::TruncateFrom::End,
+                            )
+                            .0
+                    }
+                };
+                run.len = text.len();
+            }
+        }
+        (text, run, font_size, tui)
+    }
+}
+
 impl Element for InputElement {
     type RequestLayoutState = ();
     type PrepaintState = InputPrepaint;
@@ -917,46 +1164,9 @@ impl Element for InputElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let input = self.input.read(cx);
+        let (text, run, font_size, tui) = input.display(window, cx, bounds.size.width);
+        let font = run.font.clone();
         let placeholder = input.content.is_empty();
-        let text: SharedString = if placeholder {
-            input.placeholder.clone()
-        } else if input.masked {
-            MASK.to_string()
-                .repeat(input.content.chars().count())
-                .into()
-        } else {
-            input.content.clone().into()
-        };
-        let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
-        let font_size = tui.map(|c| c.font_size).unwrap_or(m.ui_font_size);
-        let font = Font {
-            family: if input.mono || tui.is_some() {
-                theme.mono_font.clone()
-            } else {
-                theme.ui_font.clone()
-            },
-            features: FontFeatures::default(),
-            fallbacks: None,
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
-        };
-        let color = if placeholder {
-            theme.input_hint
-        } else {
-            input.color.unwrap_or(theme.input_text)
-        };
-        let run = TextRun {
-            len: text.len(),
-            font: font.clone(),
-            color,
-            background_color: None,
-            underline: input.marked_range.as_ref().map(|_| gpui::UnderlineStyle {
-                thickness: px(1.),
-                color: Some(theme.input_text),
-                wavy: false,
-            }),
-            strikethrough: None,
-        };
         let line = window
             .text_system()
             .shape_line(text, px(font_size), &[run], None);
@@ -1266,7 +1476,144 @@ impl InputElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{masked_offset, scroll_to_show, unmasked_offset};
+    use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn editing_keys_stay_in_the_focused_field() {
+        use crate::actions::{DeleteFile, RunDeleteConfiguration};
+        use gpui::{KeyContext, Keymap, Keystroke};
+        use std::any::TypeId;
+
+        let mut keys = Vec::from_iter(field_keys());
+        keys.extend(submit_keys());
+        keys.extend([
+            KeyBinding::new("shift-delete", DeleteFile, Some("Workspace")),
+            KeyBinding::new("shift-delete", RunDeleteConfiguration, Some("Popup")),
+        ]);
+        let keymap = Keymap::new(keys);
+        let tree = ["Workspace", "FileTree"].map(|s| KeyContext::parse(s).unwrap());
+        let action = |stack: &[KeyContext], chord: &'static str| {
+            let typed = [Keystroke::parse(chord).unwrap()];
+            let (matches, _) = keymap.bindings_for_input(&typed, stack);
+            matches[0].action().as_any().type_id()
+        };
+        assert_eq!(action(&tree, "shift-delete"), TypeId::of::<DeleteFile>());
+        let mut run = [
+            KeyContext::parse("Workspace").unwrap(),
+            KeyContext::parse("Popup RunPopup").unwrap(),
+            field_context(false, false),
+        ];
+        assert_eq!(
+            action(&run, "shift-delete"),
+            TypeId::of::<RunDeleteConfiguration>()
+        );
+        run[2] = field_context(false, true);
+        assert_eq!(action(&run, "shift-delete"), TypeId::of::<InputCut>());
+        for (field, enter) in [
+            ("Input", TypeId::of::<InputSubmit>()),
+            ("Input Multiline", TypeId::of::<InputLineBreak>()),
+        ] {
+            let mut stack = tree.to_vec();
+            stack.push(KeyContext::parse(field).unwrap());
+            for (key, expected) in [
+                ("enter", enter),
+                ("ctrl-insert", TypeId::of::<InputCopy>()),
+                ("shift-insert", TypeId::of::<InputPaste>()),
+                ("shift-delete", TypeId::of::<InputCut>()),
+                ("delete", TypeId::of::<InputDelete>()),
+                ("backspace", TypeId::of::<InputBackspace>()),
+                ("shift-backspace", TypeId::of::<InputBackspace>()),
+                ("escape", TypeId::of::<InputCancel>()),
+                ("tab", TypeId::of::<InputTab>()),
+                ("shift-tab", TypeId::of::<InputBackTab>()),
+            ] {
+                assert_eq!(action(&stack, key), expected, "{field} {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn multiline_keeps_paragraphs_and_single_line_flattens_them() {
+        let text = "Тема\r\n\r\nA🙂\rB\n";
+        assert_eq!(field_text(text, true), "Тема\n\nA🙂\nB\n");
+        assert_eq!(field_text(text, false), "Тема  A🙂 B ");
+        assert_eq!(utf16_offset("🙂Я", 2), 4);
+        assert_eq!(utf16_offset("🙂Я", 3), 6);
+    }
+
+    #[test]
+    fn editing_across_a_paragraph_keeps_the_caret_on_a_byte_boundary() {
+        let mut content = String::from("Я🙂!");
+        let added = replace_content(&mut content, 2..6, "\r\n\r\nOK", true);
+        assert_eq!(content, "Я\n\nOK!");
+        assert_eq!(added, 2..6);
+        assert_eq!(replace_content(&mut content, 2..4, "", true), 2..2);
+        assert_eq!(content, "ЯOK!");
+        assert_eq!(replace_content(&mut content, 2..2, "\n", true), 2..3);
+        assert_eq!(content, "Я\nOK!");
+    }
+
+    #[test]
+    fn ime_selection_uses_utf16_positions_before_crlf_normalization() {
+        let text = "Я\r\n🙂\r\nZ";
+        let normalized = field_text(text, true);
+        let offsets = |a, b| marked_offset(text, a)..marked_offset(text, b);
+        assert_eq!(&normalized[offsets(3, 5)], "🙂");
+        assert_eq!(&normalized[offsets(5, 7)], "\n");
+        assert_eq!(&normalized[offsets(7, 8)], "Z");
+        assert_eq!(marked_offset(text, usize::MAX), normalized.len());
+    }
+
+    #[test]
+    fn multiline_submits_only_on_the_platform_chord() {
+        let action = |context, key| {
+            let context = gpui::KeyContext::parse(context).unwrap();
+            let matching = submit_keys()
+                .into_iter()
+                .filter(|binding| {
+                    binding
+                        .predicate()
+                        .unwrap()
+                        .eval(std::slice::from_ref(&context))
+                        && binding.match_keystrokes(&[gpui::Keystroke::parse(key).unwrap()])
+                            == Some(false)
+                })
+                .map(|binding| binding.action().as_any().type_id())
+                .collect::<Vec<_>>();
+            assert_eq!(matching.len(), 1);
+            matching[0]
+        };
+        use std::any::TypeId;
+        let chord = if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        };
+        for key in ["enter", "shift-enter"] {
+            assert_eq!(
+                action("Input Multiline", key),
+                TypeId::of::<InputLineBreak>()
+            );
+        }
+        assert_eq!(
+            action("Input Multiline", chord),
+            TypeId::of::<InputSubmit>()
+        );
+        assert_eq!(action("Input", chord), TypeId::of::<InputSubmit>());
+        let search =
+            ["Popup Goto TextSearchPopup", "Input"].map(|c| gpui::KeyContext::parse(c).unwrap());
+        let keys = [gpui::Keystroke::parse(chord).unwrap()];
+        assert!(!submit_keys().iter().any(|binding| {
+            binding.predicate().unwrap().eval(&search)
+                && binding.match_keystrokes(&keys) == Some(false)
+        }));
+        assert_eq!(action("Input", "enter"), TypeId::of::<InputSubmit>());
+        assert_eq!(
+            action("Input", "shift-enter"),
+            TypeId::of::<InputSubmitBack>()
+        );
+    }
 
     #[test]
     fn a_masked_field_maps_offsets_by_chars() {

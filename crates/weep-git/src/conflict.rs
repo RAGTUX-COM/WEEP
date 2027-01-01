@@ -1058,7 +1058,7 @@ pub fn sanitize_branch_name(name: &str) -> String {
 
 /// The line of a checkout's report that says where HEAD went ("Switched
 /// to branch 'feature'"); the report lists the changed files before it.
-fn switched(report: &str) -> String {
+pub(crate) fn switched(report: &str) -> String {
     report
         .lines()
         .find(|l| l.starts_with("Switched"))
@@ -1416,7 +1416,10 @@ impl Repo {
 
     /// The merge, rebase, cherry-pick or revert that stopped half way.
     pub fn operation(&self) -> Option<Operation> {
-        let dir = self.git_dir()?;
+        Self::operation_in(&self.git_dir()?)
+    }
+
+    fn operation_in(dir: &Path) -> Option<Operation> {
         if dir.join("rebase-merge").is_dir() || dir.join("rebase-apply").is_dir() {
             Some(Operation::Rebase)
         } else if dir.join("MERGE_HEAD").is_file() {
@@ -1428,6 +1431,17 @@ impl Repo {
         } else {
             None
         }
+    }
+
+    pub(crate) fn check_no_operation(&self) -> Result<()> {
+        let dir = self.git_dir().context("Cannot locate the Git directory")?;
+        if Self::operation_in(&dir).is_some()
+            || dir.join("sequencer").try_exists()?
+            || dir.join("BISECT_START").try_exists()?
+        {
+            anyhow::bail!("Finish the current Git operation first");
+        }
+        Ok(())
     }
 
     /// One line of git's answer, trimmed; None when git fails or says nothing.
@@ -1569,31 +1583,93 @@ impl Repo {
         if out.trim() != name {
             return Err(invalid());
         }
+        // Packed refs can differ by case even on Windows. The next update
+        // writes a loose ref, where the two spellings name the same file.
+        #[cfg(windows)]
+        {
+            let full = format!("refs/heads/{name}");
+            // Git's --ignore-case only folds ASCII.
+            let pattern = if name.is_ascii() { &full } else { "refs/heads" };
+            let refs = git(
+                &self.root,
+                &[
+                    "for-each-ref",
+                    "--ignore-case",
+                    "--format=%(refname:lstrip=2)",
+                    pattern,
+                ],
+            )?;
+            let folded = name.to_lowercase();
+            if let Some(other) = String::from_utf8_lossy(&refs)
+                .lines()
+                .find(|&other| other != name && other.to_lowercase() == folded)
+            {
+                anyhow::bail!("'{name}' differs from local branch '{other}' only by case");
+            }
+        }
         Ok(())
     }
 
     /// Whether a local branch of this name exists.
     pub fn branch_exists(&self, name: &str) -> bool {
-        let full = format!("refs/heads/{name}");
-        git(&self.root, &["show-ref", "--verify", "--quiet", &full]).is_ok()
+        self.branch_commit(name).is_ok()
     }
 
     /// "Create New Branch...": a branch of this name at HEAD, checked out
-    /// (`git checkout -b`), with git's own report ("Switched to a new
+    /// (`git switch -c`), with git's own report ("Switched to a new
     /// branch 'f'"). The name is checked first.
     pub fn create_branch(&self, name: &str) -> Result<String> {
         self.check_branch_name(name)?;
-        git_report(&self.root, &["checkout", "-b", name, "--"])
+        self.switch_branch(&["-c", name])
+    }
+
+    pub(crate) fn switch_branch(&self, args: &[&str]) -> Result<String> {
+        let mut command = vec!["switch", "--no-overwrite-ignore"];
+        command.extend_from_slice(args);
+        git_report(&self.root, &command)
             .map(|report| switched(&report))
             .map_err(sentence)
     }
 
-    /// `git checkout <branch>` with git's report ("Switched to branch
-    /// 'feature'"); a remote branch's short name makes its local one.
+    /// A short name may name a unique remote branch. Never let git
+    /// reinterpret a missing branch as a file to restore or a tag to detach at.
     pub fn checkout_report(&self, branch: &str) -> Result<String> {
-        git_report(&self.root, &["checkout", branch])
-            .map(|report| switched(&report))
+        self.check_branch_name(branch)?;
+        self.switch_branch(&["--", branch])
+    }
+
+    /// The local branch selected in the menu must still exist.
+    pub fn checkout_local(&self, branch: &str) -> Result<String> {
+        self.check_branch_name(branch)?;
+        self.switch_branch(&["--no-guess", "--", branch])
+    }
+
+    /// Reuse a local branch only if it tracks the selected remote branch.
+    pub fn checkout_remote(&self, remote: &crate::RemoteBranch) -> Result<String> {
+        let name = remote.local_name();
+        let target = format!("refs/remotes/{}", remote.resolved_name());
+        let resolve = |reference: &str| {
+            git(
+                &self.root,
+                &["rev-parse", "--verify", "--symbolic-full-name", reference],
+            )
+            .map(|out| String::from_utf8_lossy(&out).trim().to_string())
             .map_err(sentence)
+        };
+        if resolve(&format!("refs/remotes/{}", remote.name))? != target {
+            anyhow::bail!("'{}' has changed. Reopen the branch menu.", remote.name);
+        }
+        if self.branch_exists(name) {
+            if resolve(&format!("{name}@{{u}}")).as_deref().ok() != Some(target.as_str()) {
+                anyhow::bail!(
+                    "Local branch '{name}' already exists and does not track '{}'",
+                    remote.resolved_name()
+                );
+            }
+            return self.checkout_local(name);
+        }
+        self.check_branch_name(name)?;
+        self.switch_branch(&["-c", name, "--track", "--", &target])
     }
 
     /// The remote branches' short names (`origin/main`), for the branch

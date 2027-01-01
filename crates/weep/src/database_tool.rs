@@ -20,11 +20,10 @@
 //! right click and the `weep/database/*` actions act on the selected row
 //! ([`verbs`], tested).
 //!
-//! Fleet has no such tool. The rows are the file tree's (its pitch, inset,
-//! indent and washes), the header the Breakpoints tool's, the empty tool
-//! Fleet's; the words, the icons and the panel are WEEP's own, estimates
-//! (`docs/fleet-probe.md`). DataGrip's explorer gave the behaviour only:
-//! groups with counts, a column's type and default beside its name.
+//! Fleet has no database explorer. WEEP uses the Files row height and
+//! half its indent to leave room for column types (`docs/fleet-probe.md`).
+
+mod start;
 
 use crate::actions::{DatabaseCopyConnection, DatabaseOpenConnections, DatabasePasteConnections};
 use crate::assets::icon;
@@ -32,8 +31,8 @@ use crate::database_store::{
     Busy, ConnectionId, ConnectionInfo, ConnectionState, DatabaseStore, Scope, StoreEvent,
 };
 use crate::debug_tool::section_title;
-use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
+use crate::label::fitted;
 use crate::menu::MenuEntry;
 use crate::rust_tools::{ToolEvent, ToolShell};
 use crate::scrollbar::scrollbar;
@@ -42,8 +41,8 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, uniform_list, AnyElement, App, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    SharedString, Subscription, UniformListScrollHandle, Window,
+    EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Render, SharedString,
+    Subscription, UniformListScrollHandle, Window,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -177,6 +176,17 @@ impl Node {
     pub fn is_table(&self) -> bool {
         matches!(self.path.last(), Some(Step::Table(_)))
     }
+
+    fn open_data(&self) -> Option<DatabaseToolEvent> {
+        let Step::Table(table) = self.path.last()? else {
+            return None;
+        };
+        Some(DatabaseToolEvent::OpenTable {
+            connection: self.connection.clone(),
+            schema: self.schema()?.to_owned(),
+            table: table.clone(),
+        })
+    }
 }
 
 /// What a row shows before its label.
@@ -189,6 +199,8 @@ pub enum Mark {
     Table,
     View,
     Column,
+    PrimaryColumn,
+    ForeignColumn,
     Key,
     ForeignKey,
     Index,
@@ -210,6 +222,7 @@ impl Mark {
             Mark::Table => ("weep/table", "⌸"),
             Mark::View => ("expui/general/show", "◫"),
             Mark::Column => ("weep/column", "▪"),
+            Mark::PrimaryColumn | Mark::ForeignColumn => ("weep/key", "▪"),
             Mark::Key => ("weep/key", "*"),
             Mark::ForeignKey => ("weep/key", "→"),
             Mark::Index => ("expui/toolwindows/find", "≡"),
@@ -316,13 +329,12 @@ pub struct Row {
     pub label: String,
     /// The secondary text after the label.
     pub note: String,
+    brief: Option<String>,
     pub tone: Tone,
     /// What Copy Name copies, where the row has a name.
     pub name: Option<String>,
     /// The button at a connection row's end.
     pub quick: Option<Verb>,
-    /// The row's tooltip where its note says less than the whole (a
-    /// connection's encryption and tunnel in full).
     pub tip: Option<String>,
 }
 
@@ -336,6 +348,7 @@ impl Row {
             name: Some(label.clone()),
             label,
             note: String::new(),
+            brief: None,
             tone: Tone::Normal,
             quick: None,
             tip: None,
@@ -345,6 +358,31 @@ impl Row {
     fn note(mut self, note: impl Into<String>) -> Row {
         self.note = note.into();
         self
+    }
+
+    fn caption(&self) -> &str {
+        self.brief.as_deref().unwrap_or(&self.note)
+    }
+
+    fn tooltip(&self) -> Option<String> {
+        let detail = if let Some(tip) = &self.tip {
+            tip.clone()
+        } else if self.tone == Tone::Error
+            || self.name.is_some()
+            || self.note.chars().count() > LONG_NOTE
+        {
+            format!("{} {}", self.label, self.note)
+                .trim_end()
+                .to_owned()
+        } else {
+            return None;
+        };
+        Some(match (self.tone, self.quick) {
+            (Tone::Error, _) => detail,
+            (_, Some(Verb::Connect)) => format!("{detail} · Disconnected"),
+            (_, Some(Verb::Disconnect)) => format!("{detail} · Connected"),
+            _ => detail,
+        })
     }
 
     fn nameless(mut self) -> Row {
@@ -376,9 +414,6 @@ fn said(parent: &Node, text: &str) -> Row {
         .dim(true)
 }
 
-/// How an open connection reaches its server, as its row says it in
-/// short: `TLS`, `SSH` or `TLS, SSH` (the tooltip has the version and the
-/// host, [`connection_tip`]).
 fn short_link(info: &ConnectionInfo) -> Option<String> {
     let server = info.server.as_ref()?;
     let parts: Vec<&str> = [
@@ -391,48 +426,75 @@ fn short_link(info: &ConnectionInfo) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// A connected row's tooltip where its note shortens how it is reached:
-/// the name, the server and the whole link (`TLS 1.3, SSH bastion`).
-pub fn connection_tip(info: &ConnectionInfo) -> Option<String> {
-    if info.state != ConnectionState::Connected {
-        return None;
-    }
-    let server = info.server.as_ref()?;
-    let link = server.link()?;
-    let what = format!("{} {}", server.product, server.version)
-        .trim()
-        .to_string();
-    Some(format!("{}: {what}, {link}", info.name))
-}
-
-/// A connection row's note: what the connection is, or what went wrong.
-pub fn connection_note(info: &ConnectionInfo) -> (String, Tone) {
-    let server = || match &info.server {
+fn connection_row(info: &ConnectionInfo) -> Row {
+    let mut row = Row::new(Node::connection(&info.id), Mark::Connection, &info.name);
+    row.quick = Some(quick_verb(info));
+    let live = info.state == ConnectionState::Connected;
+    let driver = info.driver.name();
+    let server = match &info.server {
         Some(server) if !server.product.is_empty() => {
             format!("{} {}", server.product, server.version)
                 .trim()
-                .to_string()
+                .to_owned()
         }
-        _ => info.driver.name().to_string(),
+        _ => driver.to_owned(),
     };
-    // How the open connection reaches its server, in short: `TLS`, `SSH`
-    // (the panel is narrow; the tooltip says it whole).
-    let link = || {
-        short_link(info)
-            .map(|link| format!(", {link}"))
-            .unwrap_or_default()
-    };
-    match &info.state {
-        ConnectionState::Failed(message) => (first_line(message), Tone::Error),
-        ConnectionState::Connecting => ("connecting…".to_string(), Tone::Normal),
-        ConnectionState::Connected => match (info.busy, &info.read_error) {
-            (Busy::Reading, _) => (format!("{}{}, reading…", server(), link()), Tone::Normal),
-            (Busy::Running, _) => (format!("{}{}, running…", server(), link()), Tone::Normal),
-            (Busy::Idle, Some(error)) => (first_line(error), Tone::Error),
-            (Busy::Idle, None) => (format!("{}{}", server(), link()), Tone::Normal),
-        },
-        ConnectionState::Disconnected => (server(), Tone::Normal),
+    if live {
+        if let Some(link) = info.server.as_ref().and_then(|s| s.link()) {
+            row.tip = Some(format!("{}: {server}, {link}", info.name));
+        }
     }
+    let failure = match &info.state {
+        ConnectionState::Connecting => return row.note("connecting…"),
+        ConnectionState::Failed(message) => Some(message),
+        ConnectionState::Connected if info.busy == Busy::Idle => info.read_error.as_ref(),
+        _ => None,
+    };
+    if let Some(message) = failure {
+        row.tone = Tone::Error;
+        row.note = first_line(message);
+        if let Some(tip) = &mut row.tip {
+            *tip = format!("{} · {tip}", row.note);
+        }
+        return row;
+    }
+    row.note = server;
+    if live {
+        if let Some(link) = short_link(info) {
+            row.note.push_str(", ");
+            row.note.push_str(&link);
+            row.brief = Some(link);
+        }
+        let activity = match info.busy {
+            Busy::Reading => Some("reading…"),
+            Busy::Running => Some("running…"),
+            Busy::Idle => None,
+        };
+        if let Some(activity) = activity {
+            row.note.push_str(", ");
+            row.note.push_str(activity);
+            row.brief = Some(activity.into());
+        }
+    }
+    if row.brief.is_none() {
+        let named = info
+            .name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|part| part.eq_ignore_ascii_case(driver));
+        if named {
+            row.brief = Some(String::new());
+            if let Some(version) = row
+                .note
+                .strip_prefix(driver)
+                .filter(|v| v.is_empty() || v.starts_with(' '))
+            {
+                row.tip = Some(format!("{}{version}", info.name));
+            }
+        } else if row.note != driver {
+            row.brief = Some(driver.to_owned());
+        }
+    }
+    row
 }
 
 fn first_line(text: &str) -> String {
@@ -576,7 +638,49 @@ fn ordered(catalog: &Catalog) -> Vec<&Schema> {
     user.into_iter().chain(system).collect()
 }
 
-fn table_rows(rows: &mut Vec<Row>, at: &Node, table: &Table, open: &BTreeSet<Node>) {
+fn column_row(node: Node, table: &Table, column: &Column, driver: &Driver) -> Row {
+    let primary = table
+        .primary_key()
+        .is_some_and(|key| key.columns.contains(&column.name));
+    let foreign = table
+        .foreign_keys
+        .iter()
+        .find(|key| key.columns.contains(&column.name));
+    let mark = if primary {
+        Mark::PrimaryColumn
+    } else if foreign.is_some() {
+        Mark::ForeignColumn
+    } else {
+        Mark::Column
+    };
+    let mut row = Row::new(node, mark, &column.name).note(column_note(column));
+    let kind = column.type_name.as_str();
+    if let (Driver::Postgresql, Some(size)) = (driver, kind.strip_prefix("character varying")) {
+        row.brief = Some(format!("varchar{size}"));
+    } else if !kind.is_empty() && row.note != kind {
+        row.brief = Some(kind.to_owned());
+    }
+    if primary || foreign.is_some() {
+        let mut tip = format!("{} {}", column.name, row.note);
+        if primary {
+            tip.push_str(" · Primary key");
+        }
+        if let Some(key) = foreign {
+            let (label, note) = foreign_key_texts(key);
+            tip.push_str(&format!(" · Foreign key {label} {note}"));
+        }
+        row.tip = Some(tip);
+    }
+    row
+}
+
+fn table_rows(
+    rows: &mut Vec<Row>,
+    at: &Node,
+    table: &Table,
+    driver: &Driver,
+    open: &BTreeSet<Node>,
+) {
     for part in Part::ALL {
         let count = part_len(table, part);
         if count == 0 {
@@ -595,10 +699,7 @@ fn table_rows(rows: &mut Vec<Row>, at: &Node, table: &Table, open: &BTreeSet<Nod
         for ix in 0..count {
             let item = node.child(Step::Item(ix));
             rows.push(match part {
-                Part::Columns => {
-                    let column = &table.columns[ix];
-                    Row::new(item, Mark::Column, &column.name).note(column_note(column))
-                }
+                Part::Columns => column_row(item, table, &table.columns[ix], driver),
                 Part::Keys => {
                     let key = &table.keys[ix];
                     let (label, note) = key_texts(key);
@@ -683,7 +784,7 @@ fn schema_rows(
             let is_open = row.is_open();
             rows.push(row);
             if is_open {
-                table_rows(rows, &node, table, open);
+                table_rows(rows, &node, table, &info.driver, open);
             }
         }
     }
@@ -729,14 +830,8 @@ fn schema_rows(
 pub fn tree_rows(connections: &[ConnectionInfo], open: &BTreeSet<Node>) -> Vec<Row> {
     let mut rows = Vec::new();
     for info in connections {
-        let node = Node::connection(&info.id);
-        let (note, tone) = connection_note(info);
-        let mut row = Row::new(node.clone(), Mark::Connection, &info.name)
-            .note(note)
-            .folds(open);
-        row.tone = tone;
-        row.quick = Some(quick_verb(info));
-        row.tip = connection_tip(info);
+        let row = connection_row(info).folds(open);
+        let node = row.node.clone();
         let is_open = row.is_open();
         rows.push(row);
         if !is_open {
@@ -1092,55 +1187,6 @@ pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     out
 }
 
-/// The tool with no connection to show: a quick add per driver (the
-/// form's rows, `weep_db::form::DRIVERS`), the import from DataGrip, and
-/// the connections file.
-fn nothing(tool: &Entity<DatabaseTool>) -> (EmptyState, Vec<EmptyButton>) {
-    let state = EmptyState {
-        icon: "weep/database",
-        glyph: "◆",
-        title: "Database",
-        description:
-            "Add a connection to see its tables here, or describe one in .weep/connections.json",
-        button: Some(EmptyButton {
-            id: "database-open-connections",
-            label: "Open Connections File",
-            chord: None,
-            on_click: Rc::new(|window, cx| {
-                window.dispatch_action(Box::new(DatabaseOpenConnections), cx)
-            }),
-        }),
-    };
-    let mut more: Vec<EmptyButton> = weep_db::form::DRIVERS
-        .iter()
-        .map(|row| {
-            let tool = tool.clone();
-            let driver = Driver::from(row.id.to_string());
-            EmptyButton {
-                id: row.id,
-                label: row.name,
-                chord: None,
-                on_click: Rc::new(move |_, cx| {
-                    let driver = driver.clone();
-                    tool.update(cx, |_, cx| {
-                        cx.emit(DatabaseToolEvent::NewConnection(Some(driver)))
-                    })
-                }),
-            }
-        })
-        .collect();
-    let import = tool.clone();
-    more.push(EmptyButton {
-        id: "database-import-datagrip",
-        label: "Import from DataGrip…",
-        chord: None,
-        on_click: Rc::new(move |_, cx| {
-            import.update(cx, |_, cx| cx.emit(DatabaseToolEvent::Import))
-        }),
-    });
-    (state, more)
-}
-
 /// What the tool asks of the workspace beside a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DatabaseToolEvent {
@@ -1320,7 +1366,24 @@ impl DatabaseTool {
         cx.notify();
     }
 
-    /// Left folds the row (or goes to its parent), Right unfolds it.
+    fn collapse(&mut self, node: &Node, cx: &mut Context<Self>) {
+        if node.is_connection() {
+            self.awaiting.remove(&node.connection);
+        }
+        self.open.remove(node);
+        cx.notify();
+    }
+
+    fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.awaiting.clear();
+        self.open.clear();
+        if let Some(selected) = &mut self.selected {
+            selected.path.clear();
+            self.reveal = true;
+        }
+        cx.notify();
+    }
+
     fn left(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let Some(ix) = self.selected_ix(&rows) else {
@@ -1328,8 +1391,7 @@ impl DatabaseTool {
         };
         let row = &rows[ix];
         if row.is_open() {
-            self.open.remove(&row.node);
-            cx.notify();
+            self.collapse(&row.node, cx);
             return;
         }
         let depth = row.node.depth();
@@ -1340,11 +1402,16 @@ impl DatabaseTool {
 
     fn right(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
-        let Some(row) = self.selected_ix(&rows).map(|ix| &rows[ix]) else {
+        let Some(ix) = self.selected_ix(&rows) else {
             return;
         };
+        let row = &rows[ix];
         if row.open == Some(false) {
-            self.unfold(&row.node.clone(), cx);
+            self.unfold(&row.node, cx);
+        } else if let Some(child) = rows.get(ix + 1) {
+            if child.node.depth() > row.node.depth() {
+                self.select(child.node.clone(), cx);
+            }
         }
     }
 
@@ -1383,10 +1450,7 @@ impl DatabaseTool {
 
     fn toggle(&mut self, row: &Row, cx: &mut Context<Self>) {
         match row.open {
-            Some(true) => {
-                self.open.remove(&row.node);
-                cx.notify();
-            }
+            Some(true) => self.collapse(&row.node, cx),
             Some(false) => self.unfold(&row.node, cx),
             None => {}
         }
@@ -1407,17 +1471,9 @@ impl DatabaseTool {
                 return;
             }
         }
-        if row.node.is_table() {
-            if let (Some(schema), Some(table)) = (row.node.schema(), row.node.table()) {
-                cx.emit(DatabaseToolEvent::OpenTable {
-                    connection: id,
-                    schema: schema.to_string(),
-                    table: table.to_string(),
-                });
-            }
-            return;
-        }
-        if fold {
+        if let Some(request) = row.node.open_data() {
+            cx.emit(request);
+        } else if fold {
             self.toggle(row, cx);
         }
     }
@@ -1555,12 +1611,22 @@ impl DatabaseTool {
     }
 
     /// A right click: the row's verbs as the actions' rows.
-    fn row_menu(&mut self, row: &Row, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn row_menu(&mut self, row: &Row, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         self.select(row.node.clone(), cx);
         let Some(info) = self.store.read(cx).info(&row.node.connection) else {
             return;
         };
         let mut entries = Vec::new();
+        if let Some(request) = row.node.open_data() {
+            let tool = cx.entity();
+            let mut entry = MenuEntry::custom("Open Data", move |_, cx| {
+                tool.update(cx, |_, cx| cx.emit(request.clone()));
+            });
+            if let MenuEntry::Item(row) = &mut entry {
+                row.shortcut = crate::keymap::hint_for(cx, "confirm").map(Into::into);
+            }
+            entries.push(entry);
+        }
         for verb in verbs(row, &info) {
             if matches!(verb, Verb::CopyName | Verb::Edit | Verb::ImportData) && !entries.is_empty()
             {
@@ -1571,10 +1637,20 @@ impl DatabaseTool {
         cx.emit(ToolEvent::menu(at, entries));
     }
 
+    fn more(&self, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
+        let entries = [Verb::OpenConnections, Verb::Import, Verb::Paste]
+            .into_iter()
+            .filter_map(|verb| MenuEntry::labelled(verb.label(), verb.id(), cx))
+            .collect();
+        cx.emit(ToolEvent::menu(at, entries));
+    }
+
     fn quick(&mut self, row: &Row, cx: &mut Context<Self>) {
-        self.selected = Some(row.node.clone());
+        self.select(row.node.clone(), cx);
         if let Some(verb) = row.quick {
             self.act(verb, cx);
+        } else if let Some(request) = row.node.open_data() {
+            cx.emit(request);
         }
     }
 }
@@ -1606,6 +1682,13 @@ fn quick_look(verb: Verb) -> (&'static str, &'static str, &'static str) {
 }
 
 impl crate::list::ListKeys for DatabaseTool {
+    fn list_page(&self, window: &Window, cx: &App) -> usize {
+        crate::list::uniform_page(
+            &self.scroll,
+            Metrics::for_tree_rows(window, cx).tree_row_height,
+            cx,
+        )
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.rows(cx).len()
     }
@@ -1635,23 +1718,24 @@ impl crate::list::ListKeys for DatabaseTool {
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         if let Some(ix) = self.selected_ix(&rows) {
-            let at = self.shell.anchor.at(window.mouse_position());
+            let at = self.shell.anchor.menu(window.mouse_position());
             self.row_menu(&rows[ix], at, cx);
+        } else {
+            self.more(window.mouse_position(), cx);
         }
     }
 }
 
 impl Render for DatabaseTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = crate::list::keys(self.shell.list_root("DatabaseTool", cx), cx);
+        let root = self.shell.list_root("DatabaseTool", cx);
         let store = self.store.read(cx);
         let problems = store.problems();
         let connections = store.connections();
         if connections.is_empty() && problems.is_empty() {
-            let (state, more) = nothing(&cx.entity());
-            let empty = self.shell.empty_with(state, more, cx);
-            return root.child(empty);
+            return start::connections(root, &self.shell, window, cx);
         }
+        let root = crate::list::keys(root, cx);
         let rows = tree_rows(&connections, &self.open);
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(rows, connections.len(), problems, window, cx)
@@ -1672,7 +1756,7 @@ impl DatabaseTool {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_tree_rows(window, cx);
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
         let anchor = self.shell.anchor.clone();
@@ -1683,19 +1767,37 @@ impl DatabaseTool {
                     .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
             }
         }
-        let tool_button = |id: &'static str, path: &'static str, tip: &'static str| {
+        let can_refresh = selected.is_some() || count == 1;
+        let can_collapse = rows
+            .iter()
+            .any(|row| row.node.is_connection() && row.is_open());
+        let control = |id: &'static str, path: &'static str, tip: &'static str, enabled: bool| {
+            let color = if enabled {
+                theme.icon_primary
+            } else {
+                theme.text_disabled
+            };
             div()
                 .id(id)
-                .size(px(m.run_tool_button))
-                .flex_shrink_0()
+                .h(px(m.run_tool_button))
+                .min_w(px(m.icon_size + 2. * m.control_border))
+                .max_w(px(m.run_tool_button))
+                .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(m.button_radius))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.ghost_hovered))
+                .when(enabled, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(theme.ghost_hovered))
+                })
                 .tooltip(Tooltip::text(tip))
-                .child(icon(path, m.icon_size, theme.icon_primary))
+                .child(icon(path, m.icon_size, color))
+        };
+        let more = crate::list::Anchor::default();
+        let refresh_tip = if can_refresh {
+            "Refresh"
+        } else {
+            "Select a connection to refresh"
         };
         let header = div()
             .flex_shrink_0()
@@ -1705,37 +1807,64 @@ impl DatabaseTool {
             .pl(px(m.debug_section_pad_x))
             .flex()
             .items_center()
-            .child(section_title("Connections", &theme, &m))
+            .child(section_title("Connections", &theme))
             .child(
                 div()
+                    .flex_shrink_0()
                     .ml(px(m.breakpoints_count_gap))
+                    .mr(px(m.tree_icon_gap))
                     .text_color(theme.text_secondary)
                     .child(SharedString::from(count.to_string())),
             )
-            .child(div().flex_1())
             .child(
-                tool_button("database-new", "expui/general/add", "New Connection").on_click(
-                    cx.listener(|this, _, _, cx| {
+                control("database-new", "expui/general/add", "New Connection", true)
+                    .ml_auto()
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.act(Verb::New, cx);
-                    }),
-                ),
+                    })),
             )
             .child(
-                tool_button("database-refresh", "expui/general/refresh", "Refresh").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.act(Verb::Refresh, cx);
-                    }),
-                ),
-            )
-            .child(
-                tool_button(
-                    "database-edit",
-                    "expui/general/edit",
-                    "Open Connections File",
+                control(
+                    "database-refresh",
+                    "expui/general/refresh",
+                    refresh_tip,
+                    can_refresh,
                 )
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(DatabaseOpenConnections), cx)
+                .when(can_refresh, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        this.act(Verb::Refresh, cx);
+                    }))
                 }),
+            )
+            .child(
+                control(
+                    "database-collapse",
+                    "expui/general/collapseAll",
+                    "Collapse All",
+                    can_collapse,
+                )
+                .when(can_collapse, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| {
+                        this.shell.focus_handle().focus(window, cx);
+                        this.collapse_all(cx);
+                    }))
+                }),
+            )
+            .child(
+                control(
+                    "database-more",
+                    "expui/general/moreHorizontal",
+                    "More Actions",
+                    true,
+                )
+                .relative()
+                .child(more.child())
+                .on_click(cx.listener(
+                    move |this, e: &gpui::ClickEvent, window, cx| {
+                        this.shell.focus_handle().focus(window, cx);
+                        this.more(more.menu(e.position()), cx);
+                    },
+                )),
             );
         let said = problems.into_iter().enumerate().map(|(ix, text)| {
             div()
@@ -1923,7 +2052,6 @@ impl DatabaseTool {
     }
 }
 
-/// The chars from which a note gets a tooltip with the whole of it.
 const LONG_NOTE: usize = 24;
 
 fn tone_colors(row: &Row, selected: bool, focused: bool, theme: &Theme) -> (Hsla, Hsla) {
@@ -1939,10 +2067,47 @@ fn tone_colors(row: &Row, selected: bool, focused: bool, theme: &Theme) -> (Hsla
     (label, note)
 }
 
-/// A row in the Fleet skin: the file tree's row (26 px pitch, the wash 1 px
-/// in, 16 px a level), a chevron's box where the row folds, the kind's
-/// icon, the label, the note in the secondary colour, and on a
-/// connection's row its button, shown under the pointer or when selected.
+fn tree_icon(row: &Row, theme: &Theme, m: &Metrics) -> gpui::Div {
+    let tint = match row.mark {
+        _ if row.tone == Tone::Dim => theme.icon_secondary,
+        Mark::PrimaryColumn | Mark::Key => theme.icon_yellow,
+        Mark::ForeignColumn | Mark::ForeignKey | Mark::Table | Mark::Database => theme.icon_blue,
+        Mark::View | Mark::Check => theme.icon_green,
+        Mark::Connection if row.quick != Some(Verb::Connect) => theme.icon_blue,
+        Mark::Column | Mark::Schema | Mark::Connection => theme.icon_primary,
+        _ => theme.icon_secondary,
+    };
+    let badge = match (row.tone, row.quick) {
+        (Tone::Error, _) => Some(theme.icon_red),
+        (_, Some(Verb::Disconnect)) => Some(theme.icon_green),
+        (_, Some(Verb::Cancel)) => Some(theme.icon_yellow),
+        _ => None,
+    };
+    div()
+        .relative()
+        .size(px(m.icon_size))
+        .flex_shrink_0()
+        .mr(px(m.tree_icon_gap))
+        .children(
+            row.mark
+                .icon()
+                .map(|(path, _)| icon(path, m.icon_size, tint)),
+        )
+        .when_some(badge, |d, color| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom(px(-m.control_border))
+                    .right(px(-m.control_border))
+                    .size(px(m.tree_badge_dot + 2. * m.control_border))
+                    .rounded_full()
+                    .border(px(m.control_border))
+                    .border_color(theme.island_background)
+                    .bg(color),
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fleet_row(
     ix: usize,
@@ -1955,17 +2120,7 @@ fn fleet_row(
     anchor: &crate::list::Anchor,
 ) -> AnyElement {
     let (label_color, note_color) = tone_colors(row, selected, focused, theme);
-    let indent = m.tree_pad_left + row.node.depth() as f32 * m.tree_indent;
-    let boxed = |child: Option<crate::assets::Icon>| {
-        div()
-            .size(px(m.icon_size))
-            .flex_shrink_0()
-            .mr(px(m.tree_icon_gap))
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(child)
-    };
+    let indent = row.node.depth() as f32 * (m.tree_indent / 2.);
     let chevron = row.open.map(|open| {
         icon(
             if open {
@@ -1973,17 +2128,17 @@ fn fleet_row(
             } else {
                 "expui/general/chevronRight"
             },
-            m.icon_size,
+            m.button_chevron_box,
             theme.icon_secondary,
         )
     });
-    let mark = row
-        .mark
-        .icon()
-        .map(|(path, _)| icon(path, m.icon_size, theme.icon_secondary));
     let group: SharedString = format!("database-row-{ix}").into();
-    let quick = row.quick.map(|verb| {
-        let (path, _, tip) = quick_look(verb);
+    let button = if row.node.is_table() {
+        Some(("weep/open-in-panel", "Open Data"))
+    } else {
+        row.quick.map(quick_look).map(|(path, _, tip)| (path, tip))
+    };
+    let quick = button.map(|(path, tip)| {
         let (e, r) = (entity.clone(), row.clone());
         div()
             .id(ElementId::NamedInteger("database-quick".into(), ix as u64))
@@ -1999,14 +2154,19 @@ fn fleet_row(
                 d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.))
             })
             .tooltip(Tooltip::text(tip))
-            .on_click(move |_, _, cx| {
+            .on_click(move |event, window, cx| {
                 cx.stop_propagation();
-                e.update(cx, |this, cx| this.quick(&r, cx));
+                if event.click_count() == 1 {
+                    e.update(cx, |this, cx| {
+                        this.shell.focus_handle().focus(window, cx);
+                        this.quick(&r, cx)
+                    });
+                }
             })
             .child(icon(
                 path,
                 m.icon_size,
-                if verb == Verb::Connect {
+                if row.quick == Some(Verb::Connect) {
                     theme.icon_green
                 } else {
                     theme.icon_primary
@@ -2015,13 +2175,11 @@ fn fleet_row(
     });
     let (click, menu) = (entity.clone(), entity.clone());
     let (click_row, menu_row) = (row.clone(), row.clone());
-    // The whole of a note the row may cut: an error, a long definition.
-    let tip = row.tip.clone().or_else(|| {
-        (row.tone == Tone::Error || row.note.chars().count() > LONG_NOTE)
-            .then(|| format!("{} {}", row.label, row.note))
-    });
+    let tip = row.tooltip().map(SharedString::from);
+    // GPUI keeps a pending tooltip by element ID, even after the connection changes.
+    let id = tip.clone().unwrap_or_else(|| "database-row".into());
     div()
-        .id(ElementId::NamedInteger("database-row".into(), ix as u64))
+        .id((id, ix))
         .when(selected, |d| d.child(anchor.child()))
         .h(px(m.tree_row_height))
         .py(px(m.tree_row_inset))
@@ -2047,30 +2205,52 @@ fn fleet_row(
                 .flex()
                 .items_center()
                 .pl(px(indent))
-                .pr(px(m.panel_pad_x))
+                .pr(px(m.tree_row_inset))
                 .rounded(px(m.tree_row_radius))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .when(selected && focused, |d| d.bg(theme.list_bg_focused))
                 .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
                 .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                .child(boxed(chevron))
-                .when(row.mark != Mark::None, |d| d.child(boxed(mark)))
                 .child(
                     div()
+                        .w(px(m.button_chevron_box))
                         .flex_shrink_0()
-                        .text_color(label_color)
-                        .child(SharedString::from(row.label.clone())),
+                        .children(chevron),
                 )
+                .when(row.mark != Mark::None, |d| {
+                    d.child(tree_icon(row, theme, m))
+                })
                 .child(
                     div()
-                        .ml(px(m.tree_icon_gap))
                         .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .text_color(note_color)
-                        .child(SharedString::from(row.note.clone())),
+                        .overflow_hidden()
+                        .text_color(label_color)
+                        .when(row.mark == Mark::Connection, |d| {
+                            d.font_weight(gpui::FontWeight::SEMIBOLD)
+                        })
+                        .child(fitted(row.label.clone()).middle()),
                 )
+                .when(!row.caption().is_empty(), |d| {
+                    let note = fitted(row.caption().to_owned());
+                    let note = if row.tone == Tone::Error {
+                        note
+                    } else {
+                        note.hide_if_cut()
+                    };
+                    d.child(
+                        div()
+                            .ml(px(m.tree_icon_gap))
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(m.search_count_size))
+                            .text_color(note_color)
+                            .child(note),
+                    )
+                })
+                .when(row.caption().is_empty() && quick.is_some(), |d| {
+                    d.child(div().flex_1())
+                })
                 .children(quick),
         )
         .into_any_element()
@@ -2358,18 +2538,19 @@ mod tests {
             tunnel: Some("bastion".into()),
         });
         // The row says it short, the tooltip whole (the panel is narrow).
-        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2, TLS, SSH");
+        assert_eq!(connection_row(&open).note, "PostgreSQL 17.2, TLS, SSH");
+        assert_eq!(connection_row(&open).caption(), "TLS, SSH");
         assert_eq!(
-            connection_tip(&open).as_deref(),
+            connection_row(&open).tip.as_deref(),
             Some("vault: PostgreSQL 17.2, TLS 1.3, SSH bastion")
         );
         open.busy = Busy::Reading;
         assert_eq!(
-            connection_note(&open).0,
+            connection_row(&open).note,
             "PostgreSQL 17.2, TLS, SSH, reading…"
         );
         open.server.as_mut().unwrap().tunnel = None;
-        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2, TLS, reading…");
+        assert_eq!(connection_row(&open).note, "PostgreSQL 17.2, TLS, reading…");
         let rows = tree_rows(std::slice::from_ref(&open), &BTreeSet::new());
         assert_eq!(
             rows[0].tip.as_deref(),
@@ -2377,13 +2558,140 @@ mod tests {
         );
         // Closed, the server is what it was; how it was reached is not said.
         open.state = ConnectionState::Disconnected;
-        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2");
-        assert_eq!(connection_tip(&open), None);
+        assert_eq!(connection_row(&open).note, "PostgreSQL 17.2");
+        assert_eq!(connection_row(&open).tip, None);
         // In the clear: nothing more to say.
         open.state = ConnectionState::Connected;
         open.busy = Busy::Idle;
         open.server.as_mut().unwrap().tls = None;
-        assert_eq!(connection_tip(&open), None);
+        assert_eq!(connection_row(&open).tip, None);
+    }
+
+    #[test]
+    fn catalog_errors_remain_readable_when_the_server_has_link_details() {
+        let mut open = info("inventory", ConnectionState::Connected, None);
+        open.server = Some(ServerInfo {
+            product: "PostgreSQL".into(),
+            version: "17.2".into(),
+            tls: Some("TLS 1.3".into()),
+            ..ServerInfo::default()
+        });
+        let message = "Access denied while reading the inventory schema";
+        open.read_error = Some(message.into());
+        let rows = tree_rows(&[open], &BTreeSet::new());
+        assert_eq!(rows[0].tone, Tone::Error);
+        assert_eq!(rows[0].caption(), message);
+        let tip = rows[0].tip.as_deref().unwrap();
+        assert!(tip.contains(message), "{tip}");
+        assert!(tip.contains("TLS 1.3"), "{tip}");
+    }
+
+    #[test]
+    fn column_captions_show_types_and_keep_key_details_on_hover() {
+        let source = info("shop", ConnectionState::Connected, Some(shop()));
+        let db = std::slice::from_ref(&source);
+        let rows = tree_rows(db, &open_all(db));
+        let column = |name: &str| rows.iter().find(|r| r.label == name).unwrap();
+        let primary = column("id");
+        assert_eq!(primary.mark, Mark::PrimaryColumn);
+        assert_eq!(primary.caption(), "INTEGER");
+        assert!(primary
+            .tip
+            .as_ref()
+            .unwrap()
+            .contains("not null · Primary key"));
+        let foreign = column("customer_id");
+        assert_eq!(foreign.mark, Mark::ForeignColumn);
+        assert!(foreign.tip.as_ref().unwrap().contains("customers (id)"));
+        assert_eq!(column("status").caption(), "TEXT");
+        assert_eq!(column("status").note, "TEXT = 'new'");
+    }
+
+    #[test]
+    fn postgres_columns_use_the_short_type_from_query_output() {
+        let mut catalog = shop();
+        let orders = &mut catalog.schemas[0].tables[0];
+        orders
+            .columns
+            .push(column("fruit", "character varying(56)"));
+        orders
+            .columns
+            .push(column("aliases", "character varying[]"));
+        let mut source = info("shop", ConnectionState::Connected, Some(catalog));
+        let rows = |source: &ConnectionInfo| {
+            let db = std::slice::from_ref(source);
+            tree_rows(db, &open_all(db))
+        };
+        let fruit = |row: &&Row| row.label == "fruit";
+        assert_eq!(
+            rows(&source).iter().find(fruit).unwrap().caption(),
+            "character varying(56)"
+        );
+        source.driver = Driver::Postgresql;
+        let rows = rows(&source);
+        let fruit = rows.iter().find(fruit).unwrap();
+        assert_eq!(fruit.caption(), "varchar(56)");
+        assert_eq!(fruit.note, "character varying(56)");
+        let aliases = rows.iter().find(|row| row.label == "aliases").unwrap();
+        assert_eq!(aliases.caption(), "varchar[]");
+    }
+
+    #[test]
+    fn connection_tooltip_follows_the_state_without_repeating_the_driver() {
+        let mut source = info("Orchard SQLite", ConnectionState::Disconnected, None);
+        let tip = |source: &ConnectionInfo| connection_row(source).tooltip().unwrap();
+        assert_eq!(tip(&source), "Orchard SQLite · Disconnected");
+        source.state = ConnectionState::Failed("Missing file".into());
+        assert_eq!(tip(&source), "Orchard SQLite Missing file");
+        source.state = ConnectionState::Connected;
+        source.server = Some(ServerInfo {
+            product: "SQLite".into(),
+            version: "3.54.1".into(),
+            ..ServerInfo::default()
+        });
+        assert_eq!(tip(&source), "Orchard SQLite 3.54.1 · Connected");
+        source.name = "SQLiteBackup".into();
+        assert_eq!(tip(&source), "SQLiteBackup SQLite 3.54.1 · Connected");
+    }
+
+    #[test]
+    fn short_captions_drop_repeated_driver_names_and_keep_errors() {
+        let mut source = info("Orchard SQLite", ConnectionState::Connected, None);
+        source.server = Some(ServerInfo {
+            product: "SQLite".into(),
+            version: "3.50.2".into(),
+            ..ServerInfo::default()
+        });
+        let db = std::slice::from_ref(&source);
+        let rows = tree_rows(db, &open_all(db));
+        assert_eq!(rows[0].caption(), "");
+        assert_eq!(rows[0].note, "SQLite 3.50.2");
+        source.name = "SQLiteBackup".into();
+        assert_eq!(connection_row(&source).caption(), "SQLite");
+        source.busy = Busy::Reading;
+        assert_eq!(connection_row(&source).caption(), "reading…");
+        source.busy = Busy::Idle;
+        source.state = ConnectionState::Failed("Missing file".into());
+        let rows = tree_rows(&[source], &BTreeSet::new());
+        assert_eq!(rows[0].caption(), "Missing file");
+    }
+
+    #[test]
+    fn only_a_table_or_view_requests_rows_from_its_own_schema() {
+        let source = info("shop", ConnectionState::Connected, Some(shop()));
+        let db = std::slice::from_ref(&source);
+        let requests: Vec<_> = tree_rows(db, &open_all(db))
+            .iter()
+            .filter_map(|row| row.node.open_data())
+            .collect();
+        assert_eq!(
+            requests,
+            ["orders", "customers", "customer_totals"].map(|name| DatabaseToolEvent::OpenTable {
+                connection: id("shop"),
+                schema: "main".into(),
+                table: name.into(),
+            })
+        );
     }
 
     #[test]

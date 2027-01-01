@@ -165,6 +165,17 @@ impl SelectorPopup {
         }
     }
 
+    pub(crate) fn set_entries(
+        &mut self,
+        entries: Vec<Entry>,
+        empty: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.entries = entries;
+        self.empty = empty.into();
+        self.refilter(cx);
+    }
+
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).text().to_string();
         self.rows = filter(&self.entries, &query);
@@ -308,7 +319,7 @@ impl Render for SelectorPopup {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_selector(window, cx);
         let viewport = window.viewport_size();
         let margin = px(m.island_margin);
         let width = px(m.goto_width).min(viewport.width - margin * 2.);
@@ -341,8 +352,7 @@ impl Render for SelectorPopup {
                 .border_1()
                 .border_color(theme.popup_border)
                 .bg(theme.popup_goto_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .overflow_hidden()
                 .shadow(vec![BoxShadow {
@@ -374,7 +384,7 @@ impl Render for SelectorPopup {
                     popup_list(
                         div()
                             .id("selector-rows")
-                            .px(px(m.goto_pad - 1.))
+                            .px(px(m.panel_pad_x - 1.))
                             .pb(px(m.run_popup_bottom_pad))
                             .flex()
                             .flex_col()

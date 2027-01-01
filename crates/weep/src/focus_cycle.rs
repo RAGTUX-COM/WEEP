@@ -57,19 +57,23 @@ pub fn step(stops: &[FocusHandle], forward: bool, window: &mut Window, cx: &mut 
     let at = current(stops, window, cx);
     match next(at, stops.len(), forward) {
         Some(to) => {
-            stops[to].focus(window, cx);
-            PENDING.with(|p| *p.borrow_mut() = Some(stops[to].clone()));
-            // Drawn twice: a stop that was out of view (a row-scrolled tui
-            // page) is in the tree only from the next frame on, and what
-            // asks whether the focus is inside its component (the island's
-            // frame) reads the tree of the frame before. A next frame's
-            // callback runs before that frame is drawn, hence two.
-            window.refresh();
-            window.on_next_frame(|window, _| window.on_next_frame(|window, _| window.refresh()));
+            focus(&stops[to], window, cx);
             true
         }
         None => false,
     }
+}
+
+pub(crate) fn focus(handle: &FocusHandle, window: &mut Window, cx: &mut App) {
+    handle.focus(window, cx);
+    request_reveal(handle);
+    // Drawn twice: a stop that was out of view (a row-scrolled tui
+    // page) is in the tree only from the next frame on, and what
+    // asks whether the focus is inside its component (the island's
+    // frame) reads the tree of the frame before. A next frame's
+    // callback runs before that frame is drawn, hence two.
+    window.refresh();
+    window.on_next_frame(|window, _| window.on_next_frame(|window, _| window.refresh()));
 }
 
 /// `element` as a stop: it takes the focus on `handle` and `press` runs on
@@ -79,8 +83,17 @@ pub fn stop<E: InteractiveElement + ParentElement>(
     handle: &FocusHandle,
     press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> E {
+    stop_with_margin(element, handle, px(0.), press)
+}
+
+pub(crate) fn stop_with_margin<E: InteractiveElement + ParentElement>(
+    element: E,
+    handle: &FocusHandle,
+    margin: Pixels,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> E {
     element
-        .child(reveal(handle))
+        .child(reveal_with_margin(handle, margin))
         .track_focus(handle)
         .key_context(STOP)
         .on_action(move |_: &Press, window, cx| press(window, cx))
@@ -113,7 +126,7 @@ pub fn bounds(cell: Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
 }
 
 thread_local! {
-    /// The stop [`step`] last moved the focus to, until it is in view.
+    /// The stop to bring into view on the next layout.
     // Clippy's false alarm where thread locals go through a key (windows-gnu): it asks for
     // the `const` that is there.
     #[cfg_attr(all(windows, target_env = "gnu"), allow(clippy::missing_const_for_thread_local))]
@@ -173,10 +186,17 @@ pub fn reveal_row(top: usize, row: usize, visible: usize) -> usize {
     }
 }
 
-/// A child of a stop held by `handle` (a field's frame, or put in by
-/// [`stop`]): when Tab has just moved the focus to it, the scrolled region
-/// round it ([`scrolls`]) brings its parent into view, once.
+pub(crate) fn request_reveal(handle: &FocusHandle) {
+    PENDING.with(|p| *p.borrow_mut() = Some(handle.clone()));
+}
+
+/// Bring the parent stop into view once, when [`step`] moves focus to it.
 pub fn reveal(handle: &FocusHandle) -> impl IntoElement {
+    reveal_with_margin(handle, px(0.))
+}
+
+/// Include the border and any focus outline outside the measured content.
+pub(crate) fn reveal_with_margin(handle: &FocusHandle, margin: Pixels) -> impl IntoElement {
     let handle = handle.clone();
     gpui::canvas(
         move |b, window, _| {
@@ -190,8 +210,8 @@ pub fn reveal(handle: &FocusHandle) -> impl IntoElement {
             };
             let view = scroll.bounds();
             let shift = reveal_shift(
-                f32::from(b.top()),
-                f32::from(b.bottom()),
+                f32::from(b.top() - margin),
+                f32::from(b.bottom() + margin),
                 f32::from(view.top()),
                 f32::from(view.bottom()),
             );
@@ -250,7 +270,6 @@ pub fn check_ring<E: Styled + ParentElement>(
     element: E,
     focused: bool,
     on: bool,
-    radius: f32,
     theme: &Theme,
     m: &Metrics,
 ) -> E {
@@ -262,7 +281,7 @@ pub fn check_ring<E: Styled + ParentElement>(
     } else {
         (theme.border_focused, theme.focus_outline)
     };
-    ring_in(element, focused, radius, colors, m)
+    ring_in(element, focused, m.checkbox_radius, colors, m)
 }
 
 fn ring_in<E: Styled + ParentElement>(
@@ -283,7 +302,7 @@ fn ring_in<E: Styled + ParentElement>(
                 .top_0()
                 .left_0()
                 .size_full()
-                .border_1()
+                .border(px(m.control_border))
                 .border_color(border)
                 .rounded(px(radius)),
         )

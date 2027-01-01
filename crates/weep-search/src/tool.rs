@@ -1,8 +1,7 @@
 //! What the Search tool shows of a search, as plain values (M10, the
 //! search-forms lane; `docs/fleet-probe.md`, "M10 forms: search-forms"):
 //!
-//! - [`counter`]: the line over the results, in Fleet's words ("8 results in
-//!   1 file", "1 results in 1 file", "0 results").
+//! - [`counter`]: the number of matches and files over the results.
 //! - [`result_rows`]: the result tree. Fleet lists a row per *match* (a line
 //!   with two matches is two rows, each showing its own); with "Group By:
 //!   Folder" a folder row for the workspace heads them, and a folder that
@@ -13,18 +12,34 @@
 //!   Alt+Up ("Search (Alt+Up for history)"), `go-to-prev-history-item` and
 //!   `go-to-next-history-item` in Fleet's keymap.
 
-use crate::grep::FileMatches;
+use crate::grep::{FileMatches, LineMatch};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-/// The line over the results: Fleet's words, its plural always "results"
-/// (it printed "1 results in 1 file"), "file" or "files" by the count.
 pub fn counter(matches: usize, files: usize) -> String {
     if matches == 0 {
         return "0 results".into();
     }
-    let noun = if files == 1 { "file" } else { "files" };
-    format!("{matches} results in {files} {noun}")
+    let result = if matches == 1 { "result" } else { "results" };
+    let file = if files == 1 { "file" } else { "files" };
+    format!("{matches} {result} in {files} {file}")
+}
+
+impl crate::grep::Results {
+    pub fn counter(&self) -> String {
+        if self.truncated() {
+            format!("{}+ results", self.count())
+        } else {
+            counter(self.count(), self.files().len())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ResultLayout {
+    pub grouped: bool,
+    pub context: bool,
 }
 
 /// One row of the result tree.
@@ -39,9 +54,17 @@ pub enum ResultRow {
     },
     /// A file: its index in the results and its depth.
     File { file: usize, depth: usize },
+    /// A source line in context view, with all its matches (possibly none).
+    Source {
+        numbers: Range<usize>,
+        file: usize,
+        line: usize,
+        depth: usize,
+    },
     /// A match: the file's index, the line's index in it, the match's index
     /// in that line, and the depth of the row.
     Match {
+        number: usize,
         file: usize,
         line: usize,
         range: usize,
@@ -50,10 +73,31 @@ pub enum ResultRow {
 }
 
 impl ResultRow {
+    /// File, line and occurrence. Only a source row can hold several hits.
+    pub fn position(&self, occurrence: usize) -> Option<(usize, usize, usize)> {
+        match *self {
+            Self::Match {
+                file, line, range, ..
+            } => Some((file, line, range)),
+            Self::Source { file, line, .. } => Some((file, line, occurrence)),
+            _ => None,
+        }
+    }
+
+    /// One-based in display order. Folding a file leaves its hits in the count.
+    pub fn number(&self, occurrence: usize) -> Option<usize> {
+        match self {
+            Self::Source { numbers, .. } => numbers.clone().nth(occurrence),
+            Self::Match { number, .. } => Some(*number),
+            _ => None,
+        }
+    }
+
     pub fn depth(&self) -> usize {
         match self {
             ResultRow::Folder { depth, .. }
             | ResultRow::File { depth, .. }
+            | ResultRow::Source { depth, .. }
             | ResultRow::Match { depth, .. } => *depth,
         }
     }
@@ -61,35 +105,48 @@ impl ResultRow {
 
 /// The rows the results show: the files in their order (a folder row first
 /// for the root and for each folder with more than one matching file, when
-/// `group_by_folder`), each followed by its matches unless `collapsed` says
+/// `layout.grouped`), each followed by its matches unless `collapsed` says
 /// so. `collapsed` gets a folder's path relative to the root (empty for the
 /// root) or a file's full path.
 pub fn result_rows(
     files: &[FileMatches],
     root: &Path,
-    group_by_folder: bool,
+    layout: ResultLayout,
     collapsed: &dyn Fn(&Path) -> bool,
 ) -> Vec<ResultRow> {
     let mut rows = Vec::new();
-    let push_file = |rows: &mut Vec<ResultRow>, f: usize, depth: usize| {
+    let mut next = 1;
+    let push_file = |rows: &mut Vec<ResultRow>, f: usize, depth: usize, next: &mut usize| {
         rows.push(ResultRow::File { file: f, depth });
         if collapsed(&files[f].path) {
+            *next += files[f].count();
             return;
         }
-        for (l, line) in files[f].lines.iter().enumerate() {
-            for r in 0..line.ranges.len() {
-                rows.push(ResultRow::Match {
+        let depth = depth + 1;
+        for (line, matched) in files[f].lines.iter().enumerate() {
+            let numbers = *next..*next + matched.ranges.len();
+            *next = numbers.end;
+            if layout.context {
+                rows.push(ResultRow::Source {
+                    numbers,
                     file: f,
-                    line: l,
-                    range: r,
-                    depth: depth + 1,
+                    line,
+                    depth,
                 });
+            } else {
+                rows.extend(numbers.enumerate().map(|(range, number)| ResultRow::Match {
+                    number,
+                    file: f,
+                    line,
+                    range,
+                    depth,
+                }));
             }
         }
     };
-    if !group_by_folder {
+    if !layout.grouped {
         for f in 0..files.len() {
-            push_file(&mut rows, f, 0);
+            push_file(&mut rows, f, 0, &mut next);
         }
         return rows;
     }
@@ -126,7 +183,7 @@ pub fn result_rows(
         let members = &dirs[&dir];
         if dir.as_os_str().is_empty() || members.len() == 1 {
             for &f in members {
-                push_file(&mut rows, f, 1);
+                push_file(&mut rows, f, 1, &mut next);
             }
             continue;
         }
@@ -137,13 +194,35 @@ pub fn result_rows(
             count,
         });
         if collapsed(&dir) {
+            next += count;
             continue;
         }
         for &f in members {
-            push_file(&mut rows, f, 2);
+            push_file(&mut rows, f, 2, &mut next);
         }
     }
     rows
+}
+
+impl LineMatch {
+    pub fn window_around(&self, byte: usize) -> Range<usize> {
+        const SIDE: usize = 1024;
+        self.text.ceil_char_boundary(byte.saturating_sub(SIDE))
+            ..self.text.floor_char_boundary(byte.saturating_add(SIDE))
+    }
+
+    /// Bound shaping work even on minified files. Keep any indentation the
+    /// query itself matched. The returned range is local to this slice.
+    pub fn snippet(&self, hit: &Range<usize>) -> (&str, Range<usize>) {
+        let text = &self.text;
+        let Range { start, end } = self.window_around(hit.start);
+        let prefix = &text[start..hit.start];
+        let start = hit.start - prefix.trim_start().len();
+        (
+            &text[start..end],
+            hit.start - start..hit.end.min(end) - start,
+        )
+    }
 }
 
 /// The part of `text` a match row shows when it holds `width` characters:
@@ -331,9 +410,9 @@ mod tests {
     }
 
     #[test]
-    fn counter_in_fleets_words() {
+    fn counter_counts_results_and_files_separately() {
         assert_eq!(counter(8, 1), "8 results in 1 file");
-        assert_eq!(counter(1, 1), "1 results in 1 file");
+        assert_eq!(counter(1, 1), "1 result in 1 file");
         assert_eq!(counter(21, 8), "21 results in 8 files");
         assert_eq!(counter(0, 0), "0 results");
     }
@@ -341,26 +420,74 @@ mod tests {
     #[test]
     fn a_row_per_match() {
         let files = [file("/w/src/main.rs", &[(1, 1), (6, 2)])];
-        let rows = result_rows(&files, Path::new("/w"), false, &|_| false);
+        let rows = result_rows(&files, Path::new("/w"), ResultLayout::default(), &|_| false);
         assert_eq!(rows.len(), 1 + 3);
         assert_eq!(rows[0], ResultRow::File { file: 0, depth: 0 });
         assert_eq!(
             rows[3],
             ResultRow::Match {
+                number: 3,
                 file: 0,
                 line: 1,
                 range: 1,
                 depth: 1
             }
         );
-        let folded = result_rows(&files, Path::new("/w"), false, &|p| {
+        let folded = result_rows(&files, Path::new("/w"), ResultLayout::default(), &|p| {
             p == Path::new("/w/src/main.rs")
         });
         assert_eq!(folded.len(), 1);
     }
 
     #[test]
+    fn context_shows_each_line_once_and_keeps_occurrences_addressable() {
+        let files = [file("/w/note", &[(2, 0), (3, 2), (4, 1), (5, 0)])];
+        let layout = ResultLayout {
+            grouped: false,
+            context: true,
+        };
+        let rows = result_rows(&files, Path::new("/w"), layout, &|_| false);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[2].position(1), Some((0, 1, 1)));
+        assert_eq!(rows[1].number(0), None);
+        assert_eq!(rows[2].number(0), Some(1));
+        assert_eq!(rows[2].number(1), Some(2));
+        assert_eq!(rows[3].number(0), Some(3));
+        assert_eq!(files[0].count(), 3);
+        assert_eq!(
+            result_rows(&files, Path::new("/w"), layout, &|_| true).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn folding_keeps_numbers_in_group_order_in_both_views() {
+        let files = [
+            file("/w/src/one", &[(1, 2)]),
+            file("/w/notes", &[(0, 1)]),
+            file("/w/src/two", &[(2, 1)]),
+            file("/w/tests", &[(0, 2)]),
+        ];
+        for context in [false, true] {
+            let rows = result_rows(
+                &files,
+                Path::new("/w"),
+                ResultLayout {
+                    grouped: true,
+                    context,
+                },
+                &|p| p == Path::new("src") || p == Path::new("/w/notes"),
+            );
+            assert_eq!(rows.iter().find_map(|r| r.number(0)), Some(5));
+        }
+    }
+
+    #[test]
     fn grouped_by_folder() {
+        let grouped = ResultLayout {
+            grouped: true,
+            context: false,
+        };
         // As Fleet showed it: the root's row, a folder of several files with
         // its own row, a lone file in `src` straight under the root.
         let files = [
@@ -369,7 +496,7 @@ mod tests {
             file("/w/src/main.rs", &[(3, 1)]),
             file("/w/Cargo.toml", &[(0, 1)]),
         ];
-        let rows = result_rows(&files, Path::new("/w"), true, &|_| false);
+        let rows = result_rows(&files, Path::new("/w"), grouped, &|_| false);
         assert_eq!(
             rows[0],
             ResultRow::Folder {
@@ -394,13 +521,34 @@ mod tests {
         assert!(main.is_some());
         assert!(rows.contains(&ResultRow::File { file: 3, depth: 1 }));
         // Folding a folder hides its files; folding the root hides all.
-        let folded = result_rows(&files, Path::new("/w"), true, &|p| {
+        let folded = result_rows(&files, Path::new("/w"), grouped, &|p| {
             p == Path::new(".git/hooks")
         });
         assert!(!folded.contains(&ResultRow::File { file: 0, depth: 2 }));
-        let root = result_rows(&files, Path::new("/w"), true, &|p| p.as_os_str().is_empty());
+        let root = result_rows(&files, Path::new("/w"), grouped, &|p| {
+            p.as_os_str().is_empty()
+        });
         assert_eq!(root.len(), 1);
-        assert!(result_rows(&[], Path::new("/w"), true, &|_| false).is_empty());
+        assert!(result_rows(&[], Path::new("/w"), grouped, &|_| false).is_empty());
+    }
+
+    #[test]
+    fn snippets_keep_hits_in_indentation_and_beyond_long_utf8_prefixes() {
+        let line = LineMatch {
+            row: 0,
+            text: format!("\t  {}чай чай", "🍏".repeat(12_000)),
+            ranges: vec![],
+        };
+        let (shown, hit) = line.snippet(&(1..3));
+        assert_eq!(&shown[hit], "  ");
+        assert!(shown.starts_with("  🍏"));
+        let start = line.text.rfind("чай").unwrap();
+        let (shown, hit) = line.snippet(&(start..line.text.len()));
+        assert_eq!(&shown[hit], "чай");
+        assert!(shown.len() < line.text.len());
+        let (shown, hit) = line.snippet(&(3..line.text.len()));
+        assert_eq!(hit, 0..shown.len());
+        assert!(shown.ends_with('🍏'));
     }
 
     #[test]

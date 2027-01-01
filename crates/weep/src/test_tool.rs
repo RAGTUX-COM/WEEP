@@ -41,13 +41,14 @@
 //! What a row shows, what the header says and where the keys go are plain
 //! functions, tested below.
 
+mod layout;
+
 use crate::assets::icon;
-use crate::editor::problems::text_width;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
 use crate::menu::MenuEntry;
-use crate::run_tool::{link_parts, next_start, wrap_spans};
-use crate::rust_tools::{header_form, measure_width, HeaderForm, ToolEvent, ToolShell};
+use crate::run_tool::{expanded_output, link_parts, next_start, wrap_spans};
+use crate::rust_tools::{ToolEvent, ToolShell};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
@@ -56,7 +57,7 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle,
-    Focusable, Hsla, MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Task, Window,
+    Focusable, Hsla, MouseButton, Render, ScrollHandle, SharedString, Task, Window,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -204,6 +205,16 @@ pub fn all_folds(tree: &TestTree) -> HashSet<NodeId> {
     folds
 }
 
+fn visible_selection(tree: &TestTree, rows: &[Row], mut selected: Option<NodeId>) -> NodeId {
+    while let Some(id) = selected {
+        if rows.iter().any(|row| row.id == id) {
+            return id;
+        }
+        selected = tree.node(id).parent;
+    }
+    tree.root()
+}
+
 /// A time as a row shows it: `0 ms`, `12 ms`, `1.25 s`, `2 m 05 s`.
 pub fn format_duration(time: Duration) -> String {
     let ms = time.as_millis();
@@ -319,6 +330,15 @@ pub enum OutKind {
     Error,
 }
 
+fn result_lines(output: &str, state: State) -> impl Iterator<Item = (String, OutKind)> + '_ {
+    let text = if state == State::Failed {
+        output.trim_start_matches(['\r', '\n'])
+    } else {
+        output
+    };
+    text.lines().map(|line| (line.to_owned(), OutKind::Plain))
+}
+
 /// What the output pane shows for a node: a test's state in words where
 /// it has no result, its output, the runner's note; for a group the outputs
 /// of the tests under it, each under its name.
@@ -332,7 +352,7 @@ pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
             match &node.test {
                 Some(test) if node.state != State::Running && !test.output.is_empty() => {
                     out.push((test.full_name.clone(), OutKind::Dim));
-                    out.extend(test.output.lines().map(|l| (l.to_string(), OutKind::Plain)));
+                    out.extend(result_lines(&test.output, node.state));
                     out.push((String::new(), OutKind::Plain));
                 }
                 Some(_) => {}
@@ -367,7 +387,7 @@ pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
             OutKind::Plain,
         ));
     }
-    out.extend(test.output.lines().map(|l| (l.to_string(), OutKind::Plain)));
+    out.extend(result_lines(&test.output, node.state));
     if node.state != State::Ignored {
         out.extend(test.message.iter().map(|m| (m.clone(), OutKind::Dim)));
     }
@@ -474,9 +494,6 @@ pub struct TestTool {
     out_scroll: ScrollHandle,
     tui_tree_scroll: RowScroll,
     tui_out_scroll: RowScroll,
-    /// The tool's and the output pane's widths as last laid out.
-    width: Rc<std::cell::Cell<f32>>,
-    out_width: Rc<std::cell::Cell<f32>>,
     /// The C# and F# pack's rung 6: the output's links (a stack frame's
     /// place, a path with its line), read with the languages present's own
     /// forms and the workspace's root, each line's kept by its text.
@@ -543,8 +560,6 @@ impl TestTool {
             out_scroll: ScrollHandle::new(),
             tui_tree_scroll: RowScroll::default(),
             tui_out_scroll: RowScroll::default(),
-            width: Default::default(),
-            out_width: Default::default(),
             link_forms: Rc::from([]),
             link_root: None,
             link_cache: Default::default(),
@@ -898,6 +913,7 @@ impl TestTool {
         self.announced = 0;
         self.elapsed = None;
         self.started = Some(Instant::now());
+        self.out_scroll = ScrollHandle::new();
         self.tui_out_scroll.reset();
         let Some(plan) = self.session.as_ref().map(|s| s.plan.boxed()) else {
             return;
@@ -1072,8 +1088,8 @@ impl TestTool {
             .selected
             .is_some_and(|id| id != root && self.tree.find(&self.tree.key(id)).is_none());
         if self.selected.is_none() || self.selected == Some(root) || gone {
-            self.selected = next_failed(&self.test_states(), None, true).or(Some(root));
-            self.reveal = true;
+            let first = next_failed(&self.test_states(), None, true).unwrap_or(root);
+            self.show(first, cx);
         }
     }
 
@@ -1116,10 +1132,12 @@ impl TestTool {
     }
 
     fn toggle(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&id) {
+        if self.collapsed.remove(&id) {
+            cx.notify();
+        } else {
             self.collapsed.insert(id);
+            self.select_visible(cx);
         }
-        cx.notify();
     }
 
     /// "Expand All" and "Collapse All" (the build tool's tool has the two
@@ -1130,17 +1148,17 @@ impl TestTool {
             true => HashSet::new(),
             false => all_folds(&self.tree),
         };
-        let rows = self.rows();
-        let mut at = self.selected;
-        while let Some(id) = at.filter(|id| !rows.iter().any(|r| r.id == *id)) {
-            at = self.tree.node(id).parent;
-        }
-        self.select(at.unwrap_or(self.tree.root()), cx);
+        self.select_visible(cx);
+    }
+
+    fn select_visible(&mut self, cx: &mut Context<Self>) {
+        let visible = visible_selection(&self.tree, &self.rows(), self.selected);
+        self.select(visible, cx);
     }
 
     /// The tree's menu, `at` a right click or the menu key's row.
-    fn menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let entries = [("Expand All", true), ("Collapse All", false)]
+    fn menu(&mut self, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
+        let mut entries: Vec<_> = [("Expand All", true), ("Collapse All", false)]
             .into_iter()
             .map(|(label, open)| {
                 let entity = cx.entity();
@@ -1149,6 +1167,13 @@ impl TestTool {
                 })
             })
             .collect();
+        if Skin::current(cx) == Skin::Fleet {
+            let actions = self.action_entries(cx);
+            if !actions.is_empty() {
+                entries.push(MenuEntry::Separator);
+                entries.extend(actions);
+            }
+        }
         cx.emit(ToolEvent::menu(at, entries));
     }
 
@@ -1237,7 +1262,7 @@ impl TestTool {
                 .map(|_| (ASKING.to_string(), OutKind::Dim))
                 .into_iter()
                 .chain(node_output(&self.tree, id))
-                .map(|(text, kind)| (text.into(), kind))
+                .map(|(text, kind)| (expanded_output(&text).unwrap_or_else(|| text.into()), kind))
                 .collect(),
             _ => {
                 let mut lines: Vec<(SharedString, OutKind)> = Vec::new();
@@ -1248,7 +1273,7 @@ impl TestTool {
                         (_, true) => OutKind::Error,
                         (_, false) => OutKind::Plain,
                     };
-                    lines.push((text.clone(), kind));
+                    lines.push((expanded_output(text).unwrap_or_else(|| text.clone()), kind));
                 }
                 if let Some(error) = &self.error {
                     lines.push((format!("Could not start: {error}").into(), OutKind::Error));
@@ -1513,6 +1538,9 @@ fn out_color(kind: OutKind, theme: &Theme) -> Hsla {
 }
 
 impl crate::list::ListKeys for TestTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.tree_scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.rows().len()
     }
@@ -1538,7 +1566,7 @@ impl crate::list::ListKeys for TestTool {
         }
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.shell.anchor.at(window.mouse_position());
+        let at = self.shell.anchor.menu(window.mouse_position());
         self.menu(at, cx);
     }
 }
@@ -1557,16 +1585,111 @@ impl Render for TestTool {
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(rows, window, cx)
         } else {
-            self.render_fleet(rows, window, cx)
+            let tool = cx.entity();
+            gpui::container_query(move |size, window, cx| {
+                tool.update(cx, |this, cx| this.render_fleet(rows, size, window, cx))
+            })
+            .size_full()
+            .into_any_element()
         };
         root.child(body)
     }
 }
 
 impl TestTool {
+    fn run_actions(&mut self, at: crate::menu::Origin, cx: &mut Context<Self>) {
+        let mut entries = self.action_entries(cx);
+        let counts = self.tree.counts();
+        let mut parts: Vec<_> = summary(&counts).into_iter().map(|(text, _)| text).collect();
+        parts.push(totals(&counts, self.announced, self.running(), self.time()));
+        entries.push(MenuEntry::Hint(parts.join(" · ").into()));
+        cx.emit(ToolEvent::menu(at, entries));
+    }
+
+    fn action_entries(&self, cx: &Context<Self>) -> Vec<MenuEntry> {
+        self.buttons()
+            .into_iter()
+            .filter(|&button| self.enabled(button))
+            .map(|button| {
+                let entity = cx.entity();
+                MenuEntry::custom(button.tooltip(), move |_, cx| {
+                    entity.update(cx, |this, cx| this.press(button, cx));
+                })
+            })
+            .collect()
+    }
+
+    fn action_bar(
+        &self,
+        actions: layout::Actions,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let control = |id: &'static str, tip: &'static str, path: &str, color| {
+            div()
+                .id(id)
+                .size(px(m.debug_toolbar_button))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(m.button_radius))
+                .tooltip(Tooltip::text(tip))
+                .child(icon(path, m.icon_size, color))
+        };
+        let buttons = actions.visible.into_iter().map(|button| {
+            let press = cx.entity();
+            let (path, color) = button.icon(theme);
+            let on = self.enabled(button);
+            control(
+                button.id(),
+                button.tooltip(),
+                path,
+                if on { color } else { theme.text_disabled },
+            )
+            .when(on, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(theme.ghost_hovered))
+                    .on_click(move |_, _, cx| {
+                        press.update(cx, |this, cx| this.press(button, cx));
+                    })
+            })
+        });
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(m.debug_toolbar_gap))
+            .children(buttons)
+            .when(actions.more, |d| {
+                let menu = cx.entity();
+                let anchor = crate::list::Anchor::default();
+                d.child(
+                    control(
+                        "tests-more",
+                        "More Actions",
+                        "expui/general/moreHorizontal",
+                        theme.icon_primary,
+                    )
+                    .relative()
+                    .child(anchor.child())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.ghost_hovered))
+                    .on_click(move |e, window, cx| {
+                        menu.update(cx, |this, cx| {
+                            this.shell.focus_handle().focus(window, cx);
+                            this.run_actions(anchor.menu(e.position()), cx);
+                        });
+                    }),
+                )
+            })
+    }
+
     fn render_fleet(
         &mut self,
         rows: Vec<Row>,
+        size: gpui::Size<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1577,136 +1700,96 @@ impl TestTool {
         let running = self.running();
         let counts = self.tree.counts();
 
-        // The title row: the Breakpoints tool's, with the Debug tool's
-        // toolbar buttons at its right.
-        let shown = self.buttons();
-        let summed = summary(&counts);
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let (font_size, line_height) = m.terminal_text(&cx.global::<AppSettings>().settings);
+        let layout = layout::Layout::fit(width, height, line_height, &m);
+        let stacked = layout.tree_height.is_some();
         let gap = m.debug_toolbar_gap;
-        let widths = |numbers: bool| -> f32 {
+        let summed = summary(&counts);
+        let time = self.time();
+        let total = totals(&counts, self.announced, running, time);
+        let room = (width - 2. * (m.panel_pad_x + m.debug_row_pad)).max(0.);
+        let words = if summed.is_empty() {
+            theme.ui_text_width(&total, window)
+        } else {
             summed
                 .iter()
-                .map(|(text, _)| {
-                    let text = if numbers { bare_count(text) } else { text };
-                    let weight = gpui::FontWeight::NORMAL;
-                    f32::from(text_width(text, weight, m.ui_font_size, &theme, window)) + gap
-                })
-                .sum::<f32>()
+                .map(|(text, _)| theme.ui_text_width(text, window).ceil() + gap)
+                .sum()
         };
-        let row = |gap: f32| {
-            shown.len() as f32 * m.debug_toolbar_button + shown.len().saturating_sub(1) as f32 * gap
-        };
-        let room = match self.width.get() {
-            w if w > 0. => (w - 2. * (m.panel_pad_x + m.debug_row_pad)).max(1.),
-            _ => 0.,
-        };
-        // `widths` ends in the gap before the totals or the buttons.
-        let (words_w, numbers_w) = (widths(false), widths(true));
-        let form = header_form(room, words_w, numbers_w, 0., row(gap));
-        let stacked = form == HeaderForm::Stacked;
-        let numbers = form == HeaderForm::Numbers || (stacked && words_w > room);
-        // Alone in its row and still too wide, the toolbar draws closer.
-        let button_gap = if stacked && row(gap) > room {
-            m.problems_tag_gap
+        let budget = if layout.inline {
+            layout.tree_width
+                - 2. * (m.panel_pad_x + m.debug_row_pad)
+                - 2. * (m.icon_size + m.debug_chevron_gap)
+                - theme.ui_text_width(&self.title(), window)
         } else {
-            gap
+            room - words
         };
-        let mut words: Vec<AnyElement> = Vec::new();
-        for (ix, (text, tone)) in summed.into_iter().enumerate() {
-            let whole = text.clone();
-            let text = if numbers {
-                bare_count(&text).to_string()
-            } else {
-                text
-            };
-            words.push(
-                div()
-                    .id(ElementId::NamedInteger("tests-count".into(), ix as u64))
-                    .flex_shrink_0()
-                    .mr(px(gap))
-                    .text_color(tone_color(tone, &theme))
-                    .when(numbers, |d| d.tooltip(Tooltip::text(whole)))
-                    .child(SharedString::from(text))
-                    .into_any_element(),
-            );
-        }
-        // The totals take what the counts leave, cut with `…`, and go when
-        // not even a letter fits.
-        words.push(
-            div()
-                .flex_1()
+        let actions = layout::Actions::fit(
+            self.buttons(),
+            budget,
+            running,
+            self.enabled(Button::Compare),
+            &m,
+        );
+        let count = actions.visible.len() + usize::from(actions.more);
+        let buttons_w = count as f32 * (m.debug_toolbar_button + gap);
+        let mut actions = Some(self.action_bar(actions, &theme, &m, cx));
+
+        let header = (!layout.inline).then(|| {
+            let mut labels = div()
                 .min_w_0()
                 .overflow_hidden()
-                .text_color(theme.text_secondary)
-                .child(
-                    crate::label::fitted(totals(&counts, self.announced, running, self.time()))
-                        .vanishing(),
-                )
-                .into_any_element(),
-        );
-        let buttons: Vec<AnyElement> = shown
-            .into_iter()
-            .map(|button| {
-                let on = self.enabled(button);
-                let (path, color) = button.icon(&theme);
-                let press = entity.clone();
+                .flex_1()
+                .mr(px(gap))
+                .flex()
+                .items_center();
+            let available = (room - buttons_w).max(0.);
+            let mut left = available;
+            for (ix, (text, tone)) in summed.into_iter().enumerate() {
+                let label = if words <= available {
+                    &text
+                } else {
+                    bare_count(&text)
+                };
+                let w = theme.ui_text_width(label, window).ceil();
+                if w > left {
+                    break;
+                }
+                left -= w + gap;
+                labels = labels.child(
+                    div()
+                        .id(ElementId::NamedInteger("tests-count".into(), ix as u64))
+                        .flex_shrink_0()
+                        .mr(px(gap))
+                        .text_color(tone_color(tone, &theme))
+                        .child(SharedString::from(label.to_string()))
+                        .when(words > available, |d| d.tooltip(Tooltip::text(text))),
+                );
+            }
+            let short = time.map(|_| totals(&counts, self.announced, running, None).into());
+            labels = labels.child(
                 div()
-                    .id(button.id())
-                    .size(px(m.debug_toolbar_button))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(m.button_radius))
-                    .tooltip(Tooltip::text(button.tooltip()))
-                    .when(on, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(theme.ghost_hovered))
-                            .on_click(move |_, _, cx| {
-                                press.update(cx, |this, cx| this.press(button, cx));
-                            })
-                    })
-                    .child(icon(
-                        path,
-                        m.icon_size,
-                        if on { color } else { theme.text_disabled },
-                    ))
-                    .into_any_element()
-            })
-            .collect();
-        let header = div()
-            .flex_shrink_0()
-            .mt(px(m.breakpoints_top))
-            .mx(px(m.panel_pad_x))
-            .pl(px(m.debug_row_pad))
-            .pr(px(m.debug_row_pad))
-            .flex()
-            .whitespace_nowrap()
-            .text_size(px(m.ui_font_size))
-            .map(|d| match stacked {
-                true => d.flex_col(),
-                false => d.items_center(),
-            })
-            .child(
-                div()
-                    .h(px(m.breakpoints_header))
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    // The buttons' own gap between the words and the first
-                    // button.
-                    .when(!stacked, |d| d.flex_1().mr(px(gap)))
-                    .flex()
-                    .items_center()
-                    .children(words),
-            )
-            .child(
-                div()
-                    .h(px(m.breakpoints_header))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(button_gap))
-                    .children(buttons),
+                    .text_color(theme.text_secondary)
+                    .child(crate::label::fitted(total).compact(short).hide_if_cut()),
             );
+            div()
+                .flex_shrink_0()
+                .mt(px(m.breakpoints_top))
+                .h(px(m.breakpoints_header))
+                .mx(px(m.panel_pad_x))
+                .px(px(m.debug_row_pad))
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_size(gpui::rems(1.))
+                .child(labels)
+                .children(actions.take())
+        });
 
         // The Debug tool's splitter as the line the run fills.
         let (done, total) = progress(&counts, self.announced);
@@ -1728,7 +1811,17 @@ impl TestTool {
                 }))
             });
 
-        if self.reveal {
+        let actions_width = if layout.inline {
+            buttons_w + m.panel_pad_x
+        } else {
+            0.
+        };
+        let row_width =
+            (layout.tree_width - actions_width - 2. * (m.panel_pad_x + m.debug_row_pad)).max(0.);
+        let resized = layout
+            .tree_height
+            .is_some_and(|h| (h - f32::from(self.tree_scroll.bounds().size.height)).abs() > 1.);
+        if self.reveal || resized {
             self.reveal = false;
             if let Some(ix) = rows.iter().position(|r| Some(r.id) == self.selected) {
                 self.tree_scroll.scroll_to_item(ix);
@@ -1744,7 +1837,27 @@ impl TestTool {
                 let id = row.id;
                 let click = entity.clone();
                 let menu = entity.clone();
-                let time = row.time_text();
+                let mut time = row.time_text();
+                let name_width = theme.ui_text_width(&row.name, window).ceil();
+                let slot = m.icon_size + m.debug_chevron_gap;
+                let natural_indent = if layout.tree_height == Some(m.tree_row_height) {
+                    0.
+                } else {
+                    row.depth as f32 * m.tree_indent
+                };
+                let full = natural_indent + 2. * slot + name_width;
+                let mut hint = (full > row_width).then(|| row.name.clone());
+                if let Some(duration) = &time {
+                    if full + m.debug_chevron_gap + theme.ui_text_width(duration, window)
+                        > row_width
+                    {
+                        hint = Some(format!("{} · {duration}", row.name));
+                        time = None;
+                    }
+                }
+                let arrow = row.expanded.is_some() || full <= row_width;
+                let spare = row_width - slot - if arrow { slot } else { 0. };
+                let indent = natural_indent.min((spare - name_width.min(spare * 0.5)).max(0.));
                 let fold = entity.clone();
                 let chevron = div()
                     .id(ElementId::NamedInteger("tests-fold".into(), ix as u64))
@@ -1760,9 +1873,12 @@ impl TestTool {
                             m.icon_size,
                             theme.icon_primary,
                         ))
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            fold.update(cx, |this, cx| this.toggle(id, cx));
+                            fold.update(cx, |this, cx| {
+                                this.shell.focus_handle().focus(window, cx);
+                                this.toggle(id, cx);
+                            });
                         })
                     });
                 let (path, color) = state_icon(row.state, &theme);
@@ -1783,10 +1899,11 @@ impl TestTool {
                         });
                     })
                     .when(selected, |d| d.relative().child(anchor.child()))
+                    .when_some(hint, |d, hint| d.tooltip(Tooltip::text(hint)))
                     .child(
                         div()
                             .size_full()
-                            .pl(px(m.debug_row_pad + row.depth as f32 * m.tree_indent))
+                            .pl(px(m.debug_row_pad + indent))
                             .pr(px(m.debug_row_pad))
                             .flex()
                             .items_center()
@@ -1798,15 +1915,15 @@ impl TestTool {
                             .when(selected && focused, |d| d.bg(theme.list_bg_focused))
                             .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
                             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                            .child(chevron)
+                            .when(arrow, |d| d.child(chevron))
                             .child(icon(path, m.icon_size, color))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
                                     .text_color(theme.list_text)
-                                    .child(SharedString::from(row.name)),
+                                    .child(crate::label::fitted(row.name).middle()),
                             )
                             .when_some(time, |d, time| {
                                 d.child(
@@ -1821,31 +1938,32 @@ impl TestTool {
             })
             .collect();
 
-        let zoom = m.zoom.max(0.01);
-        let stacked = self.width.get() > 0. && self.width.get() / zoom < STACK_BELOW;
         let tree = div()
             .id("tests-tree")
             .min_w_0()
             .min_h_0()
             .px(px(m.panel_pad_x))
-            .pt(px(m.debug_splitter_gap))
+            .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.tree_scroll)
             .flex()
             .flex_col()
-            .text_size(px(m.ui_font_size))
+            .text_size(gpui::rems(1.))
             .children(tree_rows)
-            .child(crate::scrollbar::top_fade(&self.tree_scroll, &theme, &m))
-            .map(|d| {
-                if stacked {
-                    d.h(relative(0.5)).flex_shrink_0()
-                } else {
-                    d.w(relative(TREE_SHARE)).flex_shrink_0().h_full()
-                }
-            });
+            .child(crate::scrollbar::top_fade(&self.tree_scroll, &theme, &m));
+        let tree = div()
+            .flex_shrink_0()
+            .w(px(layout.tree_width))
+            .mt(px(layout.gap))
+            .flex()
+            .items_center()
+            .map(|d| match layout.tree_height {
+                Some(h) => d.h(px(h)),
+                None => d.min_h_0(),
+            })
+            .child(tree.h_full())
+            .children(actions.map(|buttons| buttons.mr(px(m.panel_pad_x))));
 
-        // The output: the run tool's text and wrap.
-        let (font_size, line_height) = m.terminal_text(&cx.global::<AppSettings>().settings);
         let advance = {
             let text = cx.text_system();
             let id = text.resolve_font(&gpui::font(theme.mono_font.clone()));
@@ -1853,7 +1971,7 @@ impl TestTool {
                 .map(|s| f32::from(s.width))
                 .unwrap_or(font_size * 0.6)
         };
-        let room = self.out_width.get() - 2. * m.run_tool_pad_x;
+        let room = layout.output_width(width, &m) - 2. * m.run_tool_pad_x;
         let cols =
             (room > 0. && advance > 0.).then(|| (((room + 0.5) / advance).floor() as usize).max(1));
         let mut lines: Vec<AnyElement> = Vec::new();
@@ -1883,27 +2001,21 @@ impl TestTool {
                 );
             }
         }
-        let output = div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .relative()
-            .child(measure_width(&self.out_width))
-            .child(
-                div()
-                    .id("tests-output")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.out_scroll)
-                    .px(px(m.run_tool_pad_x))
-                    .py(px(m.debug_splitter_gap))
-                    .flex()
-                    .flex_col()
-                    .font_family(theme.mono_font.clone())
-                    .text_size(px(font_size))
-                    .line_height(px(line_height))
-                    .children(lines),
-            );
+        let output = div().flex_1().min_w_0().min_h_0().relative().child(
+            div()
+                .id("tests-output")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.out_scroll)
+                .px(px(m.run_tool_pad_x))
+                .py(px(layout.gap))
+                .flex()
+                .flex_col()
+                .font(gpui::font(theme.mono_font.clone()))
+                .text_size(px(font_size))
+                .line_height(px(line_height))
+                .children(lines),
+        );
         let splitter = div().flex_shrink_0().bg(theme.background_primary).map(|d| {
             if stacked {
                 d.h(px(m.debug_splitter)).mx(px(m.panel_pad_x))
@@ -1916,9 +2028,7 @@ impl TestTool {
             .relative()
             .flex()
             .flex_col()
-            .child(measure_width(&self.width))
-            .child(header)
-            .child(bar)
+            .when_some(header, |d, header| d.child(header).child(bar))
             .child(
                 div()
                     .flex_1()
@@ -2549,6 +2659,38 @@ mod tests {
     }
 
     #[test]
+    fn folding_selects_the_visible_parent_and_preserves_other_tests() {
+        let tree = tree();
+        let rows = tree_rows(&tree, "run", &HashSet::new());
+        let suite = rows[1].id;
+        let module = rows[2].id;
+        let leaf = rows[3].id;
+        let other = rows[5].id;
+        let collapsed = tree_rows(&tree, "run", &HashSet::from([module]));
+        assert_eq!(visible_selection(&tree, &collapsed, Some(leaf)), module);
+        assert_eq!(visible_selection(&tree, &collapsed, Some(other)), other);
+        let collapsed = tree_rows(&tree, "run", &all_folds(&tree));
+        assert_eq!(visible_selection(&tree, &collapsed, Some(leaf)), suite);
+        let collapsed = tree_rows(&tree, "run", &HashSet::from([tree.root()]));
+        assert_eq!(
+            visible_selection(&tree, &collapsed, Some(leaf)),
+            tree.root()
+        );
+    }
+
+    #[test]
+    fn a_failure_skips_the_blank_preamble_but_preserves_the_body() {
+        let output = "\r\n\n  wanted\r\n\r\n    got\n";
+        let lines = |state| {
+            result_lines(output, state)
+                .map(|(s, _)| s)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(State::Failed), ["  wanted", "", "    got"]);
+        assert_eq!(lines(State::Passed), ["", "", "  wanted", "", "    got"]);
+    }
+
+    #[test]
     fn the_output_is_the_tests_or_the_groups() {
         let mut tree = tree();
         let rows = tree_rows(&tree, "t", &HashSet::new());
@@ -2556,10 +2698,12 @@ mod tests {
             node_output(tree, id).into_iter().map(|(t, _)| t).collect()
         };
         assert_eq!(texts(&tree, rows[4].id), ["hello"]);
+        assert!(texts(&tree, rows[3].id)[0].starts_with("thread 'tests::fails'"));
         assert_eq!(texts(&tree, rows[7].id), ["No output"]);
         // A module: its tests' outputs under their names.
         let module = node_output(&tree, rows[2].id);
         assert_eq!(module[0], ("tests::fails".to_string(), OutKind::Dim));
+        assert!(module[1].0.starts_with("thread 'tests::fails'"));
         assert!(module.contains(&("tests::passes".to_string(), OutKind::Dim)));
         assert!(module.contains(&("hello".to_string(), OutKind::Plain)));
         assert_eq!(texts(&tree, rows[6].id), ["No output"]);

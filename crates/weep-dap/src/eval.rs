@@ -195,15 +195,14 @@ fn is_fallback_warning(line: &str) -> bool {
     line.starts_with("Expression evaluation in ") && line.contains("Falling back to")
 }
 
-/// An evaluation's error as one line: LLDB's "Falling back to default
-/// language" warning dropped, then the first line left with its
-/// `error: <user expression 0>:1:7: ` prefix dropped (the source excerpt
-/// after it goes too). "use of undeclared identifier 'total'" for
-/// lldb-dap's six lines on `total` in a frame without it.
+/// The first diagnostic without LLDB's language notes, severity or
+/// `<user expression 0>:1:7:` prefix. If LLDB only sent language notes,
+/// keep the original message with surrounding whitespace removed.
 pub fn clean_error(message: &str) -> String {
     let line = message
         .lines()
         .map(str::trim)
+        .filter(|line| !line.starts_with("Ran expression as '"))
         .find(|l| !l.is_empty() && !is_fallback_warning(l));
     let Some(mut line) = line else {
         return message.trim().to_string();
@@ -231,11 +230,18 @@ pub fn clean_error(message: &str) -> String {
     line.to_string()
 }
 
-/// A value's text with LLDB's fallback warning dropped, should it ever
-/// come before a value (batch 13 saw it only before errors).
-pub(crate) fn clean_result(result: String) -> String {
+/// LLDB 18 repeats the command that the console already shows above the result.
+pub(crate) fn clean_result<'a>(result: &'a str, command: Option<&str>) -> &'a str {
+    let result = match (command, result.split_once('\n')) {
+        (Some(input), Some((first, rest)))
+            if first.trim_end_matches('\r').strip_prefix("(lldb) ") == Some(input) =>
+        {
+            rest
+        }
+        _ => result,
+    };
     match result.split_once('\n') {
-        Some((first, rest)) if is_fallback_warning(first) => rest.to_string(),
+        Some((first, rest)) if is_fallback_warning(first) => rest,
         _ => result,
     }
 }
@@ -294,6 +300,19 @@ mod tests {
     }
 
     #[test]
+    fn an_out_of_scope_watch_names_the_missing_variable() {
+        let note = "Ran expression as 'C++14'.";
+        let failure = format!(
+            "{note}\nerror: <user expression 1>:1:1: use of undeclared identifier 'apples'\n    1 | apples + pears\n      | ^~~~~~"
+        );
+        assert_eq!(
+            clean_error(&failure),
+            "use of undeclared identifier 'apples'"
+        );
+        assert_eq!(clean_error(note), note);
+    }
+
+    #[test]
     fn errors_are_one_line() {
         // lldb-dap's answers, batch 13.
         let watch = "Expression evaluation in Rust not supported. Falling back to default language. Ran expression as 'Objective C++'.\nerror: <user expression 0>:1:1: use of undeclared identifier 'total'\n    1 | total * 2\n      | ^~~~~\n";
@@ -308,10 +327,23 @@ mod tests {
         assert_eq!(clean_error("evaluate failed"), "evaluate failed");
         assert_eq!(clean_error("  "), "");
         assert_eq!(
-            clean_result("Expression evaluation in Rust not supported. Falling back to default language.\n28".into()),
+            clean_result("Expression evaluation in Rust not supported. Falling back to default language.\n28", None),
             "28"
         );
-        assert_eq!(clean_result("(int) $1 = 28".into()), "(int) $1 = 28");
+        assert_eq!(clean_result("(int) $1 = 28", None), "(int) $1 = 28");
+    }
+
+    #[test]
+    fn only_the_first_line_echoing_the_command_is_removed() {
+        let out = "(lldb) bt\r\n(lldb) bt\r\nframe #0\n";
+        assert_eq!(clean_result(out, Some("bt")), "(lldb) bt\r\nframe #0\n");
+        assert_eq!(clean_result(out, Some("bt 1")), out);
+        assert_eq!(clean_result(out, None), out);
+        assert_eq!(clean_result("frame #0\n", Some("bt")), "frame #0\n");
+        assert_eq!(
+            clean_result("(lldb) bad\nerror: bad\n", Some("bad")),
+            "error: bad\n"
+        );
     }
 
     #[test]

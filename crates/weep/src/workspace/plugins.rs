@@ -47,28 +47,11 @@ impl Workspace {
     }
 
     fn plugins_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<PluginsView> {
-        let docked = self.docked.iter().find_map(|(_, tab)| match &tab.view {
-            TabView::Plugins(v) => Some((tab.id(), v.clone())),
+        if let Some(view) = self.focus_existing_tab(window, cx, |view| match view {
+            TabView::Plugins(view) => Some(view),
             _ => None,
-        });
-        if let Some((id, view)) = docked {
-            if self.reveal_docked(id, cx) {
-                return view;
-            }
-        }
-        for p in 0..self.panes.len() {
-            let found = self.panes[p]
-                .tabs
-                .iter()
-                .enumerate()
-                .find_map(|(ix, t)| match &t.view {
-                    TabView::Plugins(v) => Some((ix, v.clone())),
-                    _ => None,
-                });
-            if let Some((ix, view)) = found {
-                self.activate_tab(p, ix, window, cx);
-                return view;
-            }
+        }) {
+            return view;
         }
         let view = cx.new(PluginsView::new);
         let root = self.root.clone();
@@ -105,27 +88,15 @@ impl Workspace {
             },
         )
         .detach();
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        pane.tabs.push(Tab {
-            view: TabView::Plugins(view.clone()),
-            preview: false,
-        });
-        pane.active = Some(pane.tabs.len() - 1);
-        pane.scroll.scroll_to_item(pane.tabs.len() - 1);
-        self.focus_editor_now(window, cx);
-        self.after_activate(cx);
+        self.add_focused_tab(TabView::Plugins(view.clone()), window, cx);
         view
     }
 
     /// Every open Plugins tab, read again.
     pub(super) fn refresh_plugins(&mut self, cx: &mut Context<Self>) {
         let views: Vec<Entity<PluginsView>> = self
-            .panes
-            .iter()
-            .flat_map(|pane| pane.tabs.iter().map(|tab| &tab.view))
-            .chain(self.docked.iter().map(|(_, tab)| &tab.view))
-            .filter_map(|view| match view {
+            .every_tab()
+            .filter_map(|tab| match &tab.view {
                 TabView::Plugins(v) => Some(v.clone()),
                 _ => None,
             })
@@ -270,15 +241,9 @@ impl Workspace {
 
     /// The index's link: the Settings tab at its "Pack Index" group.
     fn show_index_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings(&crate::actions::OpenSettings, window, cx);
-        let group = crate::plugins_view::INDEX_SETTINGS_GROUP;
-        for pane in &self.panes {
-            for tab in &pane.tabs {
-                if let TabView::Settings(view) = &tab.view {
-                    view.update(cx, |view, cx| view.show_group(group, cx));
-                }
-            }
-        }
+        self.settings_tab(window, cx).update(cx, |view, cx| {
+            view.show_group(crate::plugins_view::INDEX_SETTINGS_GROUP, cx);
+        });
     }
 
     /// Install from the index, on the user's click: downloaded and checked

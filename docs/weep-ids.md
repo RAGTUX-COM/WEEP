@@ -6,10 +6,11 @@ under `weep/`, a settings key under `weep.`. No Fleet id or key starts with eith
 every one of them, whatever language or milestone it came with (moved here from
 `docs/rust-tools.md` in M11, when a second language began to add rows).
 
-Chords: an action of WEEP's own has none in Fleet's keymap (WEEP's bundled
-`assets/keymap/default.json` binds only `weep/database/run`, in a SQL file's editor; the data
-grid's keys are its own context's, `data_grid.rs`). In a preset, WEEP's own actions take that
-IDE's default chords from one data file per preset in Fleet's keymap format,
+Fleet's keymap has no chords for WEEP's own actions. WEEP's bundled
+`assets/keymap/default.json` binds `weep/maximize-editor` and the bookmark digits.
+In SQL editors it also binds `weep/database/run`. The data grid has its own keys in
+`data_grid.rs`. For each preset, WEEP reads the IDE's default chords for WEEP's own
+actions from a file in Fleet's keymap format,
 `crates/weep/assets/keymap/<preset>-weep.json` (only `intellij-weep.json` so far, from
 RustRover's default keymaps: `$default` for Windows and Linux, "Mac OS X 10.5+" for macOS),
 loaded by `weep-keymap` like any Fleet keymap. `Keymap::merge_preset` (`weep-keymap`,
@@ -82,6 +83,7 @@ WEEP's config folder is WEEP's.
 | `weep/show-workspace-menu` | action | The workspace menu under the toolbar's workspace name, by keys (its rows are Fleet's ids). Fleet's name button has no action id |
 | `weep/show-settings-menu` | action | The menu under the toolbar's gear, by keys: Fleet's rows Settings (`open-settings`), Keymap (`select-keymap`), Theme (`select-theme`) and Configure Workspace... (`weep/configure-workspace`); Plugins (`open-plugins`, the Plugins tab with the installed packs, `docs/plugins.md` step 4); Fleet's What's New and License Manager rows have nothing behind them in WEEP and are left out. Fleet's gear has no action id |
 | `weep/configure-workspace` | action | The gear menu's "Configure Workspace...": the Settings tab, an open one reused, switched to the workspace scope. Fleet's row has no action id |
+| `weep/maximize-editor` | action | Ctrl+Shift+F12 (⇧⌘F12 on macOS) hides the open panels. Press it again to restore them. Fleet's `hide-all-panels` has no restore step. |
 | `weep/next-tool-tab` | action | The next tool tab, around the ends, in the panel holding the focus. Fleet's `next-tab` and `prev-tab` are the editor's tabs; the keyboard probe found no chord that walks a panel's tab row |
 | `weep/prev-tool-tab` | action | The tool tab before, likewise |
 | `weep/close-tool-tab` | action | Closes the active tool tab of the panel holding the focus. Fleet's `close-tab` closes an editor tab (WEEP's closes a focused terminal's too) |
@@ -90,8 +92,13 @@ WEEP's config folder is WEEP's.
 | `weep/move-tab-into-new-window` | action, no chord | "Move into New Window": every file tab of the active split opens in a window of its own on the same workspace, in their order with the active one active, each caret and unsaved text with them, and they leave this window (the split's Settings or tool tabs stay; a window whose last tab left closes), as a tab dragged out of the window does; its corner at the pointer. A row of the editor tab row's menu (a right click past the last tab, WEEP's own at the owner's ask, VS Code's rows, which act on the whole editor group). Fleet has a tab torn off by the mouse only, with no action id |
 | `weep/copy-tab-into-new-window` | action, no chord | "Copy into New Window": the same, the tabs staying here too; the new window reads the files from disk and follows this window's saves (unsaved text stays here) |
 
-The main menu (`crates/weep/src/main_menu.rs`) adds no id of WEEP's own: its rows are on
-Fleet's ids, read off Fleet's menu by chord or by a chord added in its Keymap tab (the menu
+**View › Side Panels** and the editor tab bar's **⋮** menu show **Maximize Editor** or
+**Restore Panels**. Restore keeps any panel you opened in the meantime. If you reopen a panel
+and close it yourself, it stays closed. **Hide All Panels** cancels the restore.
+WEEP saves the layout as if you had restored the panels.
+
+The other main menu rows (`crates/weep/src/main_menu.rs`) use Fleet's ids,
+read off Fleet's menu by chord or by a chord added in its Keymap tab (the menu
 lanes' probe, 2026-12-18). Two came from Fleet's keymaps instead: `maximize-window` (Window ›
 Maximize; Fleet's `intellij.json` binds it on macOS) and `new-workspace` (New Window;
 `vscode.json`). `about`, WEEP's id for About before Fleet's `show-about-dialog` was seen, is

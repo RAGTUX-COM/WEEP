@@ -74,8 +74,7 @@ impl Workspace {
         at: weep_pack::shown::Location,
         cx: &mut Context<Self>,
     ) {
-        self.open_path(at.path.clone(), false, cx);
-        if let Some(editor) = self.active_editor().cloned() {
+        if let Some(editor) = self.edit_path(&at.path, cx) {
             editor.update(cx, |e, cx| {
                 let buffer = &e.document.read(cx).buffer;
                 let rows = buffer.line_count();

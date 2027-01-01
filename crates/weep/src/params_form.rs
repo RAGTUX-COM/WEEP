@@ -257,8 +257,8 @@ impl Render for ParamsPopup {
                 .border_1()
                 .border_color(theme.popup_border)
                 .bg(theme.popup_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .font(theme.ui_font.clone())
+                .text_size(gpui::rems(1.))
                 .text_color(theme.popup_text)
                 .shadow(vec![BoxShadow {
                     color: theme.shadow_medium,

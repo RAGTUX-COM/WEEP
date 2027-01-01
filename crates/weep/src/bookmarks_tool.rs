@@ -40,14 +40,15 @@ use crate::bookmarks::{row_text, BookmarkList, BookmarkStore, FileBookmarks};
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
 use crate::input::{InputEvent, TextInput};
+use crate::label::{count_badge, fitted, name_and_detail};
 use crate::menu::{MenuEntry, MenuItem};
 use crate::rust_tools::ToolShell;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyBinding, MouseButton, Pixels, Point, Render, ScrollHandle,
-    SharedString, Subscription, Window,
+    Focusable, FontWeight, KeyBinding, MouseButton, Render, ScrollHandle, SharedString,
+    Subscription, Window,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -63,7 +64,7 @@ pub enum BookmarksToolEvent {
     Open { path: PathBuf, line: usize },
     /// A row's menu at a window position.
     Menu {
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         entries: Rc<RefCell<Vec<MenuEntry>>>,
     },
     /// Delete this list; the workspace asks first when it holds bookmarks.
@@ -353,12 +354,16 @@ fn bind_keys(cx: &mut App) {
     if BOUND.swap(true, Ordering::SeqCst) {
         return;
     }
-    let ctx = Some("BookmarksTool");
-    cx.bind_keys([
+    cx.bind_keys(bookmark_keys());
+}
+
+fn bookmark_keys() -> [KeyBinding; 3] {
+    let ctx = Some("BookmarksTool && !Input");
+    [
         KeyBinding::new("delete", DeleteBookmark, ctx),
         KeyBinding::new("backspace", DeleteBookmark, ctx),
         KeyBinding::new("f2", RenameBookmark, ctx),
-    ]);
+    ]
 }
 
 /// A list's glyph in the tui skin (JetBrains Mono has it).
@@ -682,7 +687,7 @@ impl BookmarksTool {
     /// Bookmark, Move to List (a submenu of the other lists, while lists
     /// show), New List, Delete Bookmark. On a list: Rename List, Set as
     /// Default List, New List, Delete List. On a file: New List.
-    fn menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn menu(&mut self, ix: usize, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         self.select(ix, cx);
         let Some(key) = self.selected.clone() else {
             return;
@@ -789,7 +794,7 @@ impl BookmarksTool {
             _ => vec![new_list],
         };
         cx.emit(BookmarksToolEvent::Menu {
-            at,
+            at: at.into(),
             entries: Rc::new(RefCell::new(entries)),
         });
     }
@@ -802,6 +807,9 @@ fn remove(path: &Path, id: u64, cx: &mut App) {
 }
 
 impl crate::list::ListKeys for BookmarksTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.rows(cx).len()
     }
@@ -811,6 +819,9 @@ impl crate::list::ListKeys for BookmarksTool {
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.select(ix, cx);
+    }
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.shell.focus_handle())
     }
     fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.set_folded(true, cx);
@@ -824,7 +835,7 @@ impl crate::list::ListKeys for BookmarksTool {
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         if let Some(ix) = self.selected_index(&rows) {
-            let at = self.shell.anchor.at(window.mouse_position());
+            let at = self.shell.anchor.menu(window.mouse_position());
             self.menu(ix, at, cx);
         }
     }
@@ -855,23 +866,6 @@ impl Render for BookmarksTool {
         };
         root.child(body)
     }
-}
-
-/// The count's badge, the Search tool's.
-fn badge(count: usize, theme: &Theme, m: &Metrics) -> gpui::Div {
-    div()
-        .h(px(m.search_badge))
-        .min_w(px(m.search_badge))
-        .px(px(m.search_badge / 4.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(theme.search_counter_bg)
-        .text_color(theme.text_primary)
-        .text_size(px(m.search_badge_font))
-        .child(SharedString::from(count.to_string()))
 }
 
 impl BookmarksTool {
@@ -952,6 +946,14 @@ impl BookmarksTool {
                             theme.icon_secondary,
                         ))
                 };
+                let tip = match &row {
+                    Row::File { path, .. } => {
+                        Some(crate::debug_tool::relative_path(path, &self.root))
+                    }
+                    Row::Mark { text, .. } => Some(text.clone()),
+                    Row::List { name, .. } => Some(name.clone()),
+                    Row::NewList => None,
+                };
                 let inner = match &row {
                     Row::List {
                         name,
@@ -972,24 +974,14 @@ impl BookmarksTool {
                             inner.child(field())
                         } else {
                             inner
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_color(theme.list_text)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(SharedString::from(name.clone())),
-                                )
-                                .when(*default, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(theme.list_text_secondary)
-                                            .child("default"),
-                                    )
-                                })
-                                .child(div().flex_1().min_w_0())
-                                .child(badge(*count, &theme, &m))
+                                .child(name_and_detail(
+                                    name.clone(),
+                                    default.then(|| fitted("default").hide_if_cut()),
+                                    true,
+                                    m.tree_icon_gap,
+                                    &theme,
+                                ))
+                                .child(count_badge(*count, &theme, &m))
                         }
                     }
                     Row::NewList => inner
@@ -1013,22 +1005,14 @@ impl BookmarksTool {
                         .pl(px(m.search_result_chevron_x + step(*nested)))
                         .child(chevron(*folded, row.key()))
                         .child(icon(file_icon(name), m.icon_size, theme.icon_secondary))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.list_text)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(SharedString::from(name.clone())),
-                        )
-                        .children(dir.clone().map(|d| {
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_color(theme.list_text_secondary)
-                                .child(crate::label::fitted(d))
-                        }))
-                        .child(div().flex_1().min_w_0())
-                        .child(badge(*count, &theme, &m)),
+                        .child(name_and_detail(
+                            name.clone(),
+                            dir.clone().map(|d| fitted(d).middle().vanishing()),
+                            true,
+                            m.tree_icon_gap,
+                            &theme,
+                        ))
+                        .child(count_badge(*count, &theme, &m)),
                     Row::Mark {
                         line,
                         text,
@@ -1066,13 +1050,16 @@ impl BookmarksTool {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .text_color(text_color)
-                                    .child(SharedString::from(text.clone())),
+                                    .child(fitted(text.clone())),
                             )
                         }
                     }
                 };
                 div()
                     .id(ElementId::NamedInteger("bookmark-row".into(), ix as u64))
+                    .when_some(tip.filter(|_| !editing), |d, tip| {
+                        d.tooltip(crate::tooltip::Tooltip::text(tip))
+                    })
                     .h(px(m.search_result_row))
                     .py(px(m.search_result_fill_inset))
                     .flex_shrink_0()
@@ -1099,8 +1086,7 @@ impl BookmarksTool {
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .children(children)
             .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
             .into_any_element()
@@ -1342,6 +1328,20 @@ mod tests {
     use super::*;
     use crate::bookmarks::{Bookmark, Invalid};
 
+    #[test]
+    fn editing_a_description_keeps_rename_and_delete_off_the_bookmark() {
+        let keys = gpui::Keymap::new(bookmark_keys().into());
+        let stack = [
+            crate::list::context("BookmarksTool"),
+            gpui::KeyContext::parse("Input").unwrap(),
+        ];
+        for key in ["f2", "delete", "backspace"] {
+            let typed = [gpui::Keystroke::parse(key).unwrap()];
+            assert_eq!(keys.bindings_for_input(&typed, &stack[..1]).0.len(), 1);
+            assert!(keys.bindings_for_input(&typed, &stack).0.is_empty());
+        }
+    }
+
     fn mark(path: &str, id: u64, line: usize, text: &str, invalid: bool) -> Row {
         Row::Mark {
             list: 0,
@@ -1424,7 +1424,7 @@ mod tests {
                     folded: false,
                     nested: false,
                 },
-                mark("/w/src/lib.rs", 4, 9, "10: ", false),
+                mark("/w/src/lib.rs", 4, 9, "Line 10", false),
             ]
         );
         // A folded file shows its row alone.
@@ -1493,7 +1493,7 @@ mod tests {
                 "  M 3: gone();",
                 "  M [3] 5: the loop",
                 "F lib.rs 1",
-                "  M 10: ",
+                "  M Line 10",
             ]
         );
     }
@@ -1532,7 +1532,7 @@ mod tests {
                 "  F main.rs 1",
                 "    M 1: fn main() {",
                 "  F lib.rs 1",
-                "    M 10: ",
+                "    M Line 10",
                 "L Parser 2 default",
                 "  F main.rs 2",
                 "    M 3: gone();",

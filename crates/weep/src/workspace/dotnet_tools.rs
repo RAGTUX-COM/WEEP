@@ -147,13 +147,8 @@ impl Workspace {
             PackagesEvent::Open(project, id) => {
                 let (path, line) = packages::place(project, id);
                 this.record_history(cx);
-                this.open_path(path.clone(), false, cx);
-                let shown = this.active_editor().cloned().filter(|e| {
-                    e.read(cx).document.read(cx).path.as_deref() == Some(path.as_path())
-                });
-                if let Some(editor) = shown {
+                if let Some(editor) = this.edit_path(&path, cx) {
                     editor.update(cx, |e, cx| e.goto(line, 0, cx));
-                    this.focus_active_editor(cx);
                 }
             }
             PackagesEvent::EditSettings => {

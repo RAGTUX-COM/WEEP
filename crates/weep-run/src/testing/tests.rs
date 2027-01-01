@@ -1040,6 +1040,8 @@ fn a_coverage_run_shows_its_output_and_stops_whole() {
     watched.stop();
     assert!(job.join().unwrap().is_err());
     wait_for("the test binary ends", || !alive(test));
+    // cargo llvm-cov --ignore-run-fail captures the initial build's output.
+    assert!(said.contains("Running unittests"), "{said}");
     started.extend(watched.poll().into_iter().filter_map(|e| match e {
         crate::WatchedEvent::Started(command) => Some(command.display),
         _ => None,

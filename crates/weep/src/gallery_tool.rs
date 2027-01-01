@@ -218,8 +218,7 @@ impl GalleryTool {
             .pb(px(GAP * z))
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(
                 div()
                     .mt(px(m.panel_pad_x * 2.))

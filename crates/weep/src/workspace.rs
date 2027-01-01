@@ -14,7 +14,7 @@ use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::find::{FindBar, FindBarEvent};
 use crate::jump_to::{JumpTo, JumpToEvent};
 use crate::layout::{Layout, PanelLayout};
-use crate::popup::{Prompt, PromptEvent, PromptKind};
+use crate::popup::{BranchStart, Prompt, PromptEvent, PromptKind};
 mod authors; // M12: the author as code vision (blame per file, off the main thread)
 mod bookmarks; // M12: the Bookmarks tool, next and previous bookmark
 mod branch_menu; // M10: the branch-menu lane (the branch tag's rows, "⋮", Remote Branches)
@@ -34,7 +34,14 @@ mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/
 mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd), JSON as C# types
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
+mod file_clipboard;
+mod file_conflict;
+pub(crate) use file_clipboard::FileClipboard;
+mod file_create;
+mod file_delete;
+mod file_rename;
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
+mod git_compare;
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
 mod goto_kinds; // M12 (lane 8): run configurations, Git and snapshots in Goto
 mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, the questions
@@ -49,14 +56,20 @@ mod packs; // packs with code: their instances, actions, outcomes and processes
 mod packs_live; // packs taking effect while WEEP runs: what went taken away, languages detected again
 pub(crate) use packs::packs_gone_globally;
 mod dotnet_tools; // the C# and F# pack's rung 6: NuGet packages checked, EF Core's commands
+mod empty_panel;
 mod kept_tools; // the panels' tools over a restart
-mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
+mod open_files;
+mod panel_keys; // Maximize Editor and a panel's tool tabs by keys
+pub(crate) use panel_keys::PanelCommand;
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)
+mod push;
 mod query_history; // the databases pack's revisit, step 11: each connection's statements kept, listed
 mod query_params; // the databases pack, step 18: a run's parameters asked for
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod repl; // the language consoles: Python's (Fleet's python/console/*) and F# Interactive, the editor's code sent to one
+mod replace;
+mod revisions;
 mod runs;
 mod settings_menu; // the toolbar gear's menu, the Keymap and Theme selectors
 mod smart;
@@ -74,6 +87,7 @@ mod test_icons; // the web pack: run icons from the syntax tree
 mod test_jump; // the test-to-tested jump by name (`weep/goto-test`), any language whose row names its tests
 mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
+mod tool_menu;
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
 mod vim; // vim mode: the keys before the keymap, the effects, the status bar's pill
 mod vim_rc; // vim mode's `weep/vim/edit-rc` and `weep/vim/reload-rc`, the vimrc's errors
@@ -87,19 +101,19 @@ use crate::menu::ContextMenu;
 use crate::notifications::{Level, Notifications};
 use crate::run_popup::RunPopup;
 use crate::run_tool::RunView;
-use crate::scrollbar::{scrollbar, EmptyView};
+use crate::scrollbar::EmptyView;
 use crate::search_tool::SearchTool;
 use crate::settings::{self, AppSettings};
 use crate::settings_view::SettingsView;
 use crate::terminal::TerminalView;
-use crate::theme::{metrics::EMPTY_PANEL_INSET, Metrics, Theme};
+use crate::theme::{Metrics, Theme};
 use crate::toolbar;
 use crate::tooltip::Tooltip;
 use gpui::AnyWindowHandle;
 use gpui::{
     canvas, deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, Div,
-    DragMoveEvent, ElementId, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
+    DragMoveEvent, ElementId, Entity, EntityId, FocusHandle, Focusable, FontWeight, MouseButton,
+    Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -142,19 +156,14 @@ impl Side {
 
     fn icon(self) -> &'static str {
         match self {
-            Side::Left => "weep/panel-left-24",
-            Side::Bottom => "weep/panel-bottom-24",
-            Side::Right => "weep/panel-right-24",
+            Side::Left => "weep/panel-left-open",
+            Side::Bottom => "weep/panel-bottom-open",
+            Side::Right => "weep/panel-right-open",
         }
     }
 }
 
-/// The tools a panel can show, Fleet's names. The seven Fleet lacks are
-/// M9's (`rust_tools.rs`: Call Hierarchy, Cargo, Coverage, Disassembly,
-/// Memory, Parallel Stacks, Tests), named in WEEP's own words. Build Output and
-/// Preview have no content yet and show their name; Problems is M12's
-/// (`problems_tool.rs`). M10 adds
-/// Snapshots (`snapshots_tool.rs`) and Fleet's devkit Gallery (`gallery_tool.rs`).
+/// The tools a panel can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     /// M12: the workspace's bookmarks (`bookmarks_tool.rs`); WEEP's own.
@@ -219,6 +228,8 @@ pub enum Tool {
 }
 
 impl Tool {
+    const DEFAULT_LEFT: [Tool; 4] = [Tool::Files, Tool::Search, Tool::Git, Tool::History];
+
     /// Alphabetical, as Fleet's chooser lists them, ignoring case
     /// ("Terminal", "Tests", "TODO").
     pub const ALL: [Tool; 31] = [
@@ -385,8 +396,7 @@ impl Tool {
     }
 }
 
-/// A tool's tab in a panel. Most tools are one of a kind; terminals are
-/// many, told apart by `instance` (M5).
+/// A tool's tab in a panel. Searches, terminals and runs have one `instance` per tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolTab {
     pub tool: Tool,
@@ -397,6 +407,35 @@ impl ToolTab {
     fn single(tool: Tool) -> ToolTab {
         ToolTab { tool, instance: 0 }
     }
+
+    fn docked(instance: usize) -> ToolTab {
+        ToolTab {
+            tool: Tool::Docked,
+            instance,
+        }
+    }
+
+    fn extra_search(&self) -> bool {
+        self.tool == Tool::Search && self.instance != 0
+    }
+
+    fn terminal_id(&self) -> Option<usize> {
+        (self.tool == Tool::Terminal).then_some(self.instance)
+    }
+
+    fn has_close_button(&self, side: Side) -> bool {
+        side != Side::Left || !Tool::DEFAULT_LEFT.contains(&self.tool) || self.extra_search()
+    }
+
+    fn matches_jump(&self, tool: Tool) -> bool {
+        self.tool == tool && !self.extra_search()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowTab {
+    Editor(EntityId),
+    Tool(ToolTab),
 }
 
 /// A tab row's tabs as last laid out, in the order shown: each tab's index
@@ -416,12 +455,11 @@ struct Half {
     id: usize,
     tools: Vec<ToolTab>,
     active: usize,
+    find: Option<Entity<FindBar>>,
     focus_handle: FocusHandle,
     /// The empty panel's "Open Tool" button, which takes focus when the panel opens.
     button_focus: FocusHandle,
-    /// Where the `+` and the "Open Tool" button were last laid out, for the chooser.
-    plus_anchor: Rc<Cell<Bounds<Pixels>>>,
-    button_anchor: Rc<Cell<Bounds<Pixels>>>,
+    tool_button: crate::list::Anchor,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<Cell<(usize, usize)>>,
     /// The island and its tab row as last laid out, for a dragged tab.
@@ -439,15 +477,33 @@ struct Half {
 }
 
 impl Half {
+    fn track_bounds(&self) -> impl IntoElement {
+        let cell = self.bounds.clone();
+        let empty = self.tools.is_empty();
+        canvas(
+            move |bounds, window, _| {
+                let previous = cell.replace(bounds);
+                if empty && previous.size != bounds.size {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     fn new(tools: Vec<ToolTab>, cx: &mut App) -> Half {
         Half {
             id: next_island_id(),
             tools,
             active: 0,
+            find: None,
             focus_handle: cx.focus_handle(),
             button_focus: cx.focus_handle(),
-            plus_anchor: Rc::new(Cell::new(Bounds::default())),
-            button_anchor: Rc::new(Cell::new(Bounds::default())),
+            tool_button: Default::default(),
             tui_grid: Rc::new(Cell::new((0, 0))),
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
@@ -484,9 +540,105 @@ fn panel_toggle(open: bool, focused: bool, by_button: bool) -> PanelToggle {
     }
 }
 
+fn fit_panels(
+    mut m: Metrics,
+    viewport: gpui::Size<Pixels>,
+    shown: [f32; 3],
+    status: bool,
+) -> Metrics {
+    let fit = |room: f32, editor: f32, panel: f32, drawers: &[f32]| {
+        let mut available = room;
+        let mut required = editor;
+        for &amount in drawers {
+            if amount > 0. {
+                available -= (amount * m.island_margin).round();
+                required += panel;
+            }
+        }
+        (available / required).clamp(0., 1.)
+    };
+    let [left, bottom, right] = shown;
+    let width = f32::from(viewport.width) - 2. * m.outer_margin;
+    let height = f32::from(viewport.height)
+        - m.toolbar_height
+        - if status { m.status_bar_height } else { 0. };
+    let x = fit(width, m.editor_min_width, m.panel_min_width, &[left, right]);
+    let y = fit(height, m.editor_min_height, m.panel_min_height, &[bottom]);
+    m.panel_min_width *= x;
+    m.editor_min_width *= x;
+    m.panel_min_height *= y;
+    m.editor_min_height *= y;
+    if bottom > 0. {
+        let room = (height - (bottom * m.island_margin).round()).max(0.);
+        let row = m.editor_tab_bar_height + m.editor_line_height.ceil();
+        let controls = m.panel_tab_height + 2. * m.control_border;
+        let lower_row = row.min(room * 0.5);
+        let editor = (row + controls).min(room - lower_row);
+        m.editor_min_height = m.editor_min_height.max(editor);
+        m.panel_min_height = m.panel_min_height.min(room - m.editor_min_height);
+    }
+    m
+}
+
 #[cfg(test)]
 mod panel_toggle_tests {
     use super::*;
+
+    #[test]
+    fn both_sidebars_and_the_bottom_tool_fit_a_short_zoomed_window() {
+        for zoom in [0.8, 1., 1.2, 1.55, 2.] {
+            for width in [600., 920., 1400.] {
+                for shown in [[1., 1., 1.], [1., 0.5, 0.5], [0., 1., 1.], [1., 0., 0.]] {
+                    let original = Metrics::at(zoom);
+                    let viewport = gpui::size(px(width), px(499.));
+                    let m = fit_panels(original, viewport, shown, true);
+                    let [left, bottom, right] = shown;
+                    let gap = |amount: f32| (amount * m.island_margin).round();
+                    let side = |amount: f32| {
+                        if amount > 0. {
+                            m.panel_min_width + gap(amount)
+                        } else {
+                            0.
+                        }
+                    };
+                    let space = width - 2. * m.outer_margin;
+                    assert!(side(left) + m.editor_min_width + side(right) <= space + 0.01);
+                    let height = 499. - m.toolbar_height - m.status_bar_height;
+                    let lower = if bottom > 0. {
+                        m.panel_min_height + gap(bottom)
+                    } else {
+                        0.
+                    };
+                    assert!(m.editor_min_height + lower <= height + 0.01);
+                    if space
+                        >= 2. * (original.panel_min_width + original.island_margin.ceil())
+                            + original.editor_min_width
+                    {
+                        assert_eq!(m.editor_min_width, original.editor_min_width);
+                        assert_eq!(m.panel_min_width, original.panel_min_width);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_window_shares_space_between_tool_controls_and_the_editor() {
+        let m = Metrics::at(1.8);
+        let viewport = gpui::size(px(818.), px(437.));
+        let fitted = fit_panels(m, viewport, [1., 1., 1.], true);
+        let row = m.editor_tab_bar_height + m.editor_line_height;
+        assert!(fitted.editor_min_height >= row + m.button_height + 2. * m.control_border);
+        assert!(fitted.panel_min_height >= row);
+    }
+
+    #[test]
+    fn a_zoomed_editor_keeps_a_whole_row_above_the_bottom_drawer() {
+        let m = Metrics::at(2.);
+        let viewport = gpui::size(px(858.), px(428.));
+        let fitted = fit_panels(m, viewport, [0., 1., 0.], true);
+        assert!(fitted.editor_min_height >= m.editor_tab_bar_height + m.editor_line_height);
+    }
 
     #[test]
     fn alt_1_focuses_then_hides_then_shows() {
@@ -588,27 +740,6 @@ impl Panel {
     }
 }
 
-/// The `+` chooser (or the empty panel's "Open Tool" list).
-struct Chooser {
-    side: Side,
-    /// The `+` or the "Open Tool" button it opened from; the box is placed
-    /// from it each frame (`menu_placement::dropdown`, and
-    /// `dropdown_cells` on the tui skin's grid).
-    anchor: Bounds<Pixels>,
-    /// The tui skin's list: its first row shown, and how many rows show.
-    tui_scroll: Cell<crate::skin::RowScroll>,
-    tui_visible: Cell<usize>,
-    query: String,
-    selected: usize,
-    focus_handle: FocusHandle,
-    scroll: ScrollHandle,
-    /// The tools offered in this workspace (`Workspace::offered_tools`).
-    tools: Vec<Tool>,
-    /// The tools called and shown otherwise here than by their own name
-    /// and icon (`Workspace::tool_titles`: the build tool's tool).
-    titles: ToolTitles,
-}
-
 impl CellRect {
     fn rect(self) -> crate::tiling::Rect {
         crate::tiling::Rect::new(self.x as f32, self.y as f32, self.w as f32, self.h as f32)
@@ -629,25 +760,6 @@ impl CellRect {
             point(origin.x + cell.cols(self.x), origin.y + cell.rows(self.y)),
             gpui::size(cell.cols(self.w), cell.rows(self.h)),
         )
-    }
-}
-
-impl Chooser {
-    fn matches(&self) -> Vec<Tool> {
-        let q = self.query.to_lowercase();
-        self.tools
-            .iter()
-            .copied()
-            .filter(|t| q.is_empty() || self.label(*t).to_lowercase().contains(&q))
-            .collect()
-    }
-
-    fn label(&self, tool: Tool) -> SharedString {
-        tool_title(&self.titles, tool).0
-    }
-
-    fn icon(&self, tool: Tool) -> &'static str {
-        tool_title(&self.titles, tool).1
     }
 }
 
@@ -704,9 +816,6 @@ struct TuiGeometry {
 
 /// The fewest columns the editor keeps between the side panels.
 const TUI_MIN_CENTRE: usize = 12;
-
-/// The tool chooser's width in the tui skin, frame included.
-const TUI_CHOOSER_COLS: usize = 24;
 
 /// Lays the islands on a `cols` x `rows` grid. `panels` are the left,
 /// bottom and right panels' wanted extents in cells, `None` when closed.
@@ -846,6 +955,12 @@ struct Tab {
     preview: bool,
 }
 
+struct ClosedFile {
+    path: PathBuf,
+    /// The split id and tab index, absent for a file closed in a panel.
+    slot: Option<(usize, usize)>,
+}
+
 impl Tab {
     fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.view {
@@ -943,13 +1058,13 @@ struct Pane {
     /// selected tab (`workspace/tab_strip.rs`).
     scroll: ScrollHandle,
     revealed: Rc<Cell<tab_strip::Revealed>>,
+    tab_button: crate::list::Anchor,
     focus_handle: FocusHandle,
     /// The split's find and replace bar, over its active editor.
     find: Entity<FindBar>,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<Cell<(usize, usize)>>,
-    /// M10: the selected row of the empty pane's recent files.
-    recent_selected: usize,
+    recents: empty_pane::RecentList,
     /// The empty pane's three tiles as stops (`focus_cycle.rs`).
     tile_focus: [FocusHandle; 3],
     /// The island and its tab row as last laid out, for a dragged tab.
@@ -961,24 +1076,17 @@ struct Pane {
 
 impl Pane {
     fn new(cx: &mut Context<Workspace>) -> Pane {
-        let find = cx.new(FindBar::new);
-        cx.subscribe(&find, |this, _, event: &FindBarEvent, cx| match event {
-            FindBarEvent::Closed => this.focus_active_editor(cx),
-            FindBarEvent::Changed => cx.notify(),
-            // The editor's bar searches by itself.
-            FindBarEvent::Query { .. } | FindBarEvent::Step { .. } => {}
-        })
-        .detach();
         Pane {
             id: next_island_id(),
             tabs: Vec::new(),
             active: None,
             scroll: ScrollHandle::new(),
             revealed: Rc::default(),
+            tab_button: Default::default(),
             focus_handle: cx.focus_handle(),
-            find,
+            find: Workspace::new_find_bar(cx),
             tui_grid: Rc::new(Cell::new((0, 0))),
-            recent_selected: 0,
+            recents: Default::default(),
             tile_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
@@ -988,6 +1096,12 @@ impl Pane {
 
     fn active_tab(&self) -> Option<&Tab> {
         self.active.and_then(|ix| self.tabs.get(ix))
+    }
+
+    fn file_index(&self, path: &Path, cx: &App) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|t| t.path(cx).as_deref() == Some(path))
     }
 }
 
@@ -1020,7 +1134,7 @@ struct TabGhost {
 impl Render for TabGhost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         if !self.shown {
             return div().into_any_element();
         }
@@ -1065,7 +1179,11 @@ impl Render for TabGhost {
                 &theme,
                 &m,
             )
-            .when(self.selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .font_weight(if self.selected {
+                FontWeight::SEMIBOLD
+            } else {
+                crate::theme::UI_LABEL_WEIGHT
+            })
         };
         div()
             .child(
@@ -1078,8 +1196,7 @@ impl Render for TabGhost {
                     .border_color(theme.tab_drag_outline)
                     // Opaque: what lies under it shows only as the frost.
                     .bg(theme.island_background)
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .children(self.frost.layer(self.shift, window, &theme, &m))
                     .child(body),
             )
@@ -1260,11 +1377,11 @@ pub struct Workspace {
     /// The editor region as last laid out, for the splitters and the band.
     editor_area: Rc<Cell<Bounds<Pixels>>>,
     panels: [Panel; 3],
+    hidden_panels: panel_keys::HiddenPanels,
     /// Paths of closed tabs, most recent last, for `tabs/reopen-closed-tab`.
     closed: Vec<Closed>,
-    /// M13: the terminal that had the focus when the dialog took it, or the
-    /// Docker tool's tree that asked: a cancel gives it back.
-    dialog_terminal: Option<FocusHandle>,
+    /// Where to send the next keystroke if the dialog is cancelled.
+    dialog_return: Option<FocusHandle>,
     /// M13: what each terminal last sent a system notification for, and when.
     status_notified:
         std::collections::HashMap<usize, (weep_terminal::status::State, std::time::Instant)>,
@@ -1276,7 +1393,6 @@ pub struct Workspace {
     /// The folders the disk poll looks at for files other programs create,
     /// delete or rename (`workspace/folders.rs`).
     folders: folders::Folders,
-    chooser: Option<Chooser>,
     /// The prompt popup under the toolbar, when one is open.
     prompt: Option<Entity<Prompt>>,
     /// The "Jump to" card (`goto/line`), when it is open.
@@ -1301,12 +1417,14 @@ pub struct Workspace {
     /// Editor tabs dropped on a panel, by the id their panel tab carries.
     docked: Vec<(usize, Tab)>,
     next_docked: usize,
-    /// The docked tab holding the keyboard focus: the active tab then.
+    /// The focused panel tab remains the target while an overlay takes input.
     docked_active: Option<usize>,
     /// M3: the Search tool, the notifications, the popups and their state.
-    search_tool: Entity<SearchTool>,
+    searches: std::collections::HashMap<usize, Entity<SearchTool>>,
     git_tool: Entity<GitTool>,
     history_tool: Entity<HistoryTool>,
+    revision_request: u64,
+    revision_previews: revisions::PreviewQueue,
     notifications: Entity<Notifications>,
     goto: Option<Entity<GotoPanel>>,
     /// What had the focus when Goto opened: it gets it back on Escape and
@@ -1315,13 +1433,10 @@ pub struct Workspace {
     menu: Option<Entity<ContextMenu>>,
     /// The toolbar button the open menu hangs under, if one opened it.
     menu_button: Option<toolbar::Button>,
+    branch_anchor: toolbar::BranchAnchor,
     /// Where the toolbar laid out its gear (the settings menu hangs from it).
     settings_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    /// The open Keymap or Theme selector (`settings_menu.rs`).
-    selector: Option<(
-        Entity<crate::selector_popup::SelectorPopup>,
-        settings_menu::Selects,
-    )>,
+    selector: Option<Entity<crate::selector_popup::SelectorPopup>>,
     /// The Keymap tab's "Add Shortcut" or "Replace Shortcut" dialog.
     shortcut_dialog: Option<Entity<crate::shortcut_dialog::ShortcutDialog>>,
     /// The workspace's name in the toolbar and its menu (`workspace_menu.rs`).
@@ -1537,9 +1652,10 @@ impl Workspace {
             &file_tree,
             |this, _tree, event: &FileTreeEvent, cx| match event {
                 FileTreeEvent::Open { path, preview } => {
-                    this.open_path(path.clone(), *preview, cx);
-                    if !preview {
-                        this.focus_active_editor(cx);
+                    if *preview {
+                        this.preview_path(path, ToolTab::single(Tool::Files), cx);
+                    } else {
+                        this.edit_path(path, cx);
                     }
                 }
                 other => this.on_file_tree_event(other, cx),
@@ -1551,15 +1667,11 @@ impl Workspace {
         let name_menu = workspace_menu::NameState::load(&root);
         let locations = Self::load_locations(&root);
         let panels = [
-            Panel::new(
-                layout.left,
-                vec![Tool::Files, Tool::Search, Tool::Git, Tool::History],
-                cx,
-            ),
+            Panel::new(layout.left, Tool::DEFAULT_LEFT.to_vec(), cx),
             Panel::new(layout.bottom, Vec::new(), cx),
             Panel::new(layout.right, Vec::new(), cx),
         ];
-        let search_tool = Self::make_search_tool(root.clone(), cx);
+        let search_tool = Self::make_search_tool(root.clone(), window, cx);
         let repo = weep_git::Repo::discover(&root);
         let git_tool = cx.new(|cx| GitTool::new(repo.clone(), cx));
         let history_tool = cx.new(|cx| HistoryTool::new(repo.clone(), cx));
@@ -1644,13 +1756,13 @@ impl Workspace {
             active_pane: 0,
             editor_area: Rc::new(Cell::new(Bounds::default())),
             panels,
+            hidden_panels: Default::default(),
             closed: Vec::new(),
-            dialog_terminal: None,
+            dialog_return: None,
             status_notified: Default::default(),
             documents: Vec::new(),
             disk_poll: None,
             folders: Default::default(),
-            chooser: None,
             prompt: None,
             jump_to: None,
             clipboard_history: Vec::new(),
@@ -1664,9 +1776,11 @@ impl Workspace {
             docked: Vec::new(),
             next_docked: 0,
             docked_active: None,
-            search_tool,
+            searches: [(0, search_tool)].into(),
             git_tool,
             history_tool,
+            revision_request: 0,
+            revision_previews: Default::default(),
             notifications: cx.new(|_| {
                 let mut n = Notifications::new();
                 n.set_muted(muted);
@@ -1676,6 +1790,7 @@ impl Workspace {
             goto_return: None,
             menu: None,
             menu_button: None,
+            branch_anchor: Default::default(),
             settings_bounds: Default::default(),
             selector: None,
             shortcut_dialog: None,
@@ -1792,8 +1907,11 @@ impl Workspace {
         cx.observe_window_activation(window, |this, window, cx| {
             // M10: the workspace's own `autoSave` wins.
             let auto_save = crate::settings::for_root(cx, &this.root).auto_save();
-            if cfg!(target_os = "macos") && window.is_window_active() {
-                this.set_native_menus(cx);
+            if window.is_window_active() {
+                FileClipboard::refresh(cx);
+                if cfg!(target_os = "macos") {
+                    this.set_native_menus(cx);
+                }
             }
             if !window.is_window_active() && auto_save == AutoSave::OnFocus {
                 let editors: Vec<_> = this.every_tab().filter_map(Tab::editor).cloned().collect();
@@ -1805,7 +1923,7 @@ impl Workspace {
         })
         .detach();
         for path in open {
-            this.open_path(path, false, cx);
+            this.open_path(&path, cx);
         }
         if scratch {
             this.open_scratch(cx);
@@ -1855,23 +1973,24 @@ impl Workspace {
     // ---- tabs ---------------------------------------------------------------
 
     fn find_tab(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
-        self.panes.iter().enumerate().find_map(|(p, pane)| {
-            pane.tabs
-                .iter()
-                .position(|t| t.path(cx).as_deref() == Some(path))
-                .map(|ix| (p, ix))
-        })
+        self.panes
+            .iter()
+            .enumerate()
+            .find_map(|(p, pane)| pane.file_index(path, cx).map(|ix| (p, ix)))
+    }
+
+    fn open_document_for(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
+        self.documents
+            .iter()
+            .find(|d| d.read(cx).path.as_deref() == Some(path))
+            .cloned()
     }
 
     /// The document for `path`, shared with every tab already showing it,
     /// else read from disk. `None` when the file cannot be read as text.
     fn document_for(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Entity<Document>> {
-        if let Some(doc) = self
-            .documents
-            .iter()
-            .find(|d| d.read(cx).path.as_deref() == Some(path))
-        {
-            return Some(doc.clone());
+        if let Some(doc) = self.open_document_for(path, cx) {
+            return Some(doc);
         }
         // M10: past `localBigFileMinimumThreshold` the file is not read;
         // its editor shows Fleet's empty state (`file_states.rs`). Revisit
@@ -1895,25 +2014,30 @@ impl Workspace {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => text,
                 Err(_) => {
-                    self.notify_error(
-                        "Not a text file",
-                        format!("{} is not UTF-8 text", path.display()),
-                        cx,
-                    );
+                    self.file_error("open", path, "Not a UTF-8 text file".into(), cx);
                     return None;
                 }
             },
             Err(e) => {
-                self.notify_error("Cannot read file", format!("{}: {e}", path.display()), cx);
+                self.file_error("read", path, e.to_string(), cx);
                 return None;
             }
         };
+        Some(self.new_text_document(path, &text, cx))
+    }
+
+    fn new_text_document(
+        &mut self,
+        path: &Path,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<Document> {
         let doc = cx.new(|cx| {
             let settings = &cx.global::<AppSettings>().settings;
-            Document::new(Some(path.to_path_buf()), &text, settings)
+            Document::new(Some(path.to_path_buf()), text, settings)
         });
         self.documents.push(doc.clone());
-        self.diff_follow_document(&doc, cx);
+        self.tools_follow_document(&doc, cx);
         self.locations_follow_document(&doc, cx);
         self.smart_document_opened(&doc, cx);
         // The web pack's step 7: a save of a file a marker reads.
@@ -1935,11 +2059,12 @@ impl Workspace {
         self.test_icons_document_opened(&doc, cx);
         // C and C++: a run icon on a source's `main`.
         self.main_icons_document_opened(&doc, cx);
-        Some(doc)
+        doc
     }
 
-    /// Drops the documents no tab shows any more (their server hears `didClose`).
-    fn prune_documents(&mut self, cx: &Context<Self>) {
+    /// Release clean documents after their last tab closes. Dirty ones stay
+    /// for auto save unless the edits were discarded or moved to another window.
+    fn prune_documents(&mut self, release_dirty: &[EntityId], cx: &mut Context<Self>) {
         let shown: Vec<Entity<Document>> = self
             .every_tab()
             .filter_map(|t| t.editor())
@@ -1948,18 +2073,23 @@ impl Workspace {
         // A document no tab shows stays while it holds edits: a change
         // reverted from the Changed Files tab edits the file's document
         // and leaves it unsaved, as Fleet does (auto save writes it).
-        let kept = |d: &Entity<Document>| shown.contains(d) || d.read(cx).is_dirty();
-        let gone: Vec<PathBuf> = self
-            .documents
-            .iter()
-            .filter(|d| !kept(d))
-            .filter_map(|d| d.read(cx).path.clone())
-            .collect();
-        self.documents.retain(|d| kept(d));
-        for path in gone {
+        let mut gone = Vec::new();
+        self.documents.retain(|d| {
+            let doc = d.read(cx);
+            if shown.contains(d) || (doc.is_dirty() && !release_dirty.contains(&d.entity_id())) {
+                return true;
+            }
+            if let Some(path) = doc.path.clone() {
+                gone.push((path, doc.is_dirty()));
+            }
+            false
+        });
+        for (path, dirty) in gone {
             self.smart_document_closed(&path);
-            // The HTTP client: a response document's file goes with its tab.
             self.http_document_closed(&path, cx);
+            if dirty {
+                self.tools_forget_document(path, cx);
+            }
         }
     }
 
@@ -1985,6 +2115,11 @@ impl Workspace {
                     this.pack_edited(&editor, cx);
                 }
                 EditorEvent::Copied(text) => this.remember_copied(text),
+                EditorEvent::PreviewFile => {
+                    if let Some(path) = editor.read(cx).path(cx) {
+                        this.preview_large_file(&path, cx);
+                    }
+                }
                 EditorEvent::ContextMenu(position) => {
                     this.editor_context_menu(&editor, *position, cx)
                 }
@@ -2005,9 +2140,9 @@ impl Workspace {
                     // A pack's code vision is asked again (`packs.rs`).
                     this.pack_saved(cx);
                 }
-                EditorEvent::ShowDiff => {
+                EditorEvent::ShowDiff(lines) => {
                     let path = editor.read(cx).path(cx);
-                    this.open_changed_files(path, cx);
+                    this.open_file_diff(path, Some(lines.clone()), cx);
                 }
                 EditorEvent::RunIcon {
                     config,
@@ -2033,7 +2168,7 @@ impl Workspace {
                 | EditorEvent::ProblemFixes(_)
                 | EditorEvent::ApplyProblemFix { .. }
                 | EditorEvent::QuickFixPreview { .. }
-                | EditorEvent::ApplyQuickFix { .. }
+                | EditorEvent::ApplyQuickFix(_)
                 | EditorEvent::ResolveCompletion(_)
                 | EditorEvent::CodeVision { .. }
                 | EditorEvent::Rename(_)
@@ -2046,6 +2181,20 @@ impl Workspace {
         self.markdown_editor_created(&editor, cx);
         self.console_editor_created(&editor, cx);
         editor
+    }
+
+    fn preview_large_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let (title, text) = match crate::file_states::read_preview(path) {
+            Ok(data) => data,
+            Err(error) => {
+                self.file_error("preview", path, error.to_string(), cx);
+                return;
+            }
+        };
+        let document = cx.new(|cx| Document::preview(title, &text, Self::settings(cx)));
+        let editor = self.new_editor(document, cx);
+        self.insert_tab(TabView::Editor(editor.clone()), false, cx);
+        self.focus_later(editor.read(cx).focus_handle(cx), cx);
     }
 
     /// `autoSave`: `autoSave.delay` ms after the last edit, every dirty
@@ -2080,37 +2229,77 @@ impl Workspace {
 
     /// `localBigFileMinimumThreshold`: a file this big is not read; its
     /// size, when it is.
+    fn big_file_threshold(cx: &App) -> u64 {
+        (Self::settings(cx).local_big_file_minimum_threshold_mb() * 1024. * 1024.).ceil() as u64
+    }
+
     fn big_file_size(path: &Path, cx: &App) -> Option<u64> {
-        let threshold = Self::settings(cx).local_big_file_minimum_threshold_mb();
         std::fs::metadata(path)
             .ok()
             .map(|m| m.len())
-            .filter(|len| *len as f64 >= threshold * 1024. * 1024.)
+            .filter(|len| *len >= Self::big_file_threshold(cx))
     }
 
-    /// Opens `path` in the active split: in a preview tab (replacing the
-    /// current preview) when `preview`, else in a tab of its own. An already
-    /// open file is activated instead, and promoted when `preview` is false.
-    pub fn open_path(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
-        // A file whose tab was dropped on a panel is shown there.
+    fn preview_path(
+        &mut self,
+        path: &Path,
+        from: ToolTab,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        self.show_path(
+            path,
+            Self::settings(cx).editor_preview_tab(),
+            Some(from),
+            cx,
+        )
+    }
+
+    fn edit_path(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Entity<EditorView>> {
+        let editor = self.open_path(path, cx)?;
+        self.focus_later(editor.read(cx).focus_handle(cx), cx);
+        Some(editor)
+    }
+
+    fn open_at(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+        place: impl FnOnce(&mut EditorView, &mut Context<EditorView>),
+    ) -> Option<FocusHandle> {
+        let editor = self.open_path(path, cx)?;
+        editor.update(cx, place);
+        Some(editor.read(cx).focus_handle(cx))
+    }
+
+    fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Entity<EditorView>> {
+        self.show_path(path, false, None, cx)
+    }
+
+    fn show_path(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        from: Option<ToolTab>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
         let docked = self
             .docked
             .iter()
-            .find(|(_, tab)| tab.path(cx).as_deref() == Some(path.as_path()))
-            .and_then(|(_, tab)| self.docked_place(tab.id()));
-        if let Some((side, h, ix)) = docked {
-            let panel = self.panel_mut(side);
-            panel.open = true;
-            panel.current = h;
-            panel.active = ix;
-            if let Some(tab) = self.docked_tab(self.panel(side).tools[ix].instance) {
-                let handle = tab.focus_handle(cx);
-                self.focus_later(handle, cx);
+            .find(|(_, tab)| tab.path(cx).as_deref() == Some(path))
+            .and_then(|(_, tab)| tab.editor().cloned());
+        if let Some(editor) = docked {
+            if !self.activate_docked(editor.entity_id(), from, cx) {
+                return None;
             }
-            cx.notify();
-            return;
+            self.begin_revision(cx);
+            return Some(editor);
         }
-        if let Some((p, ix)) = self.find_tab(&path, cx) {
+        let existing = self.find_tab(path, cx);
+        let p = existing.map_or(self.active_pane, |(p, _)| p);
+        if !self.can_show_from(from, self.panes[p].id) {
+            return None;
+        }
+        if let Some((p, ix)) = existing {
             self.active_pane = p;
             self.panes[p].active = Some(ix);
             if !preview {
@@ -2118,56 +2307,68 @@ impl Workspace {
             }
             self.panes[p].scroll.scroll_to_item(ix);
             self.after_activate(cx);
-            return;
+            return self.panes[p].tabs[ix].editor().cloned();
         }
-        self.open_path_unchecked(path, preview, cx);
+        self.open_in_new_tab(path, preview, cx)
     }
 
-    fn open_path_unchecked(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
-        let Some(document) = self.document_for(&path, cx) else {
-            return;
-        };
+    fn open_in_new_tab(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        let document = self.document_for(path, cx)?;
         let editor = self.new_editor(document, cx);
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        let existing_preview = pane.tabs.iter().position(|t| t.preview && !t.is_dirty(cx));
-        match (preview, existing_preview) {
-            (true, Some(ix)) => {
-                pane.tabs[ix].view = TabView::Editor(editor);
-                pane.active = Some(ix);
+        self.insert_tab(TabView::Editor(editor.clone()), preview, cx);
+        Some(editor)
+    }
+
+    fn insert_tab(&mut self, view: TabView, preview: bool, cx: &mut Context<Self>) {
+        let pane = &mut self.panes[self.active_pane];
+        let replace = preview
+            .then(|| pane.tabs.iter().position(|t| t.preview && !t.is_dirty(cx)))
+            .flatten();
+        let tab = Tab { view, preview };
+        let ix = match replace {
+            Some(ix) => {
+                pane.tabs[ix] = tab;
+                ix
             }
-            _ => {
-                pane.tabs.push(Tab {
-                    view: TabView::Editor(editor),
-                    preview,
-                });
-                pane.active = Some(pane.tabs.len() - 1);
+            None => {
+                pane.tabs.push(tab);
+                pane.tabs.len() - 1
             }
-        }
-        let ix = pane.active.unwrap_or(0);
+        };
+        pane.active = Some(ix);
         pane.scroll.scroll_to_item(ix);
-        self.prune_documents(cx);
+        self.prune_documents(&[], cx);
         self.after_activate(cx);
     }
 
     /// Opens a file WEEP owns (settings, keymap), creating it with `template` first.
-    fn open_own_file(&mut self, path: Option<PathBuf>, template: &str, cx: &mut Context<Self>) {
-        let Some(path) = path else { return };
+    fn open_own_file(
+        &mut self,
+        path: Option<PathBuf>,
+        template: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<EditorView>> {
+        let path = path?;
         if !path.exists() {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             if let Err(e) = std::fs::write(&path, template) {
                 self.notify_error("Cannot create file", format!("{}: {e}", path.display()), cx);
-                return;
+                return None;
             }
         }
-        self.open_path(path, false, cx);
-        self.focus_active_editor(cx);
+        self.edit_path(&path, cx)
     }
 
     /// After a tab became active: the tree follows (`files.selectOpenedFile`).
     fn after_activate(&mut self, cx: &mut Context<Self>) {
+        self.begin_revision(cx);
         self.locations_activated(cx);
         if let Some(path) = self.active_editor().and_then(|e| e.read(cx).path(cx)) {
             self.touch_recent(&path);
@@ -2181,8 +2382,6 @@ impl Workspace {
     }
 
     fn active_editor(&self) -> Option<&Entity<EditorView>> {
-        // An editor tab dropped on a panel is the active one while it has
-        // the keyboard focus.
         let docked = self.docked_active.and_then(|id| self.docked_tab(id));
         if let Some(editor) = docked.and_then(Tab::editor) {
             return Some(editor);
@@ -2206,50 +2405,80 @@ impl Workspace {
     fn active_focus_handle(&self, cx: &App) -> FocusHandle {
         let pane = self.panes.get(self.active_pane);
         let tab = pane.and_then(Pane::active_tab);
-        match focus_rest(tab.is_some(), self.file_tree_shown()) {
-            FocusRest::Tab => tab.map(|tab| tab.focus_handle(cx)),
+        match focus_rest(
+            tab.is_some(),
+            self.panel_showing(ToolTab::single(Tool::Files)).is_some(),
+        ) {
+            FocusRest::Tab => tab.map(|tab| match &tab.view {
+                TabView::Diff(diff) => diff.read(cx).tab_focus(cx),
+                _ => tab.focus_handle(cx),
+            }),
             FocusRest::Tree => None,
             FocusRest::Pane => pane.map(|pane| pane.focus_handle.clone()),
         }
         .unwrap_or_else(|| self.file_tree.read(cx).focus_handle(cx))
     }
 
-    /// Whether the file tree is on screen: Files is the tab shown in an
-    /// open panel (or in one of its halves).
-    fn file_tree_shown(&self) -> bool {
-        self.panels.iter().any(|panel| {
-            panel.open
-                && panel
-                    .halves
-                    .iter()
-                    .any(|half| half.tools.get(half.active).map(|t| t.tool) == Some(Tool::Files))
-        })
+    fn panel_showing(&self, tab: ToolTab) -> Option<&Half> {
+        self.panels
+            .iter()
+            .filter(|panel| panel.open)
+            .flat_map(|panel| &panel.halves)
+            .find(|half| half.tools.get(half.active) == Some(&tab))
     }
 
     fn focus_editor_now(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.active_focus_handle(cx).focus(window, cx);
     }
 
-    /// After a popup or a dialog closed: the active editor gets the focus.
-    /// Without one, the active tab (as when Goto closes, whatever it shows:
-    /// Changed Files and Settings have no editor) or the file tree, unless
-    /// a click that closed it already moved the focus from `closed`.
     fn focus_after(&self, closed: FocusHandle, cx: &mut Context<Self>) {
-        if self.active_editor().is_some() {
-            self.focus_active_editor(cx);
-            return;
-        }
-        let target = self.active_focus_handle(cx);
+        let target = self
+            .active_editor()
+            .map(|editor| editor.read(cx).focus_handle(cx))
+            .unwrap_or_else(|| self.active_focus_handle(cx));
         let window = self.window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                // The focus may be in the closed dialog's field, which has
-                // a handle of its own below `closed`.
                 if closed.contains_focused(window, cx) {
                     target.focus(window, cx);
                 }
             });
         });
+    }
+
+    fn focus_existing_tab<T: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        get: impl Fn(&TabView) -> Option<&Entity<T>>,
+    ) -> Option<Entity<T>> {
+        let docked = self
+            .docked
+            .iter()
+            .find_map(|(_, tab)| get(&tab.view).cloned());
+        if let Some(view) = docked {
+            if self.reveal_docked(view.entity_id(), cx) {
+                return Some(view);
+            }
+        }
+        let (p, ix, view) = self.panes.iter().enumerate().find_map(|(p, pane)| {
+            pane.tabs
+                .iter()
+                .enumerate()
+                .find_map(|(ix, tab)| Some((p, ix, get(&tab.view)?.clone())))
+        })?;
+        self.activate_tab(p, ix, window, cx);
+        Some(view)
+    }
+
+    fn add_focused_tab(&mut self, view: TabView, window: &mut Window, cx: &mut Context<Self>) {
+        let p = self.active_pane;
+        let ix = self.panes[p].tabs.len();
+        self.panes[p].tabs.push(Tab {
+            view,
+            preview: false,
+        });
+        self.activate_tab(p, ix, window, cx);
     }
 
     fn activate_tab(
@@ -2281,7 +2510,8 @@ impl Workspace {
     fn remove_tab(&mut self, p: usize, ix: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tabs.remove(ix);
         if let Some(path) = tab.path(cx) {
-            self.closed.extend(http::reopens(path));
+            let slot = (self.panes[p].id, ix);
+            self.closed.extend(http::reopens(path, Some(slot)));
         }
         // A tool among the editor's tabs: its shell or run ends with its tab.
         if let TabView::Tool(hosted) = &tab.view {
@@ -2289,7 +2519,7 @@ impl Workspace {
             self.tool_tab_gone(hosted.tab, place, cx);
         }
         drop(tab);
-        self.prune_documents(cx);
+        self.prune_documents(&[], cx);
         let pane = &mut self.panes[p];
         pane.active = if pane.tabs.is_empty() {
             None
@@ -2445,7 +2675,12 @@ impl Workspace {
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.active_editor().cloned() {
-            self.save_editor(&editor, cx);
+            let document = editor.read(cx).document.clone();
+            if document.update(cx, |d, cx| d.would_overwrite(cx)) {
+                self.review_disk_change(editor, cx);
+            } else {
+                self.save_editor(&editor, cx);
+            }
         }
     }
 
@@ -2458,12 +2693,22 @@ impl Workspace {
             .chain(tabs.filter_map(|t| t.editor()))
             .map(|e| (e.clone(), e.read(cx).document.entity_id()));
         for editor in one_per_document(editors) {
-            self.save_editor(&editor, cx);
+            if editor.read(cx).document.read(cx).include_in_save_all() {
+                self.save_editor(&editor, cx);
+            }
         }
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_focused_terminal(window, cx) {
+        if let Some(side) = self.focused_panel(window, cx) {
+            let panel = self.panel(side);
+            if panel
+                .tools
+                .get(panel.active)
+                .is_some_and(|tab| tab.has_close_button(side))
+            {
+                self.close_tool_tab(side, panel.active, window, cx);
+            }
             return;
         }
         let p = self.active_pane;
@@ -2527,13 +2772,39 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.closed.pop() {
-            Some(Closed::File(path)) => {
-                self.open_path(path, false, cx);
-                self.focus_editor_now(window, cx);
-            }
+            Some(Closed::File(file)) => self.reopen_file(file, window, cx),
             Some(Closed::Terminal(terminal)) => self.reopen_terminal(terminal, window, cx),
             None => {}
         }
+    }
+
+    fn reopen_file(&mut self, file: ClosedFile, window: &mut Window, cx: &mut Context<Self>) {
+        let target = file
+            .slot
+            .and_then(|(id, ix)| self.pane_index(id).map(|p| (p, ix)));
+        let Some((p, at)) = target else {
+            if let Some(editor) = self.open_path(&file.path, cx) {
+                editor.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            return;
+        };
+        let ix = if let Some(ix) = self.panes[p].file_index(&file.path, cx) {
+            self.panes[p].tabs[ix].preview = false;
+            ix
+        } else {
+            let Some(document) = self.document_for(&file.path, cx) else {
+                return;
+            };
+            let tab = Tab {
+                view: TabView::Editor(self.new_editor(document, cx)),
+                preview: false,
+            };
+            let tabs = &mut self.panes[p].tabs;
+            let ix = at.min(tabs.len());
+            tabs.insert(ix, tab);
+            ix
+        };
+        self.activate_tab(p, ix, window, cx);
     }
 
     fn close_window(&mut self, _: &CloseWindow, _: &mut Window, cx: &mut Context<Self>) {
@@ -2581,13 +2852,7 @@ impl Workspace {
             PanelToggle::Focus | PanelToggle::ShowAndFocus => {
                 let panel = self.panel_mut(side);
                 panel.open = true;
-                if panel.tools.is_empty() {
-                    // Fleet gives the empty panel's button the keyboard focus (batch 2).
-                    panel.button_focus.focus(window, cx);
-                } else {
-                    let active = panel.active;
-                    self.focus_tool_tab(side, active, window, cx);
-                }
+                self.focus_panel(side, window, cx);
             }
         }
         self.save_layout();
@@ -2612,6 +2877,7 @@ impl Workspace {
         for panel in &mut self.panels {
             panel.open = false;
         }
+        self.set_hidden_panels(Default::default(), window, cx);
         self.focus_editor_now(window, cx);
         self.save_layout();
         cx.notify();
@@ -2629,7 +2895,15 @@ impl Workspace {
         }
     }
     fn focus_editor(&mut self, _: &FocusEditor, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_editor_now(window, cx);
+        if let Some(pane) = self
+            .panes
+            .get(self.active_pane)
+            .filter(|pane| pane.active_tab().is_none())
+        {
+            pane.focus_handle.focus(window, cx);
+        } else {
+            self.focus_editor_now(window, cx);
+        }
     }
     /// `new-file`: a scratch file when `createScratchOnNewFile` is on, else a
     /// prompt for the name of a file in the Files tree's selected folder (the
@@ -2667,30 +2941,54 @@ impl Workspace {
     /// `--scratch` and `createScratchOnNewFile`: a fresh `scratch_N.txt`.
     fn open_scratch(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.new_scratch(cx) {
-            self.open_path(path, false, cx);
+            self.open_path(&path, cx);
         }
     }
 
     /// A fresh scratch file on the disk; a failure is said.
     fn new_scratch(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
         let dir = Self::scratch_dir()?;
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.notify_error(
-                "Cannot create folder",
-                format!("{}: {e}", dir.display()),
-                cx,
-            );
-            return None;
+        match file_create::scratch(&dir, &self.document_paths(cx)) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                self.notify_error(
+                    "Cannot create scratch file",
+                    format!("{}: {e}", dir.display()),
+                    cx,
+                );
+                None
+            }
         }
-        let path = (1..)
-            .map(|n| dir.join(format!("scratch_{n}.txt")))
-            .find(|p| !p.exists())
-            .expect("a free scratch name");
-        if let Err(e) = std::fs::write(&path, "") {
-            self.notify_error("Cannot create file", format!("{}: {e}", path.display()), cx);
-            return None;
+    }
+
+    fn document_paths<'a>(&'a self, cx: &'a Context<Self>) -> Vec<&'a Path> {
+        self.documents
+            .iter()
+            .map(|doc| doc.read(cx))
+            .chain(closing::documents_elsewhere(cx.entity_id(), cx))
+            .filter_map(|doc| doc.path.as_deref())
+            .collect()
+    }
+
+    fn create_path(
+        &mut self,
+        dir: &Path,
+        name: &str,
+        kind: file_create::Kind,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let path = file_create::create(dir, name, kind, &self.document_paths(cx))
+            .map_err(|e| e.to_string())?;
+        self.files_changed(cx);
+        match kind {
+            file_create::Kind::File => {
+                self.open_path(&path, cx);
+            }
+            file_create::Kind::Folder => {
+                self.file_tree.update(cx, |tree, _| tree.reveal_path(&path));
+            }
         }
-        Some(path)
+        Ok(())
     }
 
     /// The file an action on "the current file" means: the Files tree's
@@ -2776,8 +3074,21 @@ impl Workspace {
                             return;
                         }
                         this.prompt = None;
-                        this.focus_active_editor(cx);
                         cx.notify();
+                        return;
+                    }
+                    let result = match &kind {
+                        PromptKind::Rename { path } => this.rename_path(path, text, cx).map(drop),
+                        PromptKind::NewFile { dir } => {
+                            this.create_path(dir, text, file_create::Kind::File, cx)
+                        }
+                        PromptKind::NewFolder { dir } => {
+                            this.create_path(dir, text, file_create::Kind::Folder, cx)
+                        }
+                        _ => Ok(()),
+                    };
+                    if let Err(error) = result {
+                        prompt.update(cx, |p, cx| p.set_error(error, cx));
                         return;
                     }
                     this.prompt = None;
@@ -2805,62 +3116,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match kind {
-            PromptKind::NewFile { dir } => {
-                let name = text.trim();
-                if !name.is_empty() {
-                    let path = dir.join(name);
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if path.exists() {
-                        self.notify_error("File exists", path.display().to_string(), cx);
-                    } else if let Err(e) = std::fs::write(&path, "") {
-                        self.notify_error(
-                            "Cannot create file",
-                            format!("{}: {e}", path.display()),
-                            cx,
-                        );
-                    } else {
-                        self.files_changed(cx);
-                        self.open_path(path, false, cx);
-                    }
-                }
-            }
-            PromptKind::NewFolder { dir } => {
-                let name = text.trim();
-                if !name.is_empty() {
-                    let path = dir.join(name);
-                    match std::fs::create_dir_all(&path) {
-                        Ok(()) => {
-                            self.files_changed(cx);
-                            self.file_tree.update(cx, |tree, _| {
-                                tree.select_path(&path);
-                            });
-                        }
-                        Err(e) => self.notify_error(
-                            "Cannot create folder",
-                            format!("{}: {e}", path.display()),
-                            cx,
-                        ),
-                    }
-                }
-            }
-            PromptKind::Rename { path } => {
-                let name = text.trim();
-                if !name.is_empty() {
-                    let to = path.with_file_name(name);
-                    if to != path {
-                        match std::fs::rename(&path, &to) {
-                            Ok(()) => self.path_renamed(&path, to, cx),
-                            Err(e) => self.notify_error(
-                                "Cannot rename",
-                                format!("{}: {e}", path.display()),
-                                cx,
-                            ),
-                        }
-                    }
-                }
-            }
             PromptKind::Dotnet(asked) => self.dotnet_prompt_confirmed(asked, text, index, cx),
             PromptKind::LineEndings => {
                 if let Some(editor) = self.active_editor().cloned() {
@@ -2872,8 +3127,11 @@ impl Workspace {
             }
             // M10: "Add Rust Toolchain..." (`workspace/toolchains.rs`).
             PromptKind::ToolchainFolder { kind } => self.add_toolchain_folder(kind, &text, cx),
-            // Handled as it is entered (`open_entered_path`).
-            PromptKind::OpenPath { .. }
+            // These are handled before the prompt closes so a failed entry can be corrected.
+            PromptKind::Rename { .. }
+            | PromptKind::NewFile { .. }
+            | PromptKind::NewFolder { .. }
+            | PromptKind::OpenPath { .. }
             | PromptKind::ExportPath { .. }
             | PromptKind::InstallPack { .. }
             | PromptKind::ImportPath { .. }
@@ -2890,11 +3148,70 @@ impl Workspace {
         self.focus_active_editor(cx);
     }
 
-    /// After a file or a folder was renamed or moved on disk: whatever was
-    /// kept under its old path follows (the documents and their tabs, the
-    /// breakpoints, the recent and closed files, the navigation history,
-    /// the language servers), and the tree reloads.
-    fn path_renamed(&mut self, from: &Path, to: PathBuf, cx: &mut Context<Self>) {
+    fn rename_path(
+        &mut self,
+        path: &Path,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<PathBuf, String> {
+        let to = self.relocate(path, file_rename::Destination::Name(name), cx)?;
+        if to != path {
+            self.save_layout();
+            self.files_changed(cx);
+            self.file_tree.update(cx, |tree, _| tree.select_path(&to));
+            cx.notify();
+        }
+        Ok(to)
+    }
+
+    fn move_files(&mut self, paths: &[PathBuf], folder: &Path, cx: &mut Context<Self>) {
+        let mut selected = file_delete::roots(paths.to_vec());
+        let mut moved = false;
+        for path in &mut selected {
+            match self.relocate(path, file_rename::Destination::Folder(folder), cx) {
+                Ok(to) => {
+                    moved |= *path != to;
+                    *path = to;
+                }
+                Err(error) => self.file_error("move to", folder, error, cx),
+            }
+        }
+        if moved {
+            self.save_layout();
+            self.files_changed(cx);
+            self.file_tree
+                .update(cx, |tree, cx| tree.finish_move(folder, &selected, cx));
+            cx.notify();
+        }
+    }
+
+    fn file_error(&mut self, action: &str, path: &Path, error: String, cx: &mut Context<Self>) {
+        let name = if path == self.root {
+            self.file_tree.read(cx).root_name()
+        } else {
+            crate::debug_tool::relative_path(path, &self.root)
+        };
+        self.notify_error(&format!("Cannot {action} '{name}'"), error, cx);
+    }
+
+    /// Only after the file or folder moved on disk do its documents, tabs,
+    /// breakpoints, navigation history and language servers follow it.
+    fn relocate(
+        &mut self,
+        from: &Path,
+        destination: file_rename::Destination<'_>,
+        cx: &mut Context<Self>,
+    ) -> Result<PathBuf, String> {
+        let local = self
+            .documents
+            .iter()
+            .filter_map(|d| d.read(cx).path.as_deref());
+        let elsewhere =
+            closing::documents_elsewhere(cx.entity_id(), cx).filter_map(|doc| doc.path.as_deref());
+        let to = file_rename::rename(from, destination, local, elsewhere)?;
+        if to == from {
+            return Ok(to);
+        }
         if let Some(store) = BreakpointStore::try_global(cx) {
             store.update(cx, |store, cx| store.rename_path(from, &to, cx));
         }
@@ -2925,12 +3242,7 @@ impl Workspace {
         // A recent file the moved one took the place of.
         let mut seen = std::collections::HashSet::new();
         self.recent.retain(|path| seen.insert(path.clone()));
-        self.save_layout();
-        self.files_changed(cx);
-        self.file_tree.update(cx, |tree, _| {
-            tree.select_path(&to);
-        });
-        cx.notify();
+        Ok(to)
     }
 
     /// M8: a debugger tool opens a frame's or a breakpoint's line, or shows
@@ -2945,7 +3257,7 @@ impl Workspace {
         match event {
             crate::debug_tool::DebugViewEvent::Open { path, line, focus } => {
                 let focused = window.focused(cx);
-                let shown = self.open_at(path, false, cx, |e, cx| e.goto(*line, 0, cx));
+                let shown = self.open_at(path, cx, |e, cx| e.goto(*line, 0, cx));
                 if *focus {
                     if let Some(handle) = shown {
                         self.focus_later(handle, cx);
@@ -3015,9 +3327,14 @@ impl Workspace {
         let Some(path) = path else {
             return;
         };
-        if self
-            .file_tree
-            .update(cx, |tree, cx| tree.start_rename(&path, window, cx))
+        if path == self.root {
+            self.notify_error("Cannot rename", "The workspace folder is open".into(), cx);
+            return;
+        }
+        if self.panel_showing(ToolTab::single(Tool::Files)).is_some()
+            && self
+                .file_tree
+                .update(cx, |tree, cx| tree.start_rename(&path, window, cx))
         {
             return;
         }
@@ -3028,38 +3345,54 @@ impl Workspace {
         self.open_prompt(PromptKind::Rename { path }, &name, Vec::new(), window, cx);
     }
 
-    /// `files/delete`: Fleet removes a file at once, no dialog (ninth pass),
-    /// and asks first for a folder ("Delete Folder", M10 pass); WEEP sends
-    /// them to the system trash (every selected row when the tree has the
-    /// focus) and closes their tabs. With another tool of a panel focused it
-    /// does nothing: the key is that tool's, and the editor's file is not
-    /// what the user is at (the file went to the trash without a word).
+    /// Fleet deletes clean files at once and asks about folders. Also ask
+    /// before discarding edits, even in a document without an open tab.
     fn delete_file(&mut self, _: &DeleteFile, window: &mut Window, cx: &mut Context<Self>) {
         let tree = self.file_tree.read(cx).focus_handle(cx);
         if !tree.contains_focused(window, cx) && self.focused_panel(window, cx).is_some() {
             return;
         }
-        let paths = self.target_files(window, cx);
-        let folders = paths.iter().filter(|p| p.is_dir()).count();
-        if folders == 0 {
-            for path in &paths {
-                self.delete_path(path, cx);
+        let mut targets = Vec::new();
+        for path in file_delete::roots(self.target_files(window, cx)) {
+            match self.delete_target(&path, cx) {
+                Ok(target) => targets.push(target),
+                Err(e) => {
+                    self.file_error("delete", &path, e, cx);
+                    return;
+                }
             }
+        }
+        if !targets.iter().any(file_delete::Target::asks) {
+            self.delete_paths(targets, cx);
             return;
         }
-        let name = |p: &Path| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
+        let unsaved: Vec<_> = targets
+            .iter()
+            .flat_map(|t| t.unsaved.iter().map(|e| e.0))
+            .collect();
+        let (title, what) = match targets.as_slice() {
+            [one] => {
+                let title = if one.folder {
+                    "Delete Folder"
+                } else {
+                    "Delete File"
+                };
+                let name = one.path.file_name().unwrap_or_default().to_string_lossy();
+                (title, format!("'{name}'"))
+            }
+            _ => ("Delete", format!("{} items", targets.len())),
         };
-        // Fleet's words for one folder; several rows are WEEP's (estimate).
-        let (title, what) = match paths.as_slice() {
-            [one] => ("Delete Folder", format!("'{}'", name(one))),
-            _ => ("Delete", format!("{} items", paths.len())),
+        let discards_edits = !unsaved.is_empty();
+        let warning = if discards_edits {
+            "Unsaved changes will be lost."
+        } else {
+            "This action cannot be undone."
         };
-        self.confirm(
+        self.confirm_holding(
+            closing::Asking::Other,
+            unsaved,
             title.into(),
-            Some(format!("Do you want to delete {what}? This action cannot be undone.").into()),
+            Some(format!("Do you want to delete {what}? {warning}").into()),
             vec![
                 DialogButton::dangerous("Delete"),
                 DialogButton::secondary("Cancel"),
@@ -3067,58 +3400,83 @@ impl Workspace {
             cx,
             move |this, choice, cx| {
                 if choice == 0 {
-                    for path in &paths {
-                        this.delete_path(path, cx);
-                    }
+                    this.delete_paths(targets, cx);
                 }
             },
         );
-    }
-
-    fn delete_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let result = trash::delete(path).map_err(|e| std::io::Error::other(e.to_string()));
-        if let Err(e) = result {
-            self.notify_error("Cannot delete", format!("{}: {e}", path.display()), cx);
-            return;
-        }
-        // M12: its bookmarks go with it.
-        if let Some(store) = crate::bookmarks::BookmarkStore::try_global(cx) {
-            store.update(cx, |store, cx| store.remove_under(path, cx));
-        }
-        for p in 0..self.panes.len() {
-            for ix in (0..self.panes[p].tabs.len()).rev() {
-                let under = self.panes[p].tabs[ix]
-                    .path(cx)
-                    .is_some_and(|f| f == path || f.starts_with(path));
-                if under {
-                    self.panes[p].tabs.remove(ix);
-                    let pane = &mut self.panes[p];
-                    pane.active = if pane.tabs.is_empty() {
-                        None
-                    } else {
-                        Some(pane.active.unwrap_or(0).min(pane.tabs.len() - 1))
-                    };
-                }
+        if discards_edits {
+            if let Some(dialog) = &self.dialog {
+                dialog.update(cx, |d, cx| d.focus_button(1, cx));
             }
         }
-        // Its tabs dropped on panels go too.
-        let docked: Vec<EntityId> = self
-            .docked
-            .iter()
-            .filter(|(_, tab)| {
-                tab.path(cx)
-                    .is_some_and(|f| f == path || f.starts_with(path))
-            })
-            .map(|(_, tab)| tab.id())
-            .collect();
-        for id in docked {
-            self.remove_docked(id, cx);
+    }
+
+    fn delete_target(
+        &self,
+        path: &Path,
+        cx: &Context<Self>,
+    ) -> Result<file_delete::Target<EntityId>, String> {
+        let mut target = file_delete::Target::read(path)?;
+        let local = self.documents.iter().filter_map(|d| {
+            let doc = d.read(cx);
+            let edit = doc
+                .is_dirty()
+                .then(|| (d.entity_id(), doc.buffer.version()));
+            Some((doc.path.as_deref()?, edit))
+        });
+        let elsewhere =
+            closing::documents_elsewhere(cx.entity_id(), cx).filter_map(|d| d.path.as_deref());
+        target.check_open(local, elsewhere)?;
+        Ok(target)
+    }
+
+    fn delete_paths(
+        &mut self,
+        targets: Vec<file_delete::Target<EntityId>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut removed = Vec::new();
+        let mut discarded = Vec::new();
+        for target in targets {
+            let current = self.delete_target(&target.path, cx);
+            match target.delete(current, |path| {
+                trash::delete(path).map_err(|e| e.to_string())
+            }) {
+                Ok(ids) => {
+                    removed.push(target.path);
+                    discarded.extend(ids);
+                }
+                Err(e) => self.file_error("delete", &target.path, e, cx),
+            }
         }
-        self.closed.retain(|c| c.path().is_none_or(|c| c != path));
-        self.prune_documents(cx);
+        if removed.is_empty() {
+            return;
+        }
+        if let Some(store) = crate::bookmarks::BookmarkStore::try_global(cx) {
+            store.update(cx, |store, cx| {
+                for path in &removed {
+                    store.remove_under(path, cx);
+                }
+            });
+        }
+        let deleted = |file: &Path| removed.iter().any(|path| file.starts_with(path));
+        let tabs: Vec<_> = self
+            .every_tab()
+            .filter(|tab| tab.path(cx).is_some_and(|path| deleted(&path)))
+            .map(Tab::id)
+            .collect();
+        for id in tabs {
+            if let Some((p, ix)) = self.tab_place(id) {
+                self.remove_tab(p, ix, cx);
+            } else {
+                self.remove_docked(id, cx);
+            }
+        }
+        self.closed.retain(|c| c.path().is_none_or(|p| !deleted(p)));
+        self.prune_documents(&discarded, cx);
         self.files_changed(cx);
         self.focus_active_editor(cx);
-        cx.notify();
+        self.after_activate(cx);
     }
 
     fn change_line_endings(
@@ -3165,48 +3523,83 @@ impl Workspace {
 
     // ---- find and replace ------------------------------------------------------
 
+    fn new_find_bar(cx: &mut Context<Self>) -> Entity<FindBar> {
+        let find = cx.new(FindBar::new);
+        cx.subscribe(&find, |this, bar, event, cx| match event {
+            FindBarEvent::Closed => {
+                if let Some(editor) = bar.read(cx).editor() {
+                    this.focus_later(editor.read(cx).focus_handle(cx), cx);
+                }
+            }
+            FindBarEvent::Changed => cx.notify(),
+            FindBarEvent::Query { .. } | FindBarEvent::Step { .. } => {}
+        })
+        .detach();
+        find
+    }
+
+    fn sync_find_bars(&mut self, cx: &mut Context<Self>) {
+        for pane in &self.panes {
+            let editor = pane.active_tab().and_then(Tab::editor);
+            pane.find.update(cx, |bar, cx| bar.set_editor(editor, cx));
+        }
+        for half in self.panels.iter_mut().flat_map(|p| &mut p.halves) {
+            let editor = half
+                .tools
+                .get(half.active)
+                .filter(|t| t.tool == Tool::Docked)
+                .and_then(|t| self.docked.iter().find(|(id, _)| *id == t.instance))
+                .and_then(|(_, tab)| tab.editor());
+            if editor.is_some() || half.find.is_some() {
+                let find = half.find.get_or_insert_with(|| Self::new_find_bar(cx));
+                find.update(cx, |bar, cx| bar.set_editor(editor, cx));
+            }
+        }
+    }
+
+    fn with_find(
+        &self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut FindBar, &mut Context<FindBar>),
+    ) {
+        if self.active_text_hidden(cx) {
+            return;
+        }
+        let bar = match self.docked_active {
+            Some(id) => self
+                .panel_showing(ToolTab::docked(id))
+                .and_then(|h| h.find.as_ref()),
+            None => Some(&self.panes[self.active_pane].find),
+        };
+        if let Some(bar) = bar.filter(|bar| bar.read(cx).editor() == self.active_editor()) {
+            bar.update(cx, action);
+        }
+    }
+
     fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.show(false, window, cx));
+        self.with_find(cx, |bar, cx| bar.show(false, window, cx));
     }
+
     fn replace(&mut self, _: &Replace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.show(true, window, cx));
+        self.with_find(cx, |bar, cx| bar.show(true, window, cx));
     }
+
     fn replace_one(&mut self, _: &ReplaceOne, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.replace_one(cx));
+        self.with_find(cx, FindBar::replace_one);
     }
+
     fn replace_all(&mut self, _: &ReplaceAll, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.replace_all(cx));
+        self.with_find(cx, FindBar::replace_all);
     }
+
     fn next_occurrence(&mut self, _: &NextOccurrence, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.next(cx));
+        self.with_find(cx, FindBar::next);
     }
+
     fn prev_occurrence(&mut self, _: &PrevOccurrence, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_text_hidden(cx) {
-            return;
-        }
-        let bar = self.panes[self.active_pane].find.clone();
-        bar.update(cx, |bar, cx| bar.prev(cx));
+        self.with_find(cx, FindBar::prev);
     }
+
     fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
         self.request_quit(cx);
     }
@@ -3266,23 +3659,28 @@ impl Workspace {
         let open: Vec<Option<PathBuf>> =
             self.panes[target].tabs.iter().map(|t| t.path(cx)).collect();
         let dest = &mut self.panes[target];
-        let mut active = None;
         for (i, tab) in pane.tabs.into_iter().enumerate() {
+            let selected = pane.active == Some(i);
             let path = tab.path(cx);
             let ix = match path.and_then(|p| open.iter().position(|o| o.as_ref() == Some(&p))) {
-                Some(ix) => ix,
+                Some(ix) => {
+                    let kept = &mut dest.tabs[ix];
+                    kept.preview &= tab.preview;
+                    if selected {
+                        kept.view = tab.view;
+                    }
+                    ix
+                }
                 None => {
                     dest.tabs.push(tab);
                     dest.tabs.len() - 1
                 }
             };
-            if pane.active == Some(i) {
-                active = Some(ix);
+            if selected {
+                dest.active = Some(ix);
             }
         }
-        if active.is_some() {
-            dest.active = active;
-        } else if dest.active.is_none() && !dest.tabs.is_empty() {
+        if dest.active.is_none() && !dest.tabs.is_empty() {
             dest.active = Some(0);
         }
         self.active_pane = target;
@@ -3484,10 +3882,10 @@ impl Workspace {
     }
 
     fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
-        settings::zoom_in(cx);
+        settings::step_zoom(true, cx);
     }
     fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
-        settings::zoom_out(cx);
+        settings::step_zoom(false, cx);
     }
     fn reset_zoom(&mut self, _: &ResetZoom, _: &mut Window, cx: &mut Context<Self>) {
         settings::reset_zoom(cx);
@@ -3523,24 +3921,27 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let m = *cx.global::<Metrics>();
         self.splitter_dragged = Some(side);
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.tui_splitter_moved(side, pointer, cx);
         }
         let viewport = window.viewport_size();
+        let status = Self::settings(cx).editor_show_status_bar();
+        let m = self.panel_metrics(window, status, cx);
         let half = m.island_margin / 2.;
         let (size, min) = match side {
             Side::Left => (
-                f32::from(pointer.x) - half - m.island_margin,
+                f32::from(pointer.x) - half - m.outer_margin,
                 m.panel_min_width,
             ),
             Side::Right => (
-                f32::from(viewport.width) - m.island_margin - (f32::from(pointer.x) + half),
+                f32::from(viewport.width) - m.outer_margin - (f32::from(pointer.x) + half),
                 m.panel_min_width,
             ),
             Side::Bottom => (
-                f32::from(viewport.height) - m.status_bar_height - (f32::from(pointer.y) + half),
+                f32::from(viewport.height)
+                    - if status { m.status_bar_height } else { 0. }
+                    - (f32::from(pointer.y) + half),
                 m.panel_min_height,
             ),
         };
@@ -3562,7 +3963,12 @@ impl Workspace {
         } else {
             size
         };
-        self.panel_dragged_to(side, size, min, m.panel_collapse_size, m.zoom);
+        let usual = if side == Side::Bottom {
+            cx.global::<Metrics>().panel_min_height
+        } else {
+            cx.global::<Metrics>().panel_min_width
+        };
+        self.panel_dragged_to(side, size, min, m.panel_collapse_size * min / usual, m.zoom);
         cx.notify();
     }
 
@@ -3648,39 +4054,6 @@ impl Workspace {
         cx.notify();
     }
 
-    // ---- the chooser ----------------------------------------------------------
-
-    fn open_chooser(
-        &mut self,
-        side: Side,
-        anchor: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let chooser = Chooser {
-            side,
-            anchor,
-            tui_scroll: Cell::default(),
-            tui_visible: Cell::new(0),
-            query: String::new(),
-            selected: 0,
-            focus_handle: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            tools: self.offered_tools(),
-            titles: self.tool_titles(),
-        };
-        chooser.focus_handle.focus(window, cx);
-        self.chooser = Some(chooser);
-        cx.notify();
-    }
-
-    fn close_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chooser.take().is_some() {
-            self.focus_editor_now(window, cx);
-            cx.notify();
-        }
-    }
-
     /// The tools the `+` chooser and Goto's Tools list: every one, but for
     /// a tool that stands on a rung of the language ladder no language in
     /// the workspace has (M11, rule 4 of admission: no Tests, Coverage or
@@ -3709,21 +4082,23 @@ impl Workspace {
         }
         if let Some(language) = crate::workspace::repl::console_language(tool) {
             // The last console, or a new one.
-            self.chooser = None;
             self.repl_jump_to_tool(language, window, cx);
             return;
         }
         // A tool dragged among the editor's tabs is shown there.
-        if let Some((p, ix)) = self.hosted_tool(|t| t.tool == tool) {
-            self.chooser = None;
+        if let Some((p, ix)) = self.hosted_tool(|t| t.matches_jump(tool)) {
             self.activate_tab(p, ix, window, cx);
             return;
         }
-        // A tool already open stays in the panel (and the half) the user
-        // put it in: there is one view of each.
-        let side = self.side_showing(tool).unwrap_or(side);
+        // An open tool stays in the panel and half the user picked.
+        let showing = self.side_showing(tool);
+        if tool == Tool::Run && showing.is_none() {
+            self.open_run_popup(window, cx);
+            return;
+        }
+        let side = showing.unwrap_or(side);
         let panel = self.panel_mut(side);
-        let ix = match panel.seek(|t| t.tool == tool) {
+        let ix = match panel.seek(|t| t.matches_jump(tool)) {
             Some(ix) => ix,
             None => {
                 panel.tools.push(ToolTab::single(tool));
@@ -3732,17 +4107,16 @@ impl Workspace {
         };
         panel.active = ix;
         panel.open = true;
-        self.chooser = None;
-        self.focus_tool_tab(side, ix, window, cx);
+        self.focus_panel(side, window, cx);
         self.save_layout();
         cx.notify();
     }
 
-    /// The panel with a tab of `tool`, if any.
+    /// The panel with the main tab of `tool`, if any.
     fn side_showing(&self, tool: Tool) -> Option<Side> {
         self.panels
             .iter()
-            .position(|p| p.all_tools().any(|t| t.tool == tool))
+            .position(|p| p.all_tools().any(|t| t.matches_jump(tool)))
             .map(|ix| Side::ALL[ix])
     }
 
@@ -3750,62 +4124,6 @@ impl Workspace {
     /// `workbench::tool_side`, when there is none), shown and focused.
     fn jump_to_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_tool(workbench::tool_side(tool), tool, window, cx);
-    }
-
-    fn popup_up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &mut self.chooser {
-            c.selected = c.selected.saturating_sub(1);
-            c.scroll.scroll_to_item(c.selected);
-            cx.notify();
-        }
-    }
-    fn popup_down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &mut self.chooser {
-            let n = c.matches().len();
-            if n > 0 {
-                c.selected = (c.selected + 1).min(n - 1);
-                c.scroll.scroll_to_item(c.selected);
-            }
-            cx.notify();
-        }
-    }
-    fn popup_confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &self.chooser {
-            let side = c.side;
-            if let Some(tool) = c.matches().get(c.selected).copied() {
-                self.choose_tool(side, tool, window, cx);
-            }
-        }
-    }
-    fn popup_cancel(&mut self, _: &PopupCancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_chooser(window, cx);
-    }
-    fn popup_backspace(&mut self, _: &PopupBackspace, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &mut self.chooser {
-            c.query.pop();
-            c.selected = 0;
-            c.tui_scroll.take();
-            cx.notify();
-        }
-    }
-    fn popup_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(c) = &mut self.chooser else { return };
-        let ks = &event.keystroke;
-        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
-            return;
-        }
-        let typed = ks
-            .key_char
-            .clone()
-            .or_else(|| (ks.key.chars().count() == 1).then(|| ks.key.clone()));
-        if let Some(t) = typed {
-            if t.chars().all(|ch| !ch.is_control()) {
-                c.query.push_str(&t);
-                c.selected = 0;
-                c.tui_scroll.take();
-                cx.notify();
-            }
-        }
     }
 
     // ---- rendering ------------------------------------------------------------
@@ -3827,7 +4145,7 @@ impl Workspace {
         m: &Metrics,
         window: &Window,
         cx: &Context<Self>,
-        tui: Option<crate::skin::Cell>,
+        style: tab_strip::TabStyle,
     ) -> Stateful<Div> {
         let pane = &self.panes[p];
         let tab = &pane.tabs[ix];
@@ -3856,17 +4174,8 @@ impl Workspace {
         let gone = tab.is_gone(cx);
         let preview = tab.preview;
         let icon_path = tab.icon(cx);
-        let path_text: SharedString = tab
-            .path(cx)
-            .as_deref()
-            .map(display_path)
-            .unwrap_or_else(|| tab.title(cx))
-            .into();
-        let path_text = match words {
-            Some(words) => format!("{path_text} · {words}").into(),
-            None => path_text,
-        };
         let close_left = Self::settings(cx).tab_close_button_on_the_left();
+        let show_icon = !style.compact() && (icon_path.is_some() || mark.is_some());
         let entity = cx.entity();
         let ghost_title = title.clone();
         let (bg, border, text) = if focused {
@@ -3888,9 +4197,12 @@ impl Workspace {
                 theme.tab_text,
             )
         };
-        let close_hovered = theme.tab_close_icon_hovered;
         let activate = entity.clone();
         let close = entity.clone();
+        let close_tab = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            close.update(cx, |this, cx| this.close_tab_at(p, ix, window, cx));
+        };
         let press = entity.clone();
         let middle = entity.clone();
         let right = entity.clone();
@@ -3900,17 +4212,18 @@ impl Workspace {
                 ix as u64,
             ))
             .group("tab")
-            .map(|d| match tui {
+            .map(|d| match style {
                 // The fill is the label's own; the tab's last cell is the
                 // frame's line between tabs (see the children below).
-                Some(cell) => d
+                tab_strip::TabStyle::Tui(cell) => d
                     .h(px(cell.h))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .cursor_pointer(),
-                None => d
+                _ => d
                     .h(px(m.editor_tab_height))
+                    .max_w_full()
                     .pl(px(m.editor_tab_pad_left))
                     .pr(px(m.editor_tab_pad_right))
                     .flex_shrink_0()
@@ -3952,7 +4265,7 @@ impl Workspace {
                 let at = window.mouse_position();
                 let width = slots.borrow().get(slot).map(|s| s.1.size.width);
                 entity.update(cx, |this, cx| {
-                    let what = drag::Dragged::Tab(tab_id);
+                    let what = RowTab::Editor(tab_id);
                     this.drag_pressed(what, width, at, ghost.clone(), cx)
                 });
                 crate::drag_ghost::snapped(offset, ghost, cx)
@@ -3976,9 +4289,15 @@ impl Workspace {
                     this.tab_context_menu(p, ix, position, window, cx)
                 });
             })
-            .tooltip(Tooltip::text(path_text))
-            .map(|d| match tui {
-                Some(cell) => {
+            .map(|d| match tab.path(cx) {
+                Some(path) => d.tooltip(Tooltip::path(display_path(&path))),
+                None => d.tooltip(Tooltip::text(match words {
+                    Some(words) => format!("{title} · {words}").into(),
+                    None => title.clone(),
+                })),
+            })
+            .map(|d| match style {
+                tab_strip::TabStyle::Tui(cell) => {
                     let (glyph, glyph_color) = match &tab.view {
                         TabView::Editor(_) => crate::skin::file_glyph(&title, theme),
                         TabView::Settings(_) => ("≡", theme.text_secondary),
@@ -4002,10 +4321,7 @@ impl Workspace {
                         .flex_shrink_0()
                         .relative()
                         .group("tab-close")
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            close.update(cx, |this, cx| this.close_tab_at(p, ix, window, cx));
-                        })
+                        .on_click(close_tab)
                         .child(
                             div()
                                 .absolute()
@@ -4076,62 +4392,53 @@ impl Workspace {
                         d.child(label).child(close_cell)
                     }
                 }
-                None => d
-                    .child(
-                        div()
-                            .size(px(m.icon_size))
-                            .flex_shrink_0()
-                            .mr(px(m.editor_tab_icon_gap))
-                            .relative()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .when(close_left, |d| d.group_hover("tab", |s| s.invisible()))
-                                    .children(
-                                        icon_path
-                                            .map(|p| icon(p, m.icon_size, theme.icon_secondary)),
-                                    )
-                                    .children(mark.map(|mark| mark.badge(theme, m))),
-                            )
-                            .when(close_left, |d| {
-                                d.child(
+                _ => d
+                    .when(close_left || show_icon, |d| {
+                        d.child(
+                            div()
+                                .size(px(m.icon_size))
+                                .flex_shrink_0()
+                                .mr(px(m.editor_tab_icon_gap))
+                                .relative()
+                                .child(
                                     div()
-                                        .id("tab-close-left")
-                                        .group("tab-close-left")
                                         .absolute()
                                         .inset_0()
-                                        .invisible()
-                                        .group_hover("tab", |s| s.visible())
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .on_click({
-                                            let close = close.clone();
-                                            move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                close.update(cx, |this, cx| {
-                                                    this.close_tab_at(p, ix, window, cx)
-                                                });
-                                            }
+                                        .when(close_left, |d| {
+                                            d.group_hover("tab", |s| s.invisible())
                                         })
-                                        .child(
-                                            icon(
-                                                "expui/general/closeSmall",
-                                                m.icon_size,
-                                                theme.tab_close_icon,
-                                            )
-                                            .group_hover("tab-close-left", move |s| {
-                                                s.text_color(close_hovered)
+                                        .children(
+                                            icon_path.map(|p| {
+                                                icon(p, m.icon_size, theme.icon_secondary)
                                             }),
-                                        ),
+                                        )
+                                        .children(mark.map(|mark| mark.badge(theme, m))),
                                 )
-                            }),
-                    )
+                                .when(close_left, |d| {
+                                    d.child(
+                                        tab_strip::close_button(theme, m)
+                                            .absolute()
+                                            .inset_0()
+                                            .opacity(0.)
+                                            .group_hover("tab", |s| s.opacity(1.))
+                                            .on_click(close_tab.clone()),
+                                    )
+                                }),
+                        )
+                    })
                     .child(
-                        crate::tool_tab::label(title, selected)
-                            .when(preview, |d| d.italic())
-                            .when(gone, |d| d.line_through()),
+                        if style.compact() {
+                            crate::tool_tab::flexible_label(
+                                crate::label::fitted(title),
+                                selected,
+                                window.rem_size(),
+                            )
+                        } else {
+                            crate::tool_tab::file_label(title, selected, window)
+                        }
+                        .flex_grow(1.)
+                        .when(preview, |d| d.italic())
+                        .when(gone, |d| d.line_through()),
                     )
                     // Fleet's dot beside the title, with the × on the left
                     // (`tabCloseButtonOnTheLeft`).
@@ -4173,178 +4480,19 @@ impl Workspace {
                                     )
                                 })
                                 .child(
-                                    div()
-                                        .id("tab-close")
+                                    tab_strip::close_button(theme, m)
                                         .absolute()
                                         .inset_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(3. * m.zoom))
                                         .when(dirty, |d| {
-                                            d.invisible().group_hover("tab", |s| s.visible())
+                                            d.opacity(0.).group_hover("tab", |s| s.opacity(1.))
                                         })
-                                        .group("tab-close")
-                                        .hover(|s| s.bg(theme.ghost_hovered))
-                                        .on_click(move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            close.update(cx, |this, cx| {
-                                                this.close_tab_at(p, ix, window, cx)
-                                            });
-                                        })
-                                        .child(
-                                            icon(
-                                                "expui/general/closeSmall",
-                                                m.icon_size,
-                                                theme.tab_close_icon,
-                                            )
-                                            .group_hover("tab-close", move |s| {
-                                                s.text_color(close_hovered)
-                                            }),
-                                        ),
+                                        .on_click(close_tab),
                                 ),
                         )
                     }),
             })
     }
 
-    fn render_tab_row(
-        &self,
-        p: usize,
-        theme: &Theme,
-        m: &Metrics,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let pane = &self.panes[p];
-        // During a drag the dragged tab has left the row and the gap
-        // lies where it would land.
-        let tabs: Vec<gpui::AnyElement> = self
-            .pane_row(p)
-            .into_iter()
-            .enumerate()
-            .map(|(slot, shown)| match shown {
-                crate::tiling::Slot::Tab { index, .. } => self
-                    .render_tab(p, index, slot, theme, m, window, cx, None)
-                    .into_any_element(),
-                crate::tiling::Slot::Gap => {
-                    self.render_gap(&pane.slots, slot, px(m.editor_tab_height))
-                }
-            })
-            .collect();
-        let overflow = pane.scroll.max_offset().x > px(0.);
-        let arrow = |which: &'static str, path: &'static str, delta: f32| {
-            let scroll = pane.scroll.clone();
-            div()
-                .id(which)
-                .size(px(m.editor_tab_scroll_box))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_click(move |_, _, _| {
-                    let o = scroll.offset();
-                    let max = scroll.max_offset().x;
-                    scroll.set_offset(point((o.x + px(delta)).clamp(-max, px(0.)), o.y));
-                })
-                .child(icon(path, m.icon_size, theme.text_tertiary))
-        };
-        let row_menu = cx.entity();
-        div()
-            .id(ElementId::NamedInteger("tab-row".into(), p as u64))
-            .h(px(m.editor_tab_bar_height))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .px(px(m.panel_pad_x))
-            // Past the last tab: the row's own menu (a tab's stops here).
-            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                let position = event.position;
-                row_menu.update(cx, |this, cx| {
-                    this.tab_row_context_menu(p, position, window, cx)
-                });
-            })
-            .when(overflow, |d| {
-                d.child(arrow(
-                    "tabs-left",
-                    "expui/general/chevronLeft",
-                    120. * m.zoom,
-                ))
-            })
-            .child(
-                div()
-                    .id(ElementId::NamedInteger("tabs".into(), p as u64))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&pane.scroll)
-                    .flex()
-                    .items_center()
-                    .gap(px(m.editor_tab_gap))
-                    .when(overflow, |d| d.pl(px(m.editor_tab_gap)))
-                    .children(tabs),
-            )
-            // A row that changes its width keeps its selected tab in view.
-            .child(Self::pane_row_follow(
-                cx.entity_id(),
-                pane,
-                tab_strip::RowFollow {
-                    slot: self.pane_active_slot(p),
-                    pad: 0.,
-                    lead: if overflow { m.editor_tab_gap } else { 0. },
-                    step: None,
-                },
-            ))
-            .when(overflow, |d| {
-                d.child(arrow(
-                    "tabs-right",
-                    "expui/general/chevronRight",
-                    -120. * m.zoom,
-                ))
-            })
-            // `weep.editor.corner` "ide": the active file's layouts at the
-            // row's end (`markdown::layout_toggles`).
-            .children(self.layout_toggles(pane.active_tab().and_then(|t| t.editor()), theme, m, cx))
-            // Then the row's ⋮ (`tab_row_more_menu`).
-            .when(
-                crate::editor::corner::is_ide(cx)
-                    && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui,
-                |d| {
-                    let more = cx.entity();
-                    d.child(
-                        div()
-                            .id(ElementId::NamedInteger("tab-row-more".into(), p as u64))
-                            .ml(px(m.corner_gap))
-                            .size(px(m.md_layout_cell))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(m.md_layout_radius))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.problems_weak_tag_bg))
-                            .tooltip(crate::tooltip::Tooltip::text("Recent Files, Tabs and More"))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |event, window, cx| {
-                                let position = event.position();
-                                more.update(cx, |this, cx| {
-                                    this.tab_row_more_menu(p, position, window, cx)
-                                });
-                            })
-                            .child(icon(
-                                "expui/general/moreVertical",
-                                m.icon_size,
-                                theme.text_tertiary,
-                            )),
-                    )
-                },
-            )
-    }
-
-    /// What a tab shows, in its split or (an editor tab dropped on a
-    /// panel) in a panel, where it has no find bar.
     fn render_tab_view(
         &self,
         tab: &Tab,
@@ -4370,20 +4518,16 @@ impl Workspace {
                     Some(find) => find.clone().into_any_element(),
                     None => div().into_any_element(),
                 };
-                let conflict = editor.read(cx).document.read(cx).conflict;
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child({
-                        let text =
-                            self.editor_with_preview(editor, bar, under, theme, m, window, cx);
-                        // A CSV file's table in the text's place.
-                        self.editor_or_table(editor, text, theme, m, cx)
-                    })
-                    .when(conflict, |d| {
-                        d.child(self.render_banner(editor.clone(), theme, m))
-                    })
+                let body = div().flex_1().min_h_0().relative().child({
+                    let text = self.editor_with_preview(editor, bar, under, theme, m, window, cx);
+                    // A CSV file's table in the text's place.
+                    self.editor_or_table(editor, text, theme, m, cx)
+                });
+                if editor.read(cx).document.read(cx).conflict {
+                    self.with_conflict_banner(body, editor, theme, m, cx)
+                } else {
+                    body
+                }
             }
             TabView::Settings(settings) => {
                 div().flex_1().min_h_0().relative().child(settings.clone())
@@ -4459,7 +4603,7 @@ impl Workspace {
                                             m,
                                             window,
                                             cx,
-                                            Some(cell),
+                                            tab_strip::TabStyle::Tui(cell),
                                         )
                                         .into_any_element(),
                                     crate::tiling::Slot::Gap => {
@@ -4555,7 +4699,17 @@ impl Workspace {
                 |d| d.child(self.zoom_canvas(pane.id, cx)),
             )
             .when(show_tabs, |d| {
-                d.child(self.render_tab_row(p, theme, m, window, cx))
+                let workspace = cx.entity();
+                let metrics = *m;
+                d.child(
+                    gpui::container_query(move |size, window, cx| {
+                        workspace.update(cx, |this, cx| {
+                            this.editor_tabs(p, size.width.into(), &metrics, window, cx)
+                        })
+                    })
+                    .h(px(m.editor_tab_bar_height))
+                    .flex_shrink_0(),
+                )
             })
             .child(body)
             // Fleet's emptied split has a cross where its row began (its
@@ -4581,7 +4735,7 @@ impl Workspace {
             .when(pane.active_tab().is_none(), |d| {
                 // The keys on the element that holds the pane's focus: a
                 // key context under it is not on the dispatch path.
-                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, theme, m, window, cx))
+                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, m, cx))
             })
             .into_any_element()
     }
@@ -4603,6 +4757,8 @@ impl Workspace {
         let panel = &self.panel(side).halves[h];
         let entity = cx.entity();
         let panel_focused = self.half_holds_focus(side, h, window, cx);
+        let inset = crate::skin::snap(window, m.island_margin + m.panel_pad_x)
+            - crate::skin::snap(window, m.island_margin);
         // During a drag the dragged tab has left the row and the gap lies
         // where it would land, as in the editor's rows.
         let rows = self.half_row(side, h);
@@ -4630,7 +4786,13 @@ impl Workspace {
             let entity = entity.clone();
             let menu_entity = cx.entity();
             let close_entity = cx.entity();
+            let closable = tab.has_close_button(side);
             let label = self.tool_tab_label(*tab, cx);
+            let query = tab.tool == Tool::Search
+                && self.searches[&tab.instance]
+                    .read(cx)
+                    .tab_title(cx)
+                    .is_some();
             let is_run = tab.tool == Tool::Run;
             // An editor tab dropped here keeps its icon and its close cross.
             let docked = (tab.tool == Tool::Docked).then(|| self.docked_tab(tab.instance));
@@ -4638,7 +4800,7 @@ impl Workspace {
                 .flatten()
                 .map(|t| t.icon(cx).unwrap_or(Tool::Docked.icon()));
             let docked_dirty = docked.flatten().is_some_and(|t| t.is_dirty(cx));
-            let is_terminal = tab.tool == Tool::Terminal || is_run || docked.is_some();
+            let has_icon = tab.tool == Tool::Terminal || is_run || docked.is_some();
             let ghost_label = label.clone();
             // The icon, whether it failed, whether it runs (M8, batch 13).
             let run_icon = is_run.then(|| {
@@ -4656,8 +4818,8 @@ impl Workspace {
                     let v = v.read(cx);
                     (label.clone(), v.kind().to_string())
                 })
-            } else if is_terminal {
-                self.terminal_view(tab.instance).map(|v| {
+            } else if let Some(id) = tab.terminal_id() {
+                self.terminal_view(id).map(|v| {
                     let v = v.read(cx);
                     let place = format!("{} {}", v.profile().name, display_path(&self.root));
                     let detail = match self.terminal_words(*tab, cx) {
@@ -4674,7 +4836,7 @@ impl Workspace {
             // a text tab's measured padding is taken less its width.
             let border = f32::from(crate::theme::device_line(window, m.editor_tab_border));
             // A text tab keeps its box whether selected or not (Fleet's do).
-            let (pad_left, pad_right) = if is_terminal {
+            let (pad_left, pad_right) = if closable {
                 (m.panel_tab_icon_pad - border, 0.)
             } else {
                 (m.panel_tab_pad_x - border, m.panel_tab_pad_x - border)
@@ -4700,7 +4862,6 @@ impl Workspace {
                     theme.tab_text,
                 )
             };
-            let close_hovered = theme.tab_close_icon_hovered;
             div()
                 .id(ElementId::NamedInteger(
                     format!("panel-tab-{}-{}", side.index(), panel.id).into(),
@@ -4727,7 +4888,7 @@ impl Workspace {
                     let at = window.mouse_position();
                     let width = slots.borrow().get(slot).map(|s| s.1.size.width);
                     drag_entity.update(cx, |this, cx| {
-                        let what = drag::Dragged::Tool(dragged);
+                        let what = RowTab::Tool(dragged);
                         this.drag_pressed(what, width, at, ghost.clone(), cx)
                     });
                     crate::drag_ghost::snapped(offset, ghost, cx)
@@ -4735,8 +4896,8 @@ impl Workspace {
                 .h(px(m.panel_tab_height))
                 .pl(px(pad_left))
                 .pr(px(pad_right))
-                .when(is_terminal, |d| d.mr(px(m.panel_tab_close_margin)))
-                .when(!is_terminal, |d| {
+                .when(closable, |d| d.mr(px(m.panel_tab_close_margin)))
+                .when(!closable, |d| {
                     d.mr(px(m.panel_tab_margin_right))
                         .min_w(px(m.panel_tab_min_width))
                         .justify_center()
@@ -4751,13 +4912,15 @@ impl Workspace {
                 .text_color(text)
                 .cursor_pointer()
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
-                .when_some(tooltip, |d, (title, detail)| {
-                    // The terminal's on one line, as Fleet's (M10 editor forms).
-                    if is_terminal {
-                        d.tooltip(Tooltip::one_line(title, detail))
-                    } else {
-                        d.tooltip(Tooltip::with_detail(title, detail))
+                .when(query || has_icon, |d| d.max_w_full())
+                .when(query || docked.is_some(), |d| {
+                    match docked.flatten().and_then(|tab| tab.path(cx)) {
+                        Some(path) => d.tooltip(Tooltip::path(display_path(&path))),
+                        None => d.tooltip(Tooltip::text(label.clone())),
                     }
+                })
+                .when_some(tooltip, |d, (title, detail)| {
+                    d.tooltip(Tooltip::one_line(title, detail))
                 })
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| this.select_tool_tab(side, h, ix, window, cx))
@@ -4769,7 +4932,7 @@ impl Workspace {
                         this.panel_tab_menu(side, ix, position, cx)
                     });
                 })
-                .when(is_terminal, |d| {
+                .when(has_icon, |d| {
                     let (path, failed, running) = run_icon.unwrap_or((
                         docked_icon.unwrap_or(Tool::Terminal.icon()),
                         false,
@@ -4802,19 +4965,26 @@ impl Workspace {
                 })
                 // M10: a Search tab titled by its query has a magnifier
                 // before it (`search-tool-fleet-typed`).
-                .when(
-                    tab.tool == Tool::Search && label.as_ref() != Tool::Search.label(),
-                    |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .mr(px(m.panel_tab_icon_gap))
-                                .child(icon("expui/general/search", m.icon_size, text)),
-                        )
-                    },
-                )
+                .when(query, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .mr(px(m.panel_tab_icon_gap))
+                            .child(icon("expui/general/search", m.icon_size, text)),
+                    )
+                })
                 // Semibold when selected, at the same width either way.
-                .child(crate::tool_tab::label(label, selected))
+                .child(if docked.is_some() {
+                    crate::tool_tab::file_label(label, selected, window)
+                } else if query || has_icon {
+                    crate::tool_tab::flexible_label(
+                        crate::label::fitted(label),
+                        selected,
+                        window.rem_size(),
+                    )
+                } else {
+                    crate::tool_tab::panel_label(label, selected, theme, m, window)
+                })
                 // A docked editor tab with unsaved edits keeps its dot, as
                 // in the editor's row (`tab_body`).
                 .when(docked_dirty, |d| {
@@ -4830,49 +5000,20 @@ impl Workspace {
                             .child(div().size(px(m.editor_tab_dot)).rounded_full().bg(text)),
                     )
                 })
-                .when(is_terminal, |d| {
+                .when(closable, |d| {
                     d.child(
-                        div()
-                            .id("panel-tab-close")
-                            .size(px(m.icon_size))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(3. * m.zoom))
-                            .group("panel-tab-close")
-                            // Fleet: no wash under the hovered cross, only the cross
-                            // brighter, and "Close Tab Ctrl+F4" under it (M10 editor forms).
-                            .map(|d| match crate::keymap::hint_for(cx, "close-tab") {
-                                Some(chord) => {
-                                    d.tooltip(Tooltip::with_shortcut("Close Tab", chord))
-                                }
-                                None => d.tooltip(Tooltip::text("Close Tab")),
-                            })
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                close_entity.update(cx, |this, cx| {
-                                    this.panel_mut(side).current = h;
-                                    this.close_tool_tab(side, ix, window, cx)
-                                });
-                            })
-                            .child(
-                                icon(
-                                    "expui/general/closeSmall",
-                                    m.icon_size,
-                                    theme.tab_close_icon,
-                                )
-                                .group_hover("panel-tab-close", move |s| {
-                                    s.text_color(close_hovered)
-                                }),
-                            ),
+                        tab_strip::close_button(theme, m).on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            close_entity.update(cx, |this, cx| {
+                                this.panel_mut(side).current = h;
+                                this.close_tool_tab(side, ix, window, cx)
+                            });
+                        }),
                     )
                 })
                 .into_any_element()
         });
-        let anchor = panel.plus_anchor.clone();
-        let anchor_read = panel.plus_anchor.clone();
-        let open = entity.clone();
+        let tools_open = self.tools_open(panel, cx);
         let tabs: Vec<gpui::AnyElement> = tabs.collect();
         // The tabs scroll when they do not fit, between the island's edge
         // and the `+`, which keeps its place (`tiling::RowScroll`; Fleet's
@@ -4933,7 +5074,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap(px(m.panel_tab_gap))
-                            .pl(px(m.panel_pad_x))
+                            .pl(px(inset))
                             .pr(px(m.panel_tab_plus_gap))
                             .overflow_hidden()
                             .track_scroll(&panel.tab_scroll)
@@ -4954,8 +5095,8 @@ impl Workspace {
                 panel,
                 tab_strip::RowFollow {
                     slot: self.half_active_slot(side, h),
-                    pad: m.panel_pad_x,
-                    lead: m.panel_pad_x,
+                    pad: inset,
+                    lead: inset,
                     step: None,
                 },
             ))
@@ -4984,159 +5125,14 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(m.panel_tab_radius))
                     .cursor_pointer()
+                    .when(tools_open, |d| d.bg(theme.ghost_hovered))
                     .hover(|s| s.bg(theme.ghost_hovered))
-                    .on_click(move |_, window, cx| {
-                        let bounds = anchor_read.get();
-                        open.update(cx, |this, cx| {
-                            this.panel_mut(side).current = h;
-                            this.open_chooser(side, bounds, window, cx)
-                        });
-                    })
-                    .child(
-                        canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    )
-                    .child(icon("expui/general/add", m.icon_size, theme.icon_secondary)),
-            )
-    }
-
-    /// Fleet's empty panel: icon, title, hint and the "Open Tool" button (batch 2).
-    fn render_empty_panel(
-        &self,
-        side: Side,
-        h: usize,
-        theme: &Theme,
-        m: &Metrics,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let panel = &self.panel(side).halves[h];
-        let in_halves = self.panel(side).halves.len() == 2;
-        let close_half = cx.entity();
-        let button_focused = panel.button_focus.is_focused(window);
-        let entity = cx.entity();
-        let anchor = panel.button_anchor.clone();
-        let anchor_read = panel.button_anchor.clone();
-        let ring = theme.focus_outline;
-        let border_focused = theme.border_focused;
-        let outline_width = m.focus_outline;
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .relative()
-            // An empty half has a cross at its top-left that closes the
-            // half (Fleet's; its place is an estimate: the row's padding in).
-            .when(in_halves, |d| {
-                d.child(
-                    div()
-                        .id(ElementId::NamedInteger(
-                            "close-half".into(),
-                            panel.id as u64,
-                        ))
-                        .absolute()
-                        .top(px(m.panel_header_pad_top))
-                        .left(px(m.panel_pad_x))
-                        .size(px(m.panel_tab_height))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(m.panel_tab_radius))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.ghost_hovered))
-                        .on_click(move |_, window, cx| {
-                            close_half.update(cx, |this, cx| this.close_half(side, h, window, cx));
-                        })
-                        .child(icon(
-                            "expui/general/closeSmall",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        )),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    // The content box is inset 15 % of the island's width on each side.
-                    .mx(gpui::relative(EMPTY_PANEL_INSET))
-                    .child(icon(side.icon(), m.empty_panel_icon, theme.icon_primary))
-                    .child(
-                        div()
-                            .mt(px(m.empty_panel_gap_icon))
-                            .text_size(px(m.empty_panel_title_size))
-                            .line_height(px(m.empty_panel_title_line))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_primary)
-                            .child(side.title()),
-                    )
-                    .child(
-                        div()
-                            .mt(px(m.empty_panel_gap_title))
-                            .line_height(px(m.empty_panel_text_line))
-                            .text_color(theme.text_secondary)
-                            .child("Open new tool or drag-n-drop tool from other panels"),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::NamedInteger("open-tool".into(), panel.id as u64))
-                            .track_focus(&panel.button_focus)
-                            .mt(px(m.empty_panel_gap_text))
-                            .h(px(m.button_height))
-                            .px(px(m.button_pad_x))
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap(px(m.button_icon_gap))
-                            .rounded(px(m.button_radius))
-                            .border_1()
-                            .border_color(theme.button_secondary_border)
-                            .bg(theme.button_secondary_bg)
-                            .text_color(theme.button_secondary_text)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-                            .active(|s| s.bg(theme.button_secondary_bg_pressed))
-                            .when(button_focused, |d| {
-                                d.border_color(border_focused)
-                                    .child(crate::dialog::focus_ring(
-                                        px(1.),
-                                        outline_width,
-                                        m.button_radius,
-                                        ring,
-                                    ))
-                            })
-                            .on_click(move |_, window, cx| {
-                                let bounds = anchor_read.get();
-                                entity.update(cx, |this, cx| {
-                                    this.panel_mut(side).current = h;
-                                    this.open_chooser(side, bounds, window, cx)
-                                });
-                            })
-                            .child(
-                                canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                                    .absolute()
-                                    .size_full(),
-                            )
-                            .child("Open Tool")
-                            .child(
-                                div()
-                                    .w(px(m.button_chevron_box))
-                                    .h(px(m.icon_size))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .overflow_hidden()
-                                    .child(icon(
-                                        "expui/general/chevronDown",
-                                        m.icon_size,
-                                        theme.icon_primary,
-                                    )),
-                            ),
-                    ),
+                    .tooltip(Tooltip::text("Open Tool"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_tools(side, h, window, cx)
+                    }))
+                    .child(panel.tool_button.child())
+                    .child(icon("weep/open-tool", m.icon_size, theme.text_tertiary)),
             )
     }
 
@@ -5152,7 +5148,7 @@ impl Workspace {
     ) -> gpui::AnyElement {
         match tab.tool {
             Tool::Files => self.file_tree.clone().into_any_element(),
-            Tool::Search => self.search_tool.clone().into_any_element(),
+            Tool::Search => self.searches[&tab.instance].clone().into_any_element(),
             Tool::Git => self.git_tool.clone().into_any_element(),
             Tool::History => self.history_tool.clone().into_any_element(),
             // M10: the history lane.
@@ -5161,11 +5157,13 @@ impl Workspace {
             Tool::Problems => self.problems.tool.clone().into_any_element(), // M12
             Tool::Todo => self.todo.tool.clone().into_any_element(),         // M12
             Tool::Bookmarks => self.bookmarks.clone().into_any_element(),
+            Tool::Preview => self.preview_tool(theme, m, cx),
             Tool::DotnetPackages => self.dotnet.packages.clone().into_any_element(),
             Tool::Database => self.databases.tool.clone().into_any_element(),
             Tool::Structure => self.structure.clone().into_any_element(),
             Tool::Docker => self.docker.tool.clone().into_any_element(),
             Tool::QueryOutput => self.console.output.clone().into_any_element(),
+            Tool::BuildOutput => self.build_output(theme, m, cx),
             Tool::PythonConsole | Tool::FsharpConsole => match self.repl_view(tab.instance) {
                 Some(view) => view.clone().into_any_element(),
                 None => div().size_full().into_any_element(),
@@ -5196,10 +5194,12 @@ impl Workspace {
             },
             // An editor tab dropped on a panel: what it showed in its split.
             Tool::Docked => match self.docked_tab(tab.instance) {
-                Some(tab) => self
-                    .render_tab_view(tab, None, theme, m, window, cx)
-                    .size_full()
-                    .into_any_element(),
+                Some(view) => {
+                    let find = self.panel_showing(tab).and_then(|half| half.find.as_ref());
+                    self.render_tab_view(view, find, theme, m, window, cx)
+                        .size_full()
+                        .into_any_element()
+                }
                 None => div().size_full().into_any_element(),
             },
             // M9's tools (`rust_tools.rs`); the rest show their name.
@@ -5300,7 +5300,7 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .flex_basis(px(0.))
-            .child(drag::bounds_canvas(&panel.bounds))
+            .child(panel.track_bounds())
             .child(content);
         island.style().flex_grow = Some(share);
         island.into_any_element()
@@ -5317,7 +5317,11 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let panel = self.panel(side);
-        let size = panel.size * m.zoom;
+        let min = match side {
+            Side::Bottom => m.panel_min_height,
+            _ => m.panel_min_width,
+        };
+        let size = (panel.size * m.zoom).max(min);
         // While the drawer slides the islands are as big as it has out and
         // their contents keep the panel's whole size (`render_half`).
         let sliding = panel.shown < 1.;
@@ -5365,13 +5369,7 @@ impl Workspace {
         } else {
             size
         };
-        // The window too small for everything: the panel gives way down to
-        // its minimum once the editor is at its own (`render_fleet_area`).
-        let min = match side {
-            Side::Bottom => m.panel_min_height,
-            _ => m.panel_min_width,
-        }
-        .min(extent);
+        let min = min.min(extent);
         let mut column = div()
             .flex_shrink(1.)
             .flex_basis(px(extent))
@@ -5393,6 +5391,10 @@ impl Workspace {
     /// anything but a panel's gap is dragged (a tab holding the layout, a
     /// split resized) or in the frame after. While a drawer slides the window is drawn again.
     fn follow_drawers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hidden_panels.any() {
+            let hidden = self.hidden_panels.without_reopened(self.open_panels());
+            self.set_hidden_panels(hidden, window, cx);
+        }
         // A panel's own gap dragged past its minimum, or its edge of the
         // window dragged in, slides shut or open like any other close.
         if !cx.has_active_drag() {
@@ -5491,7 +5493,7 @@ impl Workspace {
             let dragged = *tab;
             let active = ix == panel.active;
             let focused = active && panel_focused;
-            let closable = matches!(tab.tool, Tool::Terminal | Tool::Run | Tool::Docked);
+            let closable = tab.has_close_button(side);
             // A docked editor tab with unsaved edits shows `●` in its close
             // cell until hovered, as in the editor's strip.
             let dirty = tab.tool == Tool::Docked
@@ -5556,7 +5558,7 @@ impl Workspace {
                         let at = window.mouse_position();
                         let width = slots.borrow().get(slot).map(|s| s.1.size.width);
                         drag_entity.update(cx, |this, cx| {
-                            let what = drag::Dragged::Tool(dragged);
+                            let what = RowTab::Tool(dragged);
                             this.drag_pressed(what, width, at, ghost.clone(), cx)
                         });
                         crate::drag_ghost::snapped(offset, ghost, cx)
@@ -5670,9 +5672,6 @@ impl Workspace {
                 },
             ))
             .into_any_element()];
-        let anchor = panel.plus_anchor.clone();
-        let anchor_read = panel.plus_anchor.clone();
-        let open = cx.entity();
         strip.push(
             div()
                 .id(ElementId::NamedInteger(
@@ -5680,18 +5679,10 @@ impl Workspace {
                     panel.id as u64,
                 ))
                 .relative()
-                .on_click(move |_, window, cx| {
-                    let bounds = anchor_read.get();
-                    open.update(cx, |this, cx| {
-                        this.panel_mut(side).current = h;
-                        this.open_chooser(side, bounds, window, cx)
-                    });
-                })
-                .child(
-                    canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                        .absolute()
-                        .size_full(),
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.toggle_tools(side, h, window, cx)),
                 )
+                .child(panel.tool_button.child())
                 .child(label(" + ".into(), false, false))
                 .into_any_element(),
         );
@@ -5721,7 +5712,7 @@ impl Workspace {
         // beside their rows, the thumb in whole rows.
         let bars = match tab.map(|t| t.tool) {
             Some(Tool::Files) => Some(self.file_tree.read(cx).tui_bars()),
-            Some(Tool::Search) => Some(self.search_tool.read(cx).tui_bars()),
+            Some(Tool::Search) => tab.map(|tab| self.searches[&tab.instance].read(cx).tui_bars()),
             Some(Tool::Git) => Some(self.git_tool.read(cx).tui_bars()),
             Some(Tool::History) => Some(self.history_tool.read(cx).tui_bars()),
             Some(Tool::Snapshots) => Some(self.history.snapshots.read(cx).shell().tui_bars()),
@@ -5831,8 +5822,8 @@ impl Workspace {
             // then stretches.
             .occlude()
             .map(|d| match side {
-                Side::Left => d.left_0().top_0().bottom_0().w(px(m.island_margin)),
-                Side::Right => d.right_0().top_0().bottom_0().w(px(m.island_margin_right)),
+                Side::Left => d.left_0().top_0().bottom_0().w(px(m.outer_margin)),
+                Side::Right => d.right_0().top_0().bottom_0().w(px(m.outer_margin)),
                 Side::Bottom => d
                     .left_0()
                     .right_0()
@@ -5853,153 +5844,6 @@ impl Workspace {
                 .held(self.splitter_dragged == Some(side)),
             )
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
-    }
-
-    fn render_chooser(
-        &self,
-        theme: &Theme,
-        m: &Metrics,
-        viewport: gpui::Size<Pixels>,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement> {
-        let chooser = self.chooser.as_ref()?;
-        let side = chooser.side;
-        let matches = chooser.matches();
-        let entity = cx.entity();
-        let rows = matches.iter().enumerate().map(|(ix, tool)| {
-            let tool = *tool;
-            let selected = ix == chooser.selected;
-            let entity = entity.clone();
-            div()
-                .id(ElementId::NamedInteger("chooser-row".into(), ix as u64))
-                .h(px(m.popup_row_height))
-                .pl(px(m.popup_row_pad_x))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(m.popup_row_icon_gap))
-                .rounded(px(m.popup_row_radius))
-                .cursor_pointer()
-                .text_color(theme.popup_text)
-                .when(selected, |d| {
-                    d.bg(theme.list_bg_focused)
-                        .text_color(theme.list_text_focused)
-                })
-                .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                .on_click(move |_, window, cx| {
-                    entity.update(cx, |this, cx| this.choose_tool(side, tool, window, cx));
-                })
-                .child(icon(chooser.icon(tool), m.icon_size, theme.icon_primary))
-                .child(chooser.label(tool))
-        });
-        let close = entity.clone();
-        let query: SharedString = chooser.query.clone().into();
-        // Under the `+` when the list fits there, else above it, as Fleet
-        // opens the bottom panel's (M10 pass, `terminal-linux`): the frame,
-        // its pads, the field, the rule and the rows, up to the popup's cap.
-        let height = (2.
-            + 4. * m.popup_pad
-            + m.popup_field_height
-            + 1.
-            + matches.len() as f32 * m.popup_row_height)
-            .min(m.popup_max_height);
-        let window_box = crate::menu_placement::inside(viewport, px(m.island_margin));
-        let mut trigger = chooser.anchor;
-        trigger.origin.x += px(m.popup_offset_x);
-        let laid = crate::menu_placement::dropdown(
-            trigger,
-            gpui::size(px(m.popup_width), px(height)),
-            window_box,
-            px(m.popup_offset_y),
-        );
-        Some(deferred(
-            div()
-                .id("tool-chooser")
-                .key_context("Popup")
-                .track_focus(&chooser.focus_handle)
-                .on_action(cx.listener(Self::popup_up))
-                .on_action(cx.listener(Self::popup_down))
-                .on_action(cx.listener(Self::popup_confirm))
-                .on_action(cx.listener(Self::popup_cancel))
-                .on_action(cx.listener(Self::popup_backspace))
-                .on_key_down(cx.listener(Self::popup_key))
-                .on_mouse_down_out(move |_, window, cx| {
-                    close.update(cx, |this, cx| this.close_chooser(window, cx));
-                })
-                .absolute()
-                .left(laid.left())
-                .top(laid.top())
-                .w(laid.size.width)
-                .h(laid.size.height)
-                .flex()
-                .flex_col()
-                .p(px(m.popup_pad))
-                .rounded(px(m.popup_radius))
-                .border_1()
-                .border_color(theme.popup_border)
-                .bg(theme.popup_bg)
-                .shadow(vec![BoxShadow {
-                    color: theme.shadow_medium,
-                    offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                    blur_radius: px(m.popup_shadow_blur),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .child(
-                    div()
-                        .h(px(m.popup_field_height))
-                        .flex_shrink_0()
-                        .pl(px(m.popup_row_pad_x))
-                        .flex()
-                        .items_center()
-                        .gap(px(m.popup_row_icon_gap))
-                        .child(icon(
-                            "expui/general/search",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        ))
-                        .map(|d| {
-                            if query.is_empty() {
-                                d.child(div().text_color(theme.text_tertiary).child("Search"))
-                            } else {
-                                d.child(div().text_color(theme.popup_text).child(query.clone()))
-                            }
-                        })
-                        .child(div().w(px(1.)).h(px(m.icon_size)).bg(theme.editor_caret)),
-                )
-                .child(
-                    div()
-                        .my(px(m.popup_pad))
-                        .h(px(1.))
-                        .flex_shrink_0()
-                        .bg(theme.popup_separator),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .id("chooser-list")
-                                .w_full()
-                                // The box's height less the field, then scrolling.
-                                .h_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&chooser.scroll)
-                                .flex()
-                                .flex_col()
-                                .children(rows),
-                        )
-                        .child(scrollbar(
-                            "chooser-scrollbar",
-                            &chooser.scroll,
-                            m.popup_scrollbar_thumb,
-                            theme,
-                            m,
-                        )),
-                ),
-        ))
     }
 
     // ---- the tui skin's window --------------------------------------------------
@@ -6427,9 +6271,6 @@ impl Workspace {
         }
         let height = lines.len() + 2;
         let top = rows.saturating_sub(2).saturating_sub(height) / 2;
-        let entity = cx.entity();
-        let anchor = panel.button_anchor.clone();
-        let anchor_read = panel.button_anchor.clone();
         let button = crate::skin::button(
             ElementId::NamedInteger("open-tool".into(), panel.id as u64),
             "Open Tool ▾",
@@ -6443,20 +6284,8 @@ impl Workspace {
             s.bg(theme.list_bg_focused)
                 .text_color(theme.list_text_focused)
         })
-        .on_click(move |_, window, cx| {
-            let bounds = anchor_read.get();
-            entity.update(cx, |this, cx| {
-                this.panel_mut(side).current = h;
-                this.open_chooser(side, bounds, window, cx)
-            });
-        })
-        .child(
-            canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-        );
+        .on_click(cx.listener(move |this, _, window, cx| this.toggle_tools(side, h, window, cx)))
+        .child(panel.tool_button.child());
         // An empty half's `×`, set into the frame before the title, closes
         // the half.
         let mut strip = Vec::new();
@@ -6509,175 +6338,6 @@ impl Workspace {
         )
     }
 
-    /// The tool chooser in the tui skin: a box on the grid under the `+`
-    /// (or the empty panel's button), or over it when the rows under it
-    /// do not hold the list and those over it hold more, as the Fleet
-    /// skin's (`menu_placement::dropdown_cells`): the query as an input
-    /// row, a rule, then the tools, the selected one filled. With more
-    /// tools than rows the list scrolls by rows (the wheel, the selection
-    /// followed), its scroll bar on the frame's right edge.
-    fn render_tui_chooser(
-        &self,
-        theme: &Theme,
-        m: &Metrics,
-        cx: &Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let chooser = self.chooser.as_ref()?;
-        let cell = crate::skin::Cell::current(cx);
-        let side = chooser.side;
-        let matches = chooser.matches();
-        let entity = cx.entity();
-        // On the grid: the corner on the cell under the anchor's first one,
-        // a column kept free at the window's right edge as before.
-        let (o, grid_cols, grid_rows) = self.tui_grid(cell);
-        let on_grid = |v: Pixels, pitch: f32| (f32::from(v) / pitch).round().max(0.) as usize;
-        let anchor = chooser.anchor;
-        let (col, top_row, rows) = crate::menu_placement::dropdown_cells(
-            (
-                on_grid(anchor.left() - o.x, cell.w),
-                on_grid(anchor.top() - o.y, cell.h),
-                on_grid(anchor.bottom() - o.y, cell.h),
-            ),
-            (TUI_CHOOSER_COLS, matches.len().max(1) + 4),
-            (grid_cols.saturating_sub(1), grid_rows),
-        );
-        // The frame's two rows, the query and the rule; the list has the rest.
-        let visible = rows.saturating_sub(4);
-        let total = matches.len();
-        let mut scroll = chooser.tui_scroll.get();
-        scroll.follow(chooser.selected, total, visible);
-        chooser.tui_scroll.set(scroll);
-        chooser.tui_visible.set(visible);
-        let first = scroll.top;
-        let row = |d: Div| d.h(px(cell.h)).flex().flex_shrink_0().whitespace_nowrap();
-        let mut body: Vec<gpui::AnyElement> = Vec::new();
-        let query: SharedString = chooser.query.clone().into();
-        body.push(
-            row(div())
-                .child(
-                    div()
-                        .w(cell.cols(2))
-                        .text_color(theme.input_focus_border)
-                        .child("›"),
-                )
-                .map(|d| {
-                    if query.is_empty() {
-                        d.child(div().text_color(theme.input_hint).child("Search"))
-                    } else {
-                        d.child(div().text_color(theme.popup_text).child(query.clone()))
-                    }
-                })
-                .into_any_element(),
-        );
-        body.push(div().h(px(cell.h)).into_any_element()); // the rule's row
-        if matches.is_empty() {
-            body.push(
-                row(div())
-                    .pl(cell.cols(1))
-                    .text_color(theme.text_tertiary)
-                    .child("Nothing found")
-                    .into_any_element(),
-            );
-        }
-        let listed = matches.iter().copied().enumerate();
-        for (ix, tool) in listed.skip(first).take(visible) {
-            let selected = ix == chooser.selected;
-            let entity = entity.clone();
-            body.push(
-                row(div())
-                    .id(ElementId::NamedInteger("chooser-row".into(), ix as u64))
-                    .w_full()
-                    .pl(cell.cols(1))
-                    .cursor_pointer()
-                    .text_color(theme.popup_text)
-                    .when(selected, |d| {
-                        d.bg(theme.list_bg_focused)
-                            .text_color(theme.list_text_focused)
-                    })
-                    .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                    .on_click(move |_, window, cx| {
-                        entity.update(cx, |this, cx| this.choose_tool(side, tool, window, cx));
-                    })
-                    .child(chooser.label(tool))
-                    .into_any_element(),
-            );
-        }
-        let close = entity.clone();
-        Some(
-            deferred(
-                div()
-                    .id("tool-chooser")
-                    .key_context("Popup")
-                    .track_focus(&chooser.focus_handle)
-                    .on_action(cx.listener(Self::popup_up))
-                    .on_action(cx.listener(Self::popup_down))
-                    .on_action(cx.listener(Self::popup_confirm))
-                    .on_action(cx.listener(Self::popup_cancel))
-                    .on_action(cx.listener(Self::popup_backspace))
-                    .on_key_down(cx.listener(Self::popup_key))
-                    .on_mouse_down_out(move |_, window, cx| {
-                        close.update(cx, |this, cx| this.close_chooser(window, cx));
-                    })
-                    .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
-                        let Some(c) = &this.chooser else { return };
-                        let mut scroll = c.tui_scroll.get();
-                        let total = c.matches().len();
-                        if scroll.wheel(event, cell, total, c.tui_visible.get()) {
-                            c.tui_scroll.set(scroll);
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .occlude()
-                    .absolute()
-                    .left(o.x + cell.cols(col))
-                    .top(o.y + cell.rows(top_row))
-                    .child(
-                        crate::skin::boxed(
-                            cell,
-                            TUI_CHOOSER_COLS,
-                            rows,
-                            Vec::new(),
-                            vec![2],
-                            div().flex().flex_col().children(body).into_any_element(),
-                            theme.popup_bg,
-                            theme.popup_border,
-                            theme,
-                            *m,
-                        )
-                        // The list's scroll bar on the frame, beside its rows.
-                        .when(total > visible && visible > 0, |d| {
-                            let (thumb, m) = (theme.scrollbar_thumb, *m);
-                            d.child(
-                                canvas(
-                                    |_, _, _| (),
-                                    move |bounds, _, window, _| {
-                                        crate::skin::paint_scrollbar(
-                                            window,
-                                            bounds,
-                                            cell,
-                                            first as f32,
-                                            visible as f32,
-                                            total as f32,
-                                            None,
-                                            thumb,
-                                            &m,
-                                        );
-                                    },
-                                )
-                                .absolute()
-                                .left(cell.cols(TUI_CHOOSER_COLS - 1))
-                                .top(cell.rows(3))
-                                .w(px(cell.w))
-                                .h(cell.rows(visible)),
-                            )
-                        }),
-                    ),
-            )
-            .into_any_element(),
-        )
-    }
-
     fn render_status_bar(
         &self,
         theme: &Theme,
@@ -6689,17 +6349,18 @@ impl Workspace {
         let mut right: Vec<SharedString> = Vec::new();
         if let Some(editor) = self.active_editor().cloned() {
             let nav_bar = Self::settings(cx).editor_show_nav_bar();
-            let carets = editor.update(cx, |e, cx| e.caret_count(cx));
-            let (path, title, crlf, caret, language, chain) = editor.update(cx, |e, cx| {
-                (
-                    e.path(cx),
-                    e.title(cx),
-                    e.uses_crlf(cx),
-                    e.cursor_position(cx),
-                    e.language(cx),
-                    if nav_bar { e.nav_chain(cx) } else { Vec::new() },
-                )
-            });
+            let (path, title, crlf, caret, (carets, selected), language, chain) =
+                editor.update(cx, |e, cx| {
+                    (
+                        e.path(cx),
+                        e.title(cx),
+                        e.uses_crlf(cx),
+                        e.cursor_position(cx),
+                        e.selection_counts(cx),
+                        e.language(cx),
+                        if nav_bar { e.nav_chain(cx) } else { Vec::new() },
+                    )
+                });
             if let Some(path) = &path {
                 crumbs.extend(path_crumbs(path, &self.root).into_iter().map(Into::into));
             } else {
@@ -6710,13 +6371,15 @@ impl Workspace {
             crumbs.extend(chain.into_iter().map(SharedString::from));
             // Fleet's order: line ending, caret, encoding, language (Windows probe).
             right.push(if crlf { "CRLF".into() } else { "LF".into() });
-            // M10: several carets show their count instead (the forms probe's
-            // `snippets-js-linked-tabstops.png`: "2 carets").
-            right.push(if carets > 1 {
-                format!("{carets} carets").into()
+            let mut position = if carets > 1 {
+                format!("{carets} carets")
             } else {
-                format!("{}:{}", caret.row + 1, caret.column + 1).into()
-            });
+                format!("{}:{}", caret.row + 1, caret.column + 1)
+            };
+            if selected > 0 && tui.is_none() {
+                position.push_str(&format!(" ({selected} selected)"));
+            }
+            right.push(position.into());
             // Only UTF-8 text opens (`document_for`), so the encoding is fixed.
             right.push("UTF-8".into());
             right.push(
@@ -6792,7 +6455,7 @@ impl Workspace {
                         if i > 0 {
                             parts.push(sep(theme));
                         }
-                        parts.push(div().child(c));
+                        parts.push(div().min_w_0().truncate().child(c));
                         parts
                     })),
             )
@@ -6801,6 +6464,10 @@ impl Workspace {
             .child(div().flex_1().min_w(px(m.status_gap)))
             .child(
                 div()
+                    .id("status-items")
+                    .max_w_full()
+                    .overflow_x_scroll()
+                    .whitespace_nowrap()
                     .flex()
                     .flex_shrink_0()
                     .items_center()
@@ -6822,18 +6489,25 @@ impl Workspace {
                             .child(status.text)
                     }))
                     .children(right.into_iter().enumerate().map(|(i, t)| {
-                        // The line ending opens `editor/change-line-endings`.
-                        let entity = entity.clone();
-                        div()
+                        let item = div()
                             .id(ElementId::NamedInteger("status".into(), i as u64))
-                            .when(i == 0, |d| {
-                                d.cursor_pointer().on_click(move |_, window, cx| {
-                                    entity.update(cx, |this, cx| {
-                                        this.change_line_endings(&ChangeLineEndings, window, cx)
-                                    })
-                                })
-                            })
-                            .child(t)
+                            .flex_shrink_0()
+                            .child(t);
+                        match i {
+                            0 => item
+                                .cursor_pointer()
+                                .tooltip(Tooltip::action("editor/change-line-endings"))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.change_line_endings(&ChangeLineEndings, w, cx)
+                                })),
+                            1 => item
+                                .cursor_pointer()
+                                .tooltip(Tooltip::action("goto/line"))
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.goto_line(&GotoLine, w, cx)),
+                                ),
+                            _ => item,
+                        }
                     }))
                     // M10: the toolchain in use at the right end, after the
                     // language (the forms probe: "JavaScript Node.js
@@ -7173,37 +6847,32 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn panel_metrics(&self, window: &Window, status: bool, cx: &App) -> Metrics {
+        let mut m = Metrics::for_window(window, cx);
+        let zoom = self.panes[self.active_pane].zoom;
+        m.editor_line_height = m.editor_text_at(Self::settings(cx), zoom).1;
+        fit_panels(
+            m,
+            window.viewport_size(),
+            self.panels.each_ref().map(|p| p.shown),
+            status,
+        )
+    }
+
     fn render_fleet_area(
         &self,
         theme: &Theme,
-        m: &Metrics,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let (theme, m) = (theme.clone(), *m);
-        // A panel shows while its drawer does (`follow_drawers`).
+        let theme = theme.clone();
         let left = self.panels[0].shown > 0.;
         let bottom = self.panels[1].shown > 0.;
         let right = self.panels[2].shown > 0.;
         let status_bar = Self::settings(cx).editor_show_status_bar();
+        let m = self.panel_metrics(window, status_bar, cx);
         let tree = self.splits.clone();
         let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
-        // Fleet's columns: the left panel, then the editor splits with the bottom
-        // panel under them, then the right panel (batch 2).
-        //
-        // A window too small for them all gives way in Fleet's order (measured,
-        // `metrics::EDITOR_MIN_WIDTH`): the editor first, down to its least
-        // size; then the right panel down to its minimum, then pushed out past
-        // the window's edge; only once it is gone the left panel, down to its
-        // minimum; then the editor is cut at the window's edge. Below the
-        // editor the bottom panel likewise gives way once the editor is at its
-        // least height. Flex lays it: the editor grows from nothing and holds
-        // its least size, each panel shrinks from its own size to its minimum,
-        // and the editor with the right panel is one box, holding the editor's
-        // least size and the right gap. Only the row as a whole cuts off what
-        // overflows (at the window's edge and above the status bar), so a
-        // gap's line lit by a junction runs on into the crossing gap uncut
-        // (`resize_line.rs`, `junction_ends`).
         let centre = div()
             .flex_1()
             .min_w(px(m.editor_min_width))
@@ -7222,25 +6891,6 @@ impl Workspace {
                 d.child(self.render_splitter(Side::Bottom, &theme, &m))
                     .child(self.render_panel(Side::Bottom, &theme, &m, window, cx))
             });
-        // The right gap as `render_splitter` lays it, coming with the drawer.
-        let right_gap = if right {
-            (m.island_margin * self.panels[2].shown).round()
-        } else {
-            0.
-        };
-        // The window's right margin is the box's own padding, so what is cut
-        // off runs into it to the window's edge, as Fleet's does: no margin
-        // shows once the right panel or the editor is pushed past the edge.
-        let rest = div()
-            .flex_1()
-            .min_w(px(m.editor_min_width + right_gap))
-            .pr(px(m.island_margin_right))
-            .flex()
-            .child(centre)
-            .when(right, |d| {
-                d.child(self.render_splitter(Side::Right, &theme, &m))
-                    .child(self.render_panel(Side::Right, &theme, &m, window, cx))
-            });
         let middle = div()
             .flex_1()
             .min_h_0()
@@ -7250,13 +6900,17 @@ impl Workspace {
                 d.child(self.render_panel(Side::Left, &theme, &m, window, cx))
                     .child(self.render_splitter(Side::Left, &theme, &m))
             })
-            .child(rest);
+            .child(centre)
+            .when(right, |d| {
+                d.child(self.render_splitter(Side::Right, &theme, &m))
+                    .child(self.render_panel(Side::Right, &theme, &m, window, cx))
+            });
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .pl(px(m.island_margin))
+            .px(px(m.outer_margin))
             .relative()
             .child(middle)
             // A closed panel is pulled open from its edge of the window.
@@ -7281,6 +6935,7 @@ impl Render for Workspace {
         let frame_meter = crate::frame_meter::begin(window, cx);
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
+        m.set_ui_scale(window);
         // A drag that ended outside the window (gpui dropped it, nothing
         // was hit): a file's tab opens in a window of its own, any other
         // is back in its place.
@@ -7304,14 +6959,6 @@ impl Render for Workspace {
         self.sync_islands(window, cx);
         // M12: the Problems tool follows the open documents.
         self.problems_follow_documents(cx);
-        // The split holding the focus is the active one.
-        if let Some(p) = self
-            .panes
-            .iter()
-            .position(|pane| pane.focus_handle.contains_focused(window, cx))
-        {
-            self.active_pane = p;
-        }
         // Each split's editors draw its zoom of the text.
         for pane in &self.panes {
             for tab in &pane.tabs {
@@ -7323,11 +6970,7 @@ impl Render for Workspace {
                 }
             }
         }
-        // Each split's find bar searches the split's active editor.
-        for pane in &self.panes {
-            let editor = pane.active_tab().and_then(|t| t.editor().cloned());
-            pane.find.update(cx, |bar, cx| bar.set_editor(editor, cx));
-        }
+        self.sync_find_bars(cx);
         // M12: the Symbols in File tool follows the active editor.
         self.follow_structure(cx);
         // The packs answer for the active editor (`workspace/packs.rs`).
@@ -7343,6 +6986,7 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.last_title = title;
         }
+        self.follow_preview_tool(window, cx);
         self.keep_focus_off_hidden_text(window, cx);
         self.keep_focus_off_table_text(window, cx);
         self.follow_drawers(window, cx);
@@ -7365,6 +7009,9 @@ impl Render for Workspace {
                     },
                 },
                 branch: self.branch.clone(),
+                branch_anchor: self.branch_anchor.clone(),
+                branch_menu_open: self.menu.is_some()
+                    && self.menu_button == Some(toolbar::Button::Branch),
                 left_open: self.panels[0].open,
                 bottom_open: self.panels[1].open,
                 right_open: self.panels[2].open,
@@ -7395,9 +7042,7 @@ impl Render for Workspace {
             },
             {
                 let entity = entity.clone();
-                move |at, window, cx| {
-                    entity.update(cx, |this, cx| this.show_branches(at, window, cx))
-                }
+                move |window, cx| entity.update(cx, |this, cx| this.show_branches(window, cx))
             },
             move |_, _, cx| entity.update(cx, |this, cx| this.lightning_clicked(cx)),
         );
@@ -7405,13 +7050,7 @@ impl Render for Workspace {
         let content: gpui::AnyElement = if tui {
             self.render_tui_area(&theme, &m, window, cx)
         } else {
-            self.render_fleet_area(&theme, &m, window, cx)
-        };
-        let chooser: Option<gpui::AnyElement> = if tui {
-            self.render_tui_chooser(&theme, &m, cx)
-        } else {
-            self.render_chooser(&theme, &m, window.viewport_size(), cx)
-                .map(|c| c.into_any_element())
+            self.render_fleet_area(&theme, window, cx)
         };
         let prompt = self.prompt.clone();
         let jump_to = self.jump_to.clone();
@@ -7440,6 +7079,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_left))
             .on_action(cx.listener(Self::toggle_bottom))
             .on_action(cx.listener(Self::toggle_right))
+            .when(self.panel_command().is_some(), |d| {
+                d.on_action(cx.listener(Self::maximize_editor))
+            })
             .on_action(cx.listener(Self::hide_all))
             .on_action(cx.listener(Self::hide_active))
             .on_action(cx.listener(Self::focus_editor))
@@ -7451,6 +7093,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_in_split))
             .on_action(cx.listener(Self::git_commit_jump_to_tool))
             .on_action(cx.listener(Self::git_file_history))
+            .on_action(cx.listener(Self::git_compare_with_branch))
+            .on_action(cx.listener(Self::git_compare_with_commit))
             .on_action(cx.listener(Self::git_history_jump_to_tool))
             .on_action(cx.listener(Self::git_toggle_blame))
             .on_action(cx.listener(Self::git_fetch))
@@ -7566,11 +7210,15 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::find_in_path))
             .on_action(cx.listener(Self::replace_in_path))
             .on_action(cx.listener(Self::search_jump_to_tool))
+            .on_action(cx.listener(Self::search_new_tool))
             .on_action(cx.listener(Self::files_jump_to_tool))
             .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::toggle_hidden_files))
             .on_action(cx.listener(Self::open_in_associated_application))
             .on_action(cx.listener(Self::show_in_file_manager))
+            .on_action(cx.listener(Self::cut_files))
+            .on_action(cx.listener(Self::copy_files))
+            .on_action(cx.listener(Self::paste_files))
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::show_context_menu))
             .on_action(cx.listener(Self::show_main_menu))
@@ -7695,8 +7343,14 @@ impl Render for Workspace {
             .flex_col()
             .bg(theme.background_primary)
             .map(|d| crate::window_frame::rounded(d, window, cx))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| {
+                if tui {
+                    d.font_family(theme.ui_font.family.clone())
+                        .text_size(px(m.ui_font_size))
+                } else {
+                    theme.ui_text(d)
+                }
+            })
             .text_color(theme.text_primary)
             // Before a press closes the popup it lands outside of: which
             // toolbar button's popup is open, for that button's click. The
@@ -7757,7 +7411,6 @@ impl Render for Workspace {
             .when(!tui && Self::settings(cx).editor_show_status_bar(), |d| {
                 d.child(self.render_status_bar(&theme, &m, None, cx))
             })
-            .children(chooser)
             .children(prompt)
             .children(jump_to)
             .children(self.render_workbench_overlays(&theme, &m, cx.entity(), window, cx))
@@ -7873,10 +7526,8 @@ fn tab_insert_index(same_pane: bool, from: usize, to: Option<usize>, len: usize)
     .min(len)
 }
 
-/// The active split once split `removed` is gone and `len` are left: the
-/// same split when it stays (one place further left when the removed one
-/// lay before it), the next one (or the one before, at the end) when it was
-/// the removed one.
+/// Keep the current split or tab when another closes. Replace a closed
+/// one with its next neighbour, or the previous one at the end.
 fn active_after_removal(active: usize, removed: usize, len: usize) -> usize {
     let last = len.saturating_sub(1);
     if active > removed {
@@ -7901,7 +7552,32 @@ fn one_per_document<View, Id: PartialEq>(views: impl Iterator<Item = (View, Id)>
 
 #[cfg(test)]
 mod chooser_order_tests {
-    use super::{by_title, Tool, ToolTitles};
+    use super::{by_title, Side, Tool, ToolTab, ToolTitles};
+
+    #[test]
+    fn tools_opened_outside_the_default_strip_can_be_closed_in_place() {
+        let git = ToolTab::single(Tool::Git);
+        assert!(git.has_close_button(Side::Right));
+        assert!(git.has_close_button(Side::Bottom));
+        assert!(!git.has_close_button(Side::Left));
+        assert!(ToolTab::single(Tool::Bookmarks).has_close_button(Side::Left));
+    }
+
+    #[test]
+    fn search_jump_finds_the_main_tab_even_after_reordering() {
+        let extra = ToolTab {
+            tool: Tool::Search,
+            instance: 1,
+        };
+        let primary = ToolTab::single(Tool::Search);
+        assert!(extra.has_close_button(Side::Left));
+        assert!(!primary.has_close_button(Side::Left));
+        let mut tabs = vec![extra, ToolTab::single(Tool::Files), primary];
+        let search = |t: &ToolTab| t.matches_jump(Tool::Search);
+        assert_eq!(tabs.iter().position(search), Some(2));
+        tabs.pop();
+        assert_eq!(tabs.iter().position(search), None);
+    }
 
     #[test]
     fn the_build_tools_tool_stands_where_its_name_sorts() {

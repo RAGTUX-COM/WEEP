@@ -304,7 +304,7 @@ impl EditorView {
                     div()
                         .flex()
                         .flex_col()
-                        .font_family(theme.mono_font.clone())
+                        .font(gpui::font(theme.mono_font.clone()))
                         .text_size(px(self.tm.font_size))
                         .line_height(row_h)
                         .text_color(theme.editor_text)

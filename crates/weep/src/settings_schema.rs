@@ -257,7 +257,7 @@ const THEMES: &[(&str, &str)] = &[
 ];
 /// Fleet's ten steps, then WEEP's own 2.5 and 3.0, past Fleet's 2.0 up to
 /// WEEP's `weep_settings::ZOOM_MAX`.
-const ZOOMS: &[(&str, &str)] = &[
+pub(crate) const ZOOMS: &[(&str, &str)] = &[
     ("0.7", "70%"),
     ("0.8", "80%"),
     ("0.9", "90%"),
@@ -343,6 +343,13 @@ const TERMINAL_CARETS: &[(&str, &str)] = &[
 const DEFAULT_PROFILE: &str = "\"system\"";
 #[cfg(windows)]
 const DEFAULT_PROFILE: &str = "\"pwsh\"";
+
+pub(crate) const TERMINAL_PROFILE: Item = item(
+    "Default profile",
+    "terminal.profile.default",
+    Kind::TerminalProfile,
+    DEFAULT_PROFILE,
+);
 
 /// The web pack's step 2: Fleet's "On reformat" group (Tools), in the
 /// workspace scope only, as Fleet shows it. Its keys from
@@ -1095,12 +1102,7 @@ pub const SECTIONS: &[Section] = &[
                         "python.terminal.activateVirtualEnv",
                         "true",
                     ),
-                    item(
-                        "Default profile",
-                        "terminal.profile.default",
-                        Kind::TerminalProfile,
-                        DEFAULT_PROFILE,
-                    ),
+                    TERMINAL_PROFILE,
                     item("Terminal profiles", "terminal.profiles", Kind::Link, "[]"),
                     // WEEP's own, after Fleet's rows (M13).
                     described(
@@ -1154,7 +1156,7 @@ pub const SECTIONS: &[Section] = &[
                         "Run the whole file when the caret is in no statement",
                         "weep.database.runFileOutsideStatement",
                         "false",
-                        "Run (Ctrl+Enter) with the caret on a blank line between statements runs every statement of the file, up to the first error",
+                        "With the caret on a blank line between statements, Run executes the whole file up to the first error",
                     ),
                     check(
                         "Show column names before INSERT values",

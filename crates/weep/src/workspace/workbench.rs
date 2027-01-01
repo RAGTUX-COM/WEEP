@@ -18,13 +18,14 @@ use crate::dialog::{ConfirmDialog, DialogButton, DialogEvent};
 use crate::diff_view::{DiffSource, DiffView, DiffViewEvent};
 use crate::document::DocumentEvent;
 use crate::editor::EditorView;
-use crate::git_tool::{GitToolEvent, HistoryToolEvent};
+use crate::file_tree::FileTarget;
+use crate::git_tool::{CommitAction, GitToolEvent, HistoryToolEvent, IndexEdit};
 use crate::goto::{GotoEvent, GotoMode, GotoPanel, GotoSources, GotoTarget};
 use crate::keymap::{action_for, hint_for, is_editor_action};
 use crate::main_menu::{MenuState as MainMenuState, Row as MainMenuRow};
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent, MenuItem};
-use crate::notifications::{Level, Notifications};
-use crate::search_tool::{SearchTool, SearchToolEvent};
+use crate::notifications::{Level, Notifications, ShowNotification};
+use crate::search_tool::{OpenMatch, OpenMode, SearchTool, SearchToolEvent};
 use crate::settings_view::SettingsView;
 use gpui::{deferred, Action, BoxShadow};
 use gpui::{AnyElement, ClipboardItem, FocusHandle};
@@ -33,7 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use weep_git::StatusEntry;
 use weep_search::watch::{renamed, FileId};
-use weep_search::{match_chars, FileIndex, GrepQuery};
+use weep_search::FileIndex;
 
 /// What runs when a confirm dialog's button is pressed: the button's index.
 pub(super) type DialogCallback = Box<dyn FnOnce(&mut Workspace, usize, &mut Context<Workspace>)>;
@@ -123,23 +124,40 @@ impl Workspace {
         let ws = cx.weak_entity();
         Rc::new(move |cx| {
             let Some(ws) = ws.upgrade() else {
-                return Vec::new();
+                return HashMap::new();
             };
             ws.read(cx)
                 .documents
                 .iter()
                 .filter_map(|d| {
                     let d = d.read(cx);
-                    Some((d.path.clone()?, d.buffer.text()))
+                    Some((d.path.clone()?, d.buffer.rope().clone()))
                 })
                 .collect()
         })
     }
 
     /// The Search tool in the panel (`search/jump-to-tool`).
-    pub(super) fn make_search_tool(root: PathBuf, cx: &mut Context<Self>) -> Entity<SearchTool> {
+    pub(super) fn make_search_tool(
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SearchTool> {
         let overrides = Self::overrides(cx);
-        cx.new(|cx| SearchTool::new(root, overrides, cx))
+        cx.new(|cx| SearchTool::new(root, overrides, window, cx))
+    }
+
+    fn wire_search(&self, instance: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &self.searches[&instance];
+        let tab = ToolTab {
+            tool: Tool::Search,
+            instance,
+        };
+        cx.subscribe_in(view, window, move |this, _, event, window, cx| {
+            this.on_search_tool_event(tab, event, window, cx)
+        })
+        .detach();
+        cx.observe(view, |_, _, cx| cx.notify()).detach();
     }
 
     /// Wires the M3 entities once the workspace exists.
@@ -149,42 +167,44 @@ impl Workspace {
             this.notifications_blurred(window, cx)
         })
         .detach();
-        let search_tool = self.search_tool.clone();
-        cx.subscribe_in(&search_tool, window, Self::on_search_tool_event)
-            .detach();
-        // The Search tab's title is the query (M10).
-        cx.observe(&search_tool, |_, _, cx| cx.notify()).detach();
+        self.wire_search(0, window, cx);
         let git_tool = self.git_tool.clone();
         cx.subscribe_in(
             &git_tool,
             window,
             |this, _, event: &GitToolEvent, window, cx| match event {
-                GitToolEvent::Changed => {
-                    this.refresh_git(cx);
-                    this.files_changed(cx);
+                GitToolEvent::Stage(edit) => this.stage_git_edit(edit, cx),
+                GitToolEvent::IndexChanged => this.refresh_git(cx),
+                GitToolEvent::Changed => this.files_changed(cx),
+                GitToolEvent::Diff { path, preview } => {
+                    this.show_changed_files(Some(path.clone()), *preview, cx);
                 }
-                GitToolEvent::Diff(path) => this.open_changed_files(Some(path.clone()), cx),
+                GitToolEvent::CheckHead { path, preview } => {
+                    this.begin_revision(cx);
+                    this.git_tool.update(cx, |tool, cx| {
+                        tool.check_head_file(path.clone(), *preview, window, cx);
+                    });
+                }
+                GitToolEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
+                GitToolEvent::FileMenu { path, at } => {
+                    let rows = this
+                        .git_tool
+                        .update(cx, |tool, cx| tool.file_menu(path, cx));
+                    if !rows.is_empty() {
+                        this.begin_revision(cx);
+                        this.open_menu(rows, *at, None, cx);
+                    }
+                }
                 GitToolEvent::Push => this.git_push(&GitPush, window, cx),
+                GitToolEvent::Publish(row) => this.push_branch_row(row.clone(), cx),
+                GitToolEvent::SelectUpstream(name) => this.select_upstream(name.clone(), cx),
                 GitToolEvent::Options(at) => this.show_git_options(*at, cx),
-                GitToolEvent::Pull { then_push: false } => this.git_pull(&GitPull, window, cx),
-                // "Pull & Push" (tool-02): one after the other, off the main thread.
-                GitToolEvent::Pull { then_push: true } => this.run_git(
-                    "Pull & Push",
-                    |repo| {
-                        let pulled = repo.pull()?;
-                        let pushed = repo.push()?;
-                        Ok([pulled, pushed]
-                            .into_iter()
-                            .filter(|r| !r.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n"))
-                    },
-                    cx,
-                ),
+                GitToolEvent::Pull { target, then_push } => {
+                    this.fetch_then_apply(target.clone(), *then_push, cx)
+                }
                 GitToolEvent::Branches(at) => this.branches_menu(*at, cx),
                 GitToolEvent::OpenFile(path) => {
-                    this.open_path(path.clone(), false, cx);
-                    this.focus_active_editor(cx);
+                    this.edit_git_file(crate::git_tool::GitEdit::Working(path.clone()), cx)
                 }
             },
         )
@@ -200,8 +220,36 @@ impl Workspace {
             },
         )
         .detach();
+        cx.subscribe(&git_tool, |this, _, event: &CommitAction, cx| {
+            this.commit_action(event, false, cx)
+        })
+        .detach();
+        cx.subscribe(&history_tool, |this, _, event: &CommitAction, cx| {
+            this.commit_action(event, true, cx)
+        })
+        .detach();
         let notifications = self.notifications.clone();
-        cx.observe(&notifications, |_, _, cx| cx.notify()).detach();
+        cx.observe(&notifications, |this, notes, cx| {
+            if this.notifications_open && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui {
+                notes.update(cx, |n, cx| {
+                    n.dismiss_toasts(cx);
+                    n.popup_stops(false, cx);
+                });
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(
+            &notifications,
+            window,
+            |this, notes, ShowNotification(id), window, cx| {
+                if !this.notifications_open {
+                    this.toggle_notifications(&ToggleNotifications, window, cx);
+                }
+                notes.read(cx).reveal(*id);
+            },
+        )
+        .detach();
         self.reindex(cx);
     }
 
@@ -300,19 +348,18 @@ impl Workspace {
         self.file_tree.update(cx, |tree, cx| tree.reload(cx));
         self.refresh_git(cx);
         self.reindex(cx);
-        // A search reads the open documents' unsaved text through the
-        // workspace (`Workspace::overrides`), which cannot be read while it
-        // is being updated, as it is here: both searches run again once
-        // this update is over.
-        let search_tool = self.search_tool.clone();
-        let goto = self.goto.clone();
-        cx.defer(move |cx| {
-            search_tool.update(cx, |tool, cx| tool.refresh(cx));
-            if let Some(goto) = goto {
-                goto.update(cx, |g, cx| g.refresh(cx));
-            }
-        });
+        self.refresh_searches(cx);
         self.todo_files_changed(cx); // M12
+    }
+
+    fn refresh_searches(&mut self, cx: &mut Context<Self>) {
+        for view in self.searches.values() {
+            view.update(cx, |tool, cx| tool.invalidate(cx));
+        }
+        if let Some(goto) = &self.goto {
+            let open = self.open_document_fn(cx);
+            goto.update(cx, |g, cx| g.refresh(open, cx));
+        }
     }
 
     pub(super) fn notify(
@@ -470,10 +517,8 @@ impl Workspace {
             }
             let released = this.unwritten.release(documents, cancel);
             this.let_go(released, cx);
-            // M13: a question cancelled from a terminal leaves the user
-            // typing there.
-            match this.dialog_terminal.take().filter(|_| cancel) {
-                Some(terminal) => this.focus_later(terminal, cx),
+            match this.dialog_return.take().filter(|_| cancel) {
+                Some(handle) => this.focus_later(handle, cx),
                 None => {
                     let closed = dialog.read(cx).focus_handle(cx);
                     this.focus_after(closed, cx);
@@ -495,7 +540,7 @@ impl Workspace {
     pub(super) fn open_menu(
         &mut self,
         entries: Vec<MenuEntry>,
-        position: Point<Pixels>,
+        position: impl Into<crate::menu::Origin>,
         return_focus: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
@@ -613,11 +658,12 @@ impl Workspace {
         )
     }
 
-    /// The Files tree's menu (batch 7): New File..., New Folder..., Find in
-    /// Files..., Open In ›, Rename..., Delete..., Copy Path, Copy Relative
-    /// Path. Fleet's Cut, Copy, Paste and Git › rows wait for the file
-    /// clipboard and M4.
-    fn file_menu(&self, is_dir: bool, cx: &App) -> Vec<MenuEntry> {
+    fn file_menu(
+        &self,
+        clicked: &FileTarget,
+        selected: &[FileTarget],
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
         let mut entries = Self::entries(
             &[
                 "New File...=new-file",
@@ -628,7 +674,7 @@ impl Workspace {
         );
         // A folder's menu has Find in Files and no Open in Split (ninth pass,
         // seen again on Linux in the M10 pass).
-        if is_dir {
+        if clicked.is_dir {
             entries.extend(Self::entries(&["Find in Files...=find-in-path"], cx));
         } else {
             entries.extend(MenuEntry::labelled("Open in Split", "open-in-split", cx));
@@ -638,18 +684,58 @@ impl Workspace {
             &["-", "Rename...=files/rename", "Delete...=files/delete", "-"],
             cx,
         ));
-        // Fleet's file clipboard rows (Cut, Copy, Paste) and Git arrive with M4.
-        entries.push(MenuEntry::disabled("Cut"));
-        entries.push(MenuEntry::disabled("Copy"));
+        let root = self.file_tree.read(cx).root_path();
+        let can_copy = selected.iter().any(|target| target.path != root);
+        let can_paste = file_clipboard::can_paste(cx);
+        let clipboard = |id, enabled| {
+            let mut entry = MenuEntry::action(id, cx)?;
+            if let MenuEntry::Item(item) = &mut entry {
+                item.enabled = enabled;
+            }
+            Some(entry)
+        };
+        entries.extend(clipboard("cut", can_copy));
+        entries.extend(clipboard("copy", can_copy));
         entries.extend(Self::entries(&["copy-path", "copy-relative-path"], cx));
-        entries.push(MenuEntry::disabled("Paste"));
+        entries.extend(clipboard("paste", can_paste));
         entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::submenu("Git", Self::git_menu(cx)));
+        let mut git = Self::git_menu(cx);
+        for entry in &mut git {
+            let MenuEntry::Item(item) = entry else {
+                continue;
+            };
+            let workspace = cx.weak_entity();
+            let path = clicked.path.clone();
+            if item.action.partial_eq(&GitToggleBlame) {
+                item.enabled &= self.repo.is_some() && !clicked.is_dir && selected.len() == 1;
+                item.on_select = Some(Rc::new(move |_, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.toggle_file_blame(&path, cx));
+                }));
+            } else if item.action.partial_eq(&GitShowDiff) {
+                item.enabled &= self.repo.is_some();
+                item.on_select = Some(Rc::new(move |_, cx| {
+                    let _ = workspace
+                        .update(cx, |ws, cx| ws.open_changed_files(Some(path.clone()), cx));
+                }));
+            } else if item.action.partial_eq(&GitFileHistory) {
+                item.enabled &= self.repo.is_some();
+                item.on_select = Some(Rc::new(move |window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| {
+                        ws.show_file_history(Some(path.clone()), window, cx)
+                    });
+                }));
+            } else if item.action.partial_eq(&GitRevert) {
+                let targets = self.without_root(selected.to_vec(), cx);
+                item.enabled &= self.repo.is_some() && !targets.is_empty();
+                item.on_select = Some(Rc::new(move |_, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.revert_targets(targets.clone(), cx));
+                }));
+            }
+        }
+        entries.push(MenuEntry::submenu("Git", git));
         entries
     }
 
-    /// The Git submenu of the tree menu and the main menu (its rows are an
-    /// estimate; the ninth pass did not open it).
     fn git_menu(cx: &App) -> Vec<MenuEntry> {
         Self::entries(
             &[
@@ -682,8 +768,7 @@ impl Workspace {
         if path.is_dir() {
             return;
         }
-        self.split_right(&SplitRight, window, cx);
-        self.open_path(path, false, cx);
+        self.goto_editor(&path, true, window, cx, |_, _| {});
     }
 
     /// `showShortcuts` (Fleet: "Make the shortcuts that you are using at the
@@ -786,7 +871,7 @@ impl Workspace {
                         .items_center()
                         .rounded(px(m.shortcut_overlay_radius))
                         .bg(theme.shortcut_overlay_bg)
-                        .font_family(theme.ui_font.clone())
+                        .font(theme.ui_font.clone())
                         .text_size(px(m.shortcut_overlay_font))
                         .text_color(theme.shortcut_overlay_text)
                         .child(text),
@@ -816,35 +901,39 @@ impl Workspace {
         // The open files' line status (`editor.showLineStatus`), the Changed
         // Files tabs, and the blame columns that are open.
         let show = Self::settings(cx).editor_show_line_status();
-        let docs: Vec<(Entity<Document>, PathBuf)> = self
+        let docs: Vec<_> = self
             .documents
             .iter()
-            .filter_map(|doc| Some((doc.clone(), doc.read(cx).path.clone()?)))
+            .filter_map(|doc| {
+                let d = doc.read(cx);
+                Some((doc.clone(), d.path.clone()?, d.buffer.version()))
+            })
             .collect();
         let mut blames: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
-        for p in 0..self.panes.len() {
-            for ix in 0..self.panes[p].tabs.len() {
-                match &self.panes[p].tabs[ix].view {
-                    TabView::Diff(view) => {
-                        let view = view.clone();
-                        let texts = self.document_texts(cx);
-                        view.update(cx, |v, cx| {
-                            if v.is_changed_files() {
-                                v.set_documents(texts, cx);
-                            }
-                            v.refresh(cx)
-                        });
-                    }
-                    TabView::Editor(editor) if editor.read(cx).blame_shown() => {
-                        if let Some(path) = editor.read(cx).path(cx) {
-                            blames.push((editor.clone(), path));
+        let tabs = self
+            .panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .chain(self.docked.iter().map(|(_, tab)| tab));
+        for tab in tabs {
+            match &tab.view {
+                TabView::Diff(view) => {
+                    view.update(cx, |v, cx| {
+                        if v.is_changed_files() {
+                            v.set_documents(self.document_texts(cx), cx);
                         }
-                    }
-                    _ => {}
+                        v.refresh(cx);
+                    });
                 }
+                TabView::Editor(editor) if editor.read(cx).blame_shown() => {
+                    if let Some(path) = editor.read(cx).path(cx) {
+                        blames.push((editor.clone(), path));
+                    }
+                }
+                _ => {}
             }
         }
-        let doc_paths: Vec<PathBuf> = docs.iter().map(|(_, p)| p.clone()).collect();
+        let doc_paths: Vec<PathBuf> = docs.iter().map(|(_, p, _)| p.clone()).collect();
         let blame_paths: Vec<PathBuf> = blames.iter().map(|(_, p)| p.clone()).collect();
         // The statuses shown: the new ones are compared with them, and
         // thrown away, off the main thread. With an untracked build folder
@@ -916,10 +1005,16 @@ impl Workspace {
                     Ok(None) => {}
                     Err(e) => eprintln!("weep: {e:#}"),
                 }
-                for ((((doc, _), hunks), conflicted), head) in
+                for ((((doc, path, version), hunks), conflicted), head) in
                     docs.into_iter().zip(hunks).zip(conflicted).zip(heads)
                 {
                     doc.update(cx, |d, cx| {
+                        if d.path.as_ref() != Some(&path)
+                            || (version != d.buffer.version() && !d.is_dirty())
+                        {
+                            this.git_refresh_again = true;
+                            return;
+                        }
                         d.set_head_text(head, cx);
                         d.set_hunks(hunks, cx);
                         d.set_merge_conflict(conflicted, cx);
@@ -961,56 +1056,118 @@ impl Workspace {
         None
     }
 
-    /// The Changed Files tab (ninth pass), opened or activated, with
-    /// `file`'s card open: the Git tool's row, the line-status popup's Diff,
-    /// `git/interline-toolbar/show-diff` and `new-diff-tab-tool` all land here.
     pub(super) fn open_changed_files(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
-        // The tab dropped on a panel is shown there: there is one.
-        if let Some((id, view)) = self.docked_changed_files(cx) {
-            view.update(cx, |v, cx| {
-                v.refresh(cx);
-                if let Some(file) = file {
-                    v.expand(file, cx);
-                }
+        self.open_file_diff(file, None, cx);
+    }
+
+    pub(super) fn open_file_diff(
+        &mut self,
+        file: Option<PathBuf>,
+        lines: Option<std::ops::Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        // A buffer with no changes on disk has no card in Git's status.
+        let unsaved = file
+            .as_deref()
+            .filter(|&path| !self.file_tree.read(cx).statuses().contains_key(path))
+            .and_then(|path| self.open_document_for(path, cx))
+            .and_then(|doc| {
+                let doc = doc.read(cx);
+                let (old, new) = doc.unsaved_diff()?;
+                let title = format!("{} (HEAD vs unsaved snapshot)", doc.title());
+                Some(DiffSource::texts(title, doc.path.clone(), old, new))
             });
-            self.reveal_docked(id, cx);
-            return;
+        let view = if let Some(source) = unsaved {
+            self.begin_revision(cx);
+            let view = cx.new(|cx| DiffView::custom(source.title.clone(), vec![source], cx));
+            self.open_diff_tab(view.clone(), cx);
+            Some(view)
+        } else {
+            self.show_changed_files(file, false, cx)
+        };
+        if let (Some(view), Some(lines)) = (view, lines) {
+            view.update(cx, |view, cx| view.reveal_hunk(lines, cx));
         }
-        if let Some((p, ix, view)) = self.changed_files_tab(cx) {
-            self.active_pane = p;
-            self.panes[p].active = Some(ix);
-            self.panes[p].scroll.scroll_to_item(ix);
-            view.update(cx, |v, cx| {
-                v.refresh(cx);
-                if let Some(file) = file {
-                    v.expand(file, cx);
-                }
-            });
-            self.focus_later(view.read(cx).focus_handle(cx), cx);
-            self.after_activate(cx);
-            return;
-        }
-        let repo = self.repo.clone();
-        let view = cx.new(|cx| DiffView::changed_files(repo, cx));
-        if let Some(file) = file {
-            view.update(cx, |v, cx| v.expand(file, cx));
-        }
-        self.open_diff_tab(view, cx);
+    }
+
+    fn show_changed_files(
+        &mut self,
+        file: Option<PathBuf>,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<DiffView>> {
+        self.begin_revision(cx);
+        let from = preview.then_some(ToolTab::single(Tool::Git));
+        let view = if let Some((id, view)) = self.docked_changed_files(cx) {
+            self.show_docked(id, from, cx).then_some(view)?
+        } else if let Some((p, ix, view)) = self.changed_files_tab(cx) {
+            self.activate_diff(p, ix, &view, from, cx).then_some(view)?
+        } else {
+            if !self.can_show_from(from, self.panes[self.active_pane].id) {
+                return None;
+            }
+            let repo = self.repo.clone();
+            let view = cx.new(|cx| DiffView::changed_files(repo, file, cx));
+            self.show_diff_tab(view.clone(), preview, cx);
+            return Some(view);
+        };
+        view.update(cx, |v, cx| v.show_changes(file, cx));
+        Some(view)
     }
 
     /// Adds a diff view as a tab of the active split and shows it.
     pub(super) fn open_diff_tab(&mut self, view: Entity<DiffView>, cx: &mut Context<Self>) {
+        self.show_diff_tab(view, false, cx);
+    }
+
+    pub(super) fn can_show_from(&self, preview_from: Option<ToolTab>, target: usize) -> bool {
+        let Some(tab) = preview_from else {
+            return true;
+        };
+        if let Some(half) = self.panel_showing(tab) {
+            return half.id != target;
+        }
+        self.hosted_tool(|t| *t == tab)
+            .is_some_and(|(p, ix)| self.panes[p].active == Some(ix) && self.panes[p].id != target)
+    }
+
+    pub(super) fn show_diff_tab(
+        &mut self,
+        view: Entity<DiffView>,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.wire_diff_view(&view, cx);
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        pane.tabs.push(Tab {
-            view: TabView::Diff(view.clone()),
-            preview: false,
-        });
-        pane.active = Some(pane.tabs.len() - 1);
-        pane.scroll.scroll_to_item(pane.tabs.len() - 1);
-        self.focus_later(view.read(cx).focus_handle(cx), cx);
+        if !preview {
+            self.focus_later(view.read(cx).focus_handle(cx), cx);
+        }
+        self.insert_tab(
+            TabView::Diff(view),
+            preview && Self::settings(cx).editor_preview_tab(),
+            cx,
+        );
+    }
+
+    pub(super) fn activate_diff(
+        &mut self,
+        p: usize,
+        ix: usize,
+        view: &Entity<DiffView>,
+        preview_from: Option<ToolTab>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.can_show_from(preview_from, self.panes[p].id) {
+            return false;
+        }
+        self.active_pane = p;
+        self.panes[p].active = Some(ix);
+        self.panes[p].scroll.scroll_to_item(ix);
+        if preview_from.is_none() {
+            self.panes[p].tabs[ix].preview = false;
+            self.focus_later(view.read(cx).focus_handle(cx), cx);
+        }
         self.after_activate(cx);
+        true
     }
 
     /// M10: a diff view in place of tab `ix` of split `p` (a snapshot's tab
@@ -1038,34 +1195,54 @@ impl Workspace {
         cx.notify();
     }
 
+    fn first_dirty_path(&self, matches: impl Fn(&Path) -> bool, cx: &App) -> Option<String> {
+        self.documents.iter().find_map(|doc| {
+            let d = doc.read(cx);
+            let path = d.path.as_ref()?;
+            (d.is_dirty() && matches(path)).then(|| path.display().to_string())
+        })
+    }
+
+    fn stage_git_edit(&mut self, edit: &IndexEdit, cx: &mut Context<Self>) {
+        if let Some(path) = self.first_dirty_path(|p| edit.reads_file(p), cx) {
+            self.notify_error(
+                "Unsaved changes",
+                format!("Save {path} before staging. No changes were staged."),
+                cx,
+            );
+            return;
+        }
+        self.git_tool
+            .update(cx, |tool, cx| tool.stage(edit.clone(), cx));
+    }
+
     /// What a diff tab's view asks of the workspace.
     pub(super) fn wire_diff_view(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
         let view = view.clone();
         // A conflicted card asks whether the work tree's file has unsaved
         // edits in an editor before it writes over the file.
         let workspace = cx.entity().downgrade();
-        view.update(cx, |v, _| {
+        view.update(cx, |v, cx| {
+            if v.is_changed_files() {
+                v.follow_amend(&self.git_tool, cx);
+                v.set_documents(self.document_texts(cx), cx);
+            }
             v.set_open_documents(Rc::new(move |path, cx| {
                 let workspace = workspace.upgrade()?;
-                let workspace = workspace.read(cx);
-                workspace
-                    .documents
-                    .iter()
-                    .find(|d| d.read(cx).path.as_deref() == Some(path))
-                    .cloned()
+                workspace.read(cx).open_document_for(path, cx)
             }))
         });
         cx.subscribe(&view, |this, view, event: &DiffViewEvent, cx| match event {
-            DiffViewEvent::Changed => {
-                this.refresh_git(cx);
-                this.files_changed(cx);
+            DiffViewEvent::Stage(edit) => this.stage_git_edit(edit, cx),
+            DiffViewEvent::Changed => this.files_changed(cx),
+            DiffViewEvent::Open(path)
+                if view.read(cx).is_changed_files() || view.read(cx).revision_diff().is_some() =>
+            {
+                let edit = view.read(cx).git_edit(path);
+                this.edit_git_file(edit, cx);
             }
             DiffViewEvent::Open(path) => {
-                // The pencil had the focus in the diff's tab, which is now
-                // behind the editor's: the keys go to the editor (seen on a
-                // screen: nothing typed arrived, nor any chord).
-                this.open_path(path.clone(), false, cx);
-                this.focus_active_editor(cx);
+                this.edit_path(path, cx);
             }
             DiffViewEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
             DiffViewEvent::RevertChange { path, shown, text } => {
@@ -1099,6 +1276,7 @@ impl Workspace {
             DiffViewEvent::ContextMenu { position, text } => {
                 this.diff_copy_menu(*position, text.clone(), cx)
             }
+            DiffViewEvent::Copied(text) => this.remember_copied(text),
             DiffViewEvent::EditorMenu { editor, position } => {
                 this.editor_context_menu(editor, *position, cx)
             }
@@ -1120,8 +1298,30 @@ impl Workspace {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.document_for(path, cx) else {
-            return;
+        let doc = match self.open_document_for(path, cx) {
+            Some(doc) => doc,
+            None => {
+                let Some(repo) = &self.repo else { return };
+                let text = match repo.working_text(path) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        self.notify_error("Cannot revert change", format!("{err:#}"), cx);
+                        view.update(cx, |v, cx| v.refresh(cx));
+                        return;
+                    }
+                };
+                if Self::big_file_size(path, cx).is_some()
+                    || weep_db::datafile::is_binary_table_file(path)
+                {
+                    self.notify_error(
+                        "Cannot revert change",
+                        "This file is not editable as text.".into(),
+                        cx,
+                    );
+                    return;
+                }
+                self.new_text_document(path, &text, cx)
+            }
         };
         let editable = {
             let d = doc.read(cx);
@@ -1131,47 +1331,76 @@ impl Workspace {
         if editable && same {
             doc.update(cx, |d, cx| d.edit(cx, |buffer| buffer.set_text(text)));
         }
-        let now = doc.read(cx).buffer.text();
+        let doc = doc.read(cx);
+        let now = doc.is_dirty().then(|| doc.buffer.text());
         let path = path.to_path_buf();
-        view.update(cx, |v, cx| v.set_document(path, Some(now), cx));
+        view.update(cx, |v, cx| v.set_document(path, now, cx));
     }
 
-    /// The Changed Files tab follows `doc`'s edits (a card shows the open
-    /// document's text, as Fleet's does).
-    pub(super) fn diff_follow_document(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+    /// Search and Changed Files follow the document once, even in a split.
+    pub(super) fn tools_follow_document(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
         cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| {
-            if !matches!(event, DocumentEvent::Changed) {
-                return;
-            }
-            let view = match this.changed_files_tab(cx) {
-                Some((_, _, view)) => view,
-                None => match this.docked_changed_files(cx) {
-                    Some((_, view)) => view,
-                    None => return,
-                },
-            };
             let Some(path) = doc.read(cx).path.clone() else {
                 return;
             };
-            let text = doc.read(cx).buffer.text();
-            view.update(cx, |v, cx| v.set_document(path, Some(text), cx));
+            match event {
+                DocumentEvent::StatusChanged => return,
+                DocumentEvent::Changed => this.search_text_changed(&path, cx),
+                DocumentEvent::Saved => {
+                    let name = path.file_name().and_then(|name| name.to_str());
+                    if matches!(name, Some(".gitignore" | ".ignore")) {
+                        this.refresh_searches(cx);
+                    }
+                }
+            }
+            let Some(view) = this.live_diff(cx) else {
+                return;
+            };
+            let doc = doc.read(cx);
+            let text = doc.is_dirty().then(|| doc.buffer.text());
+            view.update(cx, |v, cx| {
+                v.set_document(path, text, cx);
+                if matches!(event, DocumentEvent::Saved) {
+                    v.refresh(cx);
+                }
+            });
         })
         .detach();
     }
 
-    /// The open documents' texts, by path, for the Changed Files tab.
+    fn live_diff(&self, cx: &App) -> Option<Entity<DiffView>> {
+        self.changed_files_tab(cx)
+            .map(|(_, _, v)| v)
+            .or_else(|| self.docked_changed_files(cx).map(|(_, v)| v))
+    }
+
+    fn search_text_changed(&self, path: &Path, cx: &mut Context<Self>) {
+        for search in self.searches.values() {
+            search.update(cx, |tool, cx| tool.file_edited(path, cx));
+        }
+    }
+
+    pub(super) fn tools_forget_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.search_text_changed(&path, cx);
+        if let Some(view) = self.live_diff(cx) {
+            view.update(cx, |v, cx| v.set_document(path, None, cx));
+        }
+    }
+
     fn document_texts(&self, cx: &App) -> HashMap<PathBuf, String> {
         self.documents
             .iter()
             .filter_map(|d| {
                 let d = d.read(cx);
-                Some((d.path.clone()?, d.buffer.text()))
+                let path = d.path.as_ref()?;
+                d.is_dirty().then(|| (path.clone(), d.buffer.text()))
             })
             .collect()
     }
 
     /// The diff's one-row menu (ninth pass): "Copy Ctrl+C" with the row's text.
     fn diff_copy_menu(&mut self, position: Point<Pixels>, text: String, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
         let entry = MenuEntry::Item(MenuItem {
             label: "Copy".into(),
             shortcut: hint_for(cx, "copy")
@@ -1181,6 +1410,9 @@ impl Workspace {
             enabled: true,
             on_select: Some(Rc::new(move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                workspace
+                    .update(cx, |this, _| this.remember_copied(&text))
+                    .ok();
             })),
             icon: None,
             extra: Default::default(),
@@ -1196,12 +1428,32 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let file = self.target_file(window, cx);
-        self.open_changed_files(file, cx);
+        let lines = self.active_editor().and_then(|e| {
+            let editor = e.read(cx);
+            (editor.path(cx) == file)
+                .then(|| editor.status_range(cx))
+                .flatten()
+        });
+        self.open_file_diff(file, lines, cx);
     }
 
     /// `new-diff-tab-tool`: the Changed Files tab.
     pub(super) fn new_diff_tab(&mut self, _: &NewDiffTab, _: &mut Window, cx: &mut Context<Self>) {
         self.open_changed_files(None, cx);
+    }
+
+    pub(super) fn comparison_text(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        match crate::file_states::comparison_text(path, Self::big_file_threshold(cx)) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                self.file_error("compare", path, error.to_string(), cx);
+                None
+            }
+        }
     }
 
     /// `diff/two-files`: the two files selected in the Files tool, side by side.
@@ -1225,8 +1477,12 @@ impl Workspace {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default()
         };
-        let old = std::fs::read_to_string(a).unwrap_or_default();
-        let new = std::fs::read_to_string(b).unwrap_or_default();
+        let Some(old) = self.comparison_text(a, cx) else {
+            return;
+        };
+        let Some(new) = self.comparison_text(b, cx) else {
+            return;
+        };
         let title = format!("{} vs {}", name(a), name(b));
         let source = DiffSource::texts(title.clone(), Some(b.clone()), old, new);
         let view = cx.new(|cx| DiffView::custom(title, vec![source], cx));
@@ -1259,6 +1515,17 @@ impl Workspace {
         let source = DiffSource::texts(title.clone(), path, clipboard, text);
         let view = cx.new(|cx| DiffView::custom(title, vec![source], cx));
         self.open_diff_tab(view, cx);
+    }
+
+    fn toggle_file_blame(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(editor) = self.open_path(path, cx) else {
+            return;
+        };
+        if editor.read(cx).document.read(cx).too_big().is_some() {
+            return;
+        }
+        self.focus_later(editor.read(cx).focus_handle(cx), cx);
+        self.toggle_blame(editor, cx);
     }
 
     /// `git/toggle-blame`: the blame column on the active editor.
@@ -1295,35 +1562,47 @@ impl Workspace {
         if self.repo.is_none() {
             return;
         }
-        if !Self::settings(cx).git_push_confirm() {
-            self.run_git("Push", |repo| repo.push(), cx);
+        if self.git_tool.read(cx).needs_first_commit() {
+            self.notify(
+                Level::Info,
+                "Git Push",
+                Some("Create the first commit before pushing this branch.".into()),
+                cx,
+            );
             return;
         }
-        // Fleet's dialog (M10 git pass): "Git Push" over the question, Push
-        // as a dangerous button.
-        let question = self.git_tool.read(cx).push_question();
-        self.confirm_checked(
-            "Git Push".into(),
-            Some(question.into()),
-            vec![
-                DialogButton::dangerous("Push"),
-                DialogButton::secondary("Cancel"),
-            ],
-            cx,
-            |this, choice, never_ask, cx| {
-                if choice == 0 {
-                    if never_ask {
-                        crate::settings::set_value("git.push.confirm", false.into(), cx);
-                    }
-                    this.run_git("Push", |repo| repo.push(), cx);
-                }
-            },
-        );
+        if !self.git_tool.read(cx).can_push() {
+            return;
+        }
+        if let Some(row) = self.git_tool.read(cx).publish_branch().cloned() {
+            self.push_branch_row(row, cx);
+        } else if let Some(branch) = self.sync_branch(cx) {
+            self.start_push(super::push::Push::Current(branch), cx);
+        }
     }
 
     /// `git/pull`.
     pub(super) fn git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("Pull", |repo| repo.pull(), cx);
+        self.pull_current(false, cx);
+    }
+
+    pub(super) fn begin_git_command(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .git_tool
+            .update(cx, |tool, cx| tool.begin_exclusive(cx))
+        {
+            return true;
+        }
+        self.notify_error(
+            "Git is busy",
+            "Wait for the current Git operation to finish.".into(),
+            cx,
+        );
+        false
+    }
+
+    pub(super) fn end_git_command(&mut self, cx: &mut Context<Self>) {
+        self.git_tool.update(cx, |tool, cx| tool.end_exclusive(cx));
     }
 
     /// Runs a git command off the main thread, then shows its report as a
@@ -1337,25 +1616,37 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        if !self.begin_git_command(cx) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { op(&repo).map_err(|e| format!("{e:#}")) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                match &result {
-                    Ok(report) => {
-                        let message = Some(report.clone()).filter(|r| !r.is_empty());
-                        this.notify(Level::Info, what, message, cx);
-                    }
-                    Err(e) => this.notify_error(&format!("{what} failed"), e.clone(), cx),
-                }
-                this.git_tool.update(cx, |t, cx| t.report(result, cx));
-                this.refresh_git(cx);
-                this.files_changed(cx);
+                this.end_git_command(cx);
+                this.report_git(what, result, cx);
             });
         })
         .detach();
+    }
+
+    pub(super) fn report_git(
+        &mut self,
+        what: &'static str,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match &result {
+            Ok(report) => {
+                let message = Some(report.clone()).filter(|r| !r.is_empty());
+                self.notify(Level::Info, what, message, cx);
+            }
+            Err(e) => self.notify_error(&format!("{what} failed"), e.clone(), cx),
+        }
+        self.git_tool.update(cx, |t, cx| t.report(result, cx));
+        self.files_changed(cx);
     }
 
     /// `git/revert`: the target files' changes, after `git.revert.confirm`'s dialog.
@@ -1365,29 +1656,85 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tree = self.file_tree.read(cx);
+        let targets = if tree.focus_handle(cx).contains_focused(window, cx) {
+            self.without_root(tree.selected_targets(), cx)
+        } else {
+            self.target_file(window, cx)
+                .map(|path| FileTarget {
+                    path,
+                    is_dir: false,
+                })
+                .into_iter()
+                .collect()
+        };
+        self.revert_targets(targets, cx);
+    }
+
+    fn without_root(&self, mut targets: Vec<FileTarget>, cx: &App) -> Vec<FileTarget> {
+        let root = self.file_tree.read(cx).root_path();
+        targets.retain(|t| t.path != root);
+        targets
+    }
+
+    fn revert_targets(&mut self, files: Vec<FileTarget>, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        self.prepare_revert(
+            move |repo| {
+                Ok(repo
+                    .status_entries()?
+                    .into_iter()
+                    .filter(|e| files.iter().any(|f| f.contains(&e.path)))
+                    .collect())
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn revert_entries(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
+        self.prepare_revert(move |_| Ok(entries), cx);
+    }
+
+    fn prepare_revert(
+        &mut self,
+        select: impl FnOnce(&weep_git::Repo) -> anyhow::Result<Vec<StatusEntry>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let files = self.target_files(window, cx);
-        let entries: Vec<StatusEntry> = repo
-            .status_entries()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| files.iter().any(|f| e.path == *f || e.path.starts_with(f)))
-            .collect();
-        self.revert_entries(entries, cx);
-    }
-
-    /// Reverts the entries, asking first when `git.revert.confirm` is on:
-    /// Fleet's "Git Revert" dialog for one file (M10 pass) with its "Do not
-    /// ask again" check box (M10 forms: ticked and confirmed, it turns
-    /// `git.revert.confirm` off), the wording for several an estimate.
-    pub(super) fn revert_entries(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
-        if entries.is_empty() {
+        if !self.begin_git_command(cx) {
             return;
         }
-        if !Self::settings(cx).git_revert_confirm() {
-            self.do_revert(entries, cx);
+        cx.spawn(async move |this, cx| {
+            let plan = cx
+                .background_spawn(async move {
+                    let entries = select(&repo)?;
+                    if entries.is_empty() {
+                        return Ok(None);
+                    }
+                    repo.prepare_revert(entries).map(Some)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
+                match plan {
+                    Ok(Some(plan)) if this.dialog.is_none() => this.ask_revert(plan, cx),
+                    Ok(_) => {}
+                    Err(e) => this.notify_error("Cannot revert", format!("{e:#}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn ask_revert(&mut self, plan: weep_git::RevertPlan, cx: &mut Context<Self>) {
+        let entries = plan.entries();
+        let mixed = entries.iter().any(|e| e.staged && e.unstaged);
+        if !mixed && !Self::settings(cx).git_revert_confirm() {
+            self.do_revert(plan, cx);
             return;
         }
         let question = if entries.len() == 1 {
@@ -1400,49 +1747,81 @@ impl Workspace {
         } else {
             format!("{} files", entries.len())
         };
+        let buttons = vec![
+            DialogButton::dangerous("Revert"),
+            DialogButton::secondary("Cancel"),
+        ];
+        if mixed {
+            self.confirm(
+                "Git Revert".into(),
+                Some(format!("Discard both staged and unstaged changes in {question}?").into()),
+                buttons,
+                cx,
+                move |this, choice, cx| {
+                    if choice == 0 {
+                        this.do_revert(plan, cx);
+                    }
+                },
+            );
+            return;
+        }
         self.confirm_checked(
             "Git Revert".into(),
             Some(format!("Do you want to revert changes in {question}?").into()),
-            vec![
-                DialogButton::dangerous("Revert"),
-                DialogButton::secondary("Cancel"),
-            ],
+            buttons,
             cx,
             move |this, choice, never_ask, cx| {
                 if choice == 0 {
                     if never_ask {
                         crate::settings::set_value("git.revert.confirm", false.into(), cx);
                     }
-                    this.do_revert(entries, cx);
+                    this.do_revert(plan, cx);
                 }
             },
         );
     }
 
-    fn do_revert(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
+    fn do_revert(&mut self, plan: weep_git::RevertPlan, cx: &mut Context<Self>) {
+        let paths: std::collections::HashSet<_> = plan
+            .entries()
+            .iter()
+            .flat_map(|e| std::iter::once(&e.path).chain(&e.old_path))
+            .cloned()
+            .collect();
+        if let Some(path) = self.first_dirty_path(|p| paths.contains(p), cx) {
+            self.notify_error(
+                "Unsaved changes",
+                format!("Save or discard the edits in {path} before reverting."),
+                cx,
+            );
             return;
-        };
-        for entry in &entries {
-            if let Err(e) = repo.revert(entry) {
-                self.notify_error("Revert failed", format!("{e:#}"), cx);
-            }
         }
-        // A reverted open file takes the disk's text at once.
-        for doc in self.documents.clone() {
-            let path = doc.read(cx).path.clone();
-            if path.is_some_and(|p| entries.iter().any(|e| e.path == p)) {
-                doc.update(cx, |d, cx| {
-                    if !d.is_dirty() {
-                        let _ = d.reload_from_disk(cx);
-                    } else {
-                        d.note_disk_change(cx);
+        if !self.begin_git_command(cx) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { plan.apply() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
+                if let Err(e) = result {
+                    this.notify_error("Revert failed", format!("{e:#}"), cx);
+                }
+                // A multi-file operation can stop after an earlier path succeeded.
+                for doc in this.documents.clone() {
+                    let path = doc.read(cx).path.clone();
+                    if path.is_some_and(|p| paths.contains(&p)) {
+                        doc.update(cx, |d, cx| {
+                            d.check_file(cx);
+                            if d.disk_changed() {
+                                d.note_disk_change(cx);
+                            }
+                        });
                     }
-                });
-            }
-        }
-        self.refresh_git(cx);
-        self.files_changed(cx);
+                }
+                this.files_changed(cx);
+            });
+        })
+        .detach();
     }
 
     /// `git/history/jump-to-tool`: the History tool.
@@ -1459,51 +1838,57 @@ impl Workspace {
 
     /// The Git tool's options button (M10 diff forms, Fleet's tool-01,
     /// -03, -04): a secondary "Group by" header, "Directory" and, under a
-    /// separator, "Amend Commit", each with a check while on. Fleet keeps
-    /// the menu open after a click; WEEP's menu closes (a gap).
+    /// separator, "Amend Commit", each with a check while on.
+    pub(super) fn git_option(
+        label: &'static str,
+        on: bool,
+        cx: &App,
+        run: impl Fn(&mut App) + 'static,
+    ) -> MenuEntry {
+        let mut entry = MenuEntry::custom(label, move |_, cx| run(cx));
+        if let MenuEntry::Item(item) = &mut entry {
+            item.icon = Some(crate::menu::MenuIcon {
+                path: "weep/check".into(),
+                color: if on {
+                    cx.global::<crate::theme::Theme>().icon_primary
+                } else {
+                    gpui::transparent_black()
+                },
+                glyph: if on { "✓" } else { " " },
+            });
+        }
+        entry
+    }
+
     fn show_git_options(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let (grouped, amend) = {
-            let options = &self.git_tool.read(cx).options;
-            (options.group_by_directory, options.amend)
-        };
-        let theme = cx.global::<crate::theme::Theme>().clone();
-        // A check before a row that is on, the same room left blank when
-        // off, so the labels line up (tool-03).
-        let check = |on: bool| crate::menu::MenuIcon {
-            path: "weep/check".into(),
-            color: if on {
-                theme.icon_primary
-            } else {
-                gpui::transparent_black()
-            },
-            glyph: if on { "✓" } else { " " },
-        };
-        let row = |label: &'static str, on: bool, f: Box<dyn Fn(&mut App)>| {
-            let mut entry = MenuEntry::custom(label, move |_, cx| f(cx));
-            if let MenuEntry::Item(item) = &mut entry {
-                item.icon = Some(check(on));
-            }
-            entry
-        };
-        let tool = self.git_tool.clone();
-        let group = row(
-            "Directory",
-            grouped,
-            Box::new(move |cx| tool.update(cx, |t, cx| t.set_group_by_directory(!grouped, cx))),
-        );
-        let tool = self.git_tool.clone();
-        let amend_row = row(
-            "Amend Commit",
-            amend,
-            Box::new(move |cx| tool.update(cx, |t, cx| t.set_amend(!amend, cx))),
-        );
-        let entries = vec![
+        let anchor = self.git_tool.read(cx).options_anchor();
+        let menu = cx.new(|cx| {
+            ContextMenu::options(&self.git_tool, at, Some(anchor), Self::git_options, cx)
+        });
+        self.show_menu(menu, cx);
+    }
+
+    fn git_options(model: Entity<GitTool>, cx: &App) -> Vec<MenuEntry> {
+        let options = &model.read(cx).options;
+        let grouped = options.group_by_directory;
+        let amend = options.amending();
+        let tool = model.clone();
+        let group = Self::git_option("Directory", grouped, cx, move |cx| {
+            tool.update(cx, |t, cx| t.set_group_by_directory(!grouped, cx))
+        });
+        let tool = model.clone();
+        let mut amend_row = Self::git_option("Amend Commit", amend, cx, move |cx| {
+            tool.update(cx, |t, cx| t.set_amend(!amend, cx))
+        });
+        if let MenuEntry::Item(item) = &mut amend_row {
+            item.enabled = model.read(cx).can_toggle_amend();
+        }
+        vec![
             MenuEntry::disabled("Group by"),
             group,
             MenuEntry::Separator,
             amend_row,
-        ];
-        self.open_menu(entries, at, None, cx);
+        ]
     }
 
     /// `git/commit/jump-to-tool`: the Git tool with its message field focused.
@@ -1525,7 +1910,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let file = self.target_file(window, cx);
+        self.show_file_history(self.target_file(window, cx), window, cx);
+    }
+
+    fn show_file_history(
+        &mut self,
+        file: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.history_tool.update(cx, |t, cx| t.set_file(file, cx));
         self.choose_tool(tool_side(Tool::History), Tool::History, window, cx);
     }
@@ -1533,17 +1926,11 @@ impl Workspace {
     /// The branch tag's menu (ninth pass): "+ Create New Branch..."
     /// (`git/new-branch`), then every local branch, the current one with a
     /// dot and its counts against the upstream; a row checks its branch out.
-    pub(super) fn show_branches(
-        &mut self,
-        at: Point<Pixels>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let m = *cx.global::<Metrics>();
-        let position = point(
-            at.x - px(m.branch_menu_offset_x),
-            px(m.toolbar_height + m.branch_menu_gap),
-        );
+    pub(super) fn show_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repo.is_none() {
+            return;
+        }
+        let position = self.branch_anchor.position(window, cx);
         self.branches_menu(position, cx);
         self.menu_button = Some(crate::toolbar::Button::Branch);
     }
@@ -1553,18 +1940,50 @@ impl Workspace {
     /// rebase is stopped the menu is one row, "Resolve Conflicts..."
     /// (merge-13).
     fn branches_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        use super::branch_menu::BranchMenu;
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        if repo.operation().is_some() {
-            let weak = cx.weak_entity();
-            let entry = MenuEntry::custom("Resolve Conflicts...", move |window, cx| {
-                let _ = weak.update(cx, |this, cx| this.resolve_conflicts(window, cx));
+        let menu = cx.new(|cx| ContextMenu::loading("Loading branches…", position, cx));
+        let id = menu.entity_id();
+        self.show_menu(menu, cx);
+        cx.spawn(async move |this, cx| {
+            let (root, result) = cx
+                .background_spawn(async move {
+                    let result = BranchMenu::load(&repo);
+                    (repo.root, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(menu) = this.menu.as_ref().filter(|m| m.entity_id() == id) else {
+                    return;
+                };
+                let entries = match result {
+                    _ if this.repo.as_ref().is_none_or(|repo| repo.root != root) => {
+                        vec![MenuEntry::disabled("Repository changed")]
+                    }
+                    BranchMenu::ResolveConflicts => {
+                        let weak = cx.weak_entity();
+                        vec![MenuEntry::custom(
+                            "Resolve Conflicts...",
+                            move |window, cx| {
+                                let _ =
+                                    weak.update(cx, |this, cx| this.resolve_conflicts(window, cx));
+                            },
+                        )]
+                    }
+                    BranchMenu::Branches { local, remote } => {
+                        this.branch_tag_rows(&local, remote, cx)
+                    }
+                    BranchMenu::Failed(error) => {
+                        eprintln!("weep: {error}");
+                        vec![MenuEntry::disabled("Cannot load branches")]
+                    }
+                };
+                menu.update(cx, |menu, cx| menu.finish_loading(entries, cx));
             });
-            self.open_menu(vec![entry], position, None, cx);
-            return;
-        }
-        self.branch_tag_menu(position, cx);
+        })
+        .detach();
     }
 
     /// Fleet's toast after a checkout (branch-11): a green check, "Checked
@@ -1587,7 +2006,6 @@ impl Workspace {
             }
             Err(e) => self.notify_error("Cannot check out branch", git_sentence(&e), cx),
         }
-        self.refresh_git(cx);
         self.files_changed(cx);
     }
 
@@ -1615,26 +2033,17 @@ impl Workspace {
             );
             return;
         };
-        let from = repo.branch().unwrap_or_else(|| "HEAD".to_string());
+        let from = BranchStart::Current(repo.branch().unwrap_or_else(|| "HEAD".to_string()));
         self.open_prompt(PromptKind::NewBranch { from }, "", Vec::new(), window, cx);
     }
 
-    /// `git/branches`: the branch tag's menu, under the toolbar's middle
-    /// when no click says where the tag is.
     pub(super) fn git_branches(
         &mut self,
         _: &GitBranches,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let m = *cx.global::<Metrics>();
-        let middle = window.viewport_size().width / 2.;
-        let position = point(
-            middle - px(m.branch_menu_offset_x),
-            px(m.toolbar_height + m.branch_menu_gap),
-        );
-        self.branches_menu(position, cx);
-        self.menu_button = Some(crate::toolbar::Button::Branch);
+        self.show_branches(window, cx);
     }
 
     /// What keeps the branch prompt open: nothing typed, or a name that
@@ -1659,31 +2068,46 @@ impl Workspace {
     /// notification with its sentence. Made from another branch than the
     /// current one ("New Branch from 'x'", M10 branch-menu lane), it starts
     /// at that branch.
-    pub(super) fn create_branch(&mut self, name: String, from: String, cx: &mut Context<Self>) {
+    pub(super) fn create_branch(
+        &mut self,
+        name: String,
+        from: BranchStart,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
         if name.is_empty() {
             return;
         }
-        let other = repo.branch().is_some_and(|b| b != from) && repo.branch_exists(&from);
+        if !matches!(&from, BranchStart::Current(_))
+            && self.has_unsaved_git_edits("Cannot create branch", cx)
+        {
+            return;
+        }
+        if !self.begin_git_command(cx) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let made = name.clone();
             let result = cx
                 .background_spawn(async move {
-                    if other {
-                        repo.create_branch_from(&made, &from)
-                    } else {
-                        repo.create_branch(&made)
+                    match from {
+                        BranchStart::Current(_) => repo.create_branch(&made),
+                        BranchStart::Branch(name) => repo.create_branch_from(&made, &name),
+                        BranchStart::Commit { id, .. } => repo.create_branch_at(&made, &id),
                     }
                     .map_err(|e| format!("{e:#}"))
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(report) => this.report_checkout(&name, Ok(report), cx),
-                Err(e) => {
-                    this.notify_error("Cannot create branch", git_sentence(&e), cx);
-                    this.refresh_git(cx);
+            let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
+                match result {
+                    Ok(report) => this.report_checkout(&name, Ok(report), cx),
+                    Err(e) => {
+                        this.notify_error("Cannot create branch", git_sentence(&e), cx);
+                        this.refresh_git(cx);
+                    }
                 }
             });
         })
@@ -1754,171 +2178,6 @@ impl Workspace {
         }
     }
 
-    /// "File has been changed on disk": the pill over the editor, Overwrite
-    /// saving the document's text, Reload taking the disk's.
-    pub(super) fn render_banner(
-        &self,
-        editor: Entity<EditorView>,
-        theme: &Theme,
-        m: &Metrics,
-    ) -> impl IntoElement {
-        let theme = theme.clone();
-        let m = *m;
-        crate::skin::with_window(move |_, cx| {
-            if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
-                Self::banner_tui(editor, &theme, &m, crate::skin::Cell::current(cx))
-            } else {
-                Self::banner_fleet(editor, &theme, &m).into_any_element()
-            }
-        })
-    }
-
-    fn banner_save(editor: &Entity<EditorView>, cx: &mut App) {
-        editor.update(cx, |e, cx| {
-            if let Err(err) = e.save(cx) {
-                eprintln!("weep: cannot save: {err:#}");
-            }
-        });
-    }
-
-    fn banner_reload(editor: &Entity<EditorView>, cx: &mut App) {
-        editor.update(cx, |e, cx| {
-            e.document.update(cx, |d, cx| {
-                if let Err(err) = d.reload_from_disk(cx) {
-                    eprintln!("weep: cannot reload: {err:#}");
-                }
-            });
-        });
-    }
-
-    /// The banner in the tui skin: a box of three rows a row under the
-    /// island's top edge, the message and two buttons on whole cells.
-    fn banner_tui(
-        editor: Entity<EditorView>,
-        theme: &Theme,
-        m: &Metrics,
-        cell: crate::skin::Cell,
-    ) -> AnyElement {
-        const TEXT: &str = "File has been changed on disk";
-        let overwrite = editor.clone();
-        let reload = editor;
-        let cols = 2 + 1 + TEXT.len() + 2 + "[ Overwrite ]".len() + 1 + "[ Reload ]".len() + 1;
-        let body = div()
-            .size_full()
-            .px(px(cell.w))
-            .flex()
-            .whitespace_nowrap()
-            .text_color(theme.text_primary)
-            .child(div().flex_1().child(TEXT))
-            .child(
-                crate::skin::button("banner-overwrite", "Overwrite", true, theme, cell)
-                    .on_click(move |_, _, cx| Self::banner_save(&overwrite, cx)),
-            )
-            .child(div().w(px(cell.w)))
-            .child(
-                crate::skin::button("banner-reload", "Reload", true, theme, cell)
-                    .on_click(move |_, _, cx| Self::banner_reload(&reload, cx)),
-            )
-            .into_any_element();
-        div()
-            .absolute()
-            .top(px(cell.h))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                crate::skin::boxed(
-                    cell,
-                    cols,
-                    3,
-                    Vec::new(),
-                    Vec::new(),
-                    body,
-                    theme.popup_bg,
-                    theme.warning,
-                    theme,
-                    *m,
-                )
-                .occlude(),
-            )
-            .into_any_element()
-    }
-
-    /// Fleet's banner (the reference).
-    fn banner_fleet(editor: Entity<EditorView>, theme: &Theme, m: &Metrics) -> impl IntoElement {
-        let overwrite = editor.clone();
-        let reload = editor;
-        let button = |id: &'static str, label: &'static str| {
-            crate::dialog::button(
-                id,
-                label.into(),
-                crate::dialog::ButtonKind::Primary,
-                false,
-                theme,
-                m,
-            )
-            .h(px(m.banner_button_height))
-            .border_0()
-            .px(px(m.banner_button_pad_x))
-        };
-        div()
-            .absolute()
-            .top(px(m.banner_top))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .h(px(m.banner_height))
-                    .pl(px(m.banner_pad_left))
-                    .pr(px(m.banner_pad_right))
-                    .flex()
-                    .items_center()
-                    .gap(px(m.banner_gap))
-                    .rounded(px(m.popup_radius))
-                    .border_1()
-                    .border_color(theme.popup_border)
-                    .bg(theme.popup_bg)
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
-                    .text_color(theme.text_primary)
-                    .shadow(vec![BoxShadow {
-                        color: theme.shadow_medium,
-                        offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                        blur_radius: px(m.popup_shadow_blur),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .child("File has been changed on disk")
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(m.banner_button_gap))
-                            .child(button("banner-overwrite", "Overwrite").on_click(
-                                move |_, _, cx| {
-                                    overwrite.update(cx, |e, cx| {
-                                        if let Err(err) = e.save(cx) {
-                                            eprintln!("weep: cannot save: {err:#}");
-                                        }
-                                    });
-                                },
-                            ))
-                            .child(button("banner-reload", "Reload").on_click(move |_, _, cx| {
-                                reload.update(cx, |e, cx| {
-                                    e.document.update(cx, |d, cx| {
-                                        if let Err(err) = d.reload_from_disk(cx) {
-                                            eprintln!("weep: cannot reload: {err:#}");
-                                        }
-                                    });
-                                });
-                            })),
-                    ),
-            )
-    }
-
     /// A tab's menu (batch 7): Close, Close Other Tabs, Close All Tabs, Close
     /// Saved Tabs, Split Right, Open In ›. Fleet's Split Down and Pin wait
     /// for vertical splits and pinned tabs.
@@ -1982,7 +2241,7 @@ impl Workspace {
     pub(super) fn set_native_menus(&self, cx: &mut App) {
         let mut menus = vec![crate::app_menu()];
         let mut state = self.main_menu_state(None, cx);
-        state.recents = self.main_menu_recents();
+        state.recents = Layout::recent_workspaces(Some(&self.root));
         let rows = crate::main_menu::rows(&state);
         for entry in Self::menu_rows(rows, &state, None, cx) {
             if let MenuEntry::Submenu { label, entries, .. } = entry {
@@ -2083,6 +2342,7 @@ impl Workspace {
             can_undo,
             can_redo,
             soft_wrap: acting.map(|e| e.read(cx).soft_wraps()),
+            panel_command: self.panel_command(),
             paste_history: !self.clipboard_history.is_empty(),
             split: self.panes.len() > 1,
             splits: self.panes.len() > 2,
@@ -2096,26 +2356,6 @@ impl Workspace {
             recents: Vec::new(),
             windows: Vec::new(),
         }
-    }
-
-    /// Open Recent's rows: Recent Workspaces' list, each under its name,
-    /// less this window's workspace (Fleet's menu leaves it out, the
-    /// 2026-12-18 verification pass).
-    fn main_menu_recents(&self) -> Vec<crate::main_menu::Recent> {
-        let home = crate::open_path::home();
-        super::workspace_menu::recent_rows(
-            &Layout::recent_workspaces(),
-            &self.root,
-            &Layout::workspace_names(),
-            home.as_deref(),
-        )
-        .into_iter()
-        .map(|row| crate::main_menu::Recent {
-            name: row.name,
-            path: row.path,
-            root: row.root,
-        })
-        .collect()
     }
 
     /// The Window menu's row for this window (`main_menu::window_label`):
@@ -2227,7 +2467,10 @@ impl Workspace {
         if let Some(from) = &from {
             self.smart_document_closed(from);
         }
-        doc.update(cx, |d, cx| d.set_path(Some(to.clone()), cx));
+        doc.update(cx, |d, cx| {
+            d.set_path(Some(to.clone()), cx);
+            d.conflict = false;
+        });
         self.save_editor(editor, cx);
         self.smart_document_opened(&doc, cx);
         self.smart_refresh_editors(cx);
@@ -2251,19 +2494,31 @@ impl Workspace {
     /// The tree's events beyond opening a file: its menu, and rows moved by drag and drop.
     pub(super) fn on_file_tree_event(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
         match event {
-            FileTreeEvent::ContextMenu { is_dir, position } => {
-                let mut entries = self.file_menu(*is_dir, cx);
+            FileTreeEvent::ContextMenu {
+                clicked,
+                selected,
+                position,
+            } => {
+                let mut entries = self.file_menu(clicked, selected, cx);
                 // Revisit step 13: a table file's import (`workspace/tables.rs`).
                 self.add_import_row(&mut entries, cx);
                 let focus = self.file_tree.read(cx).focus_handle(cx);
                 self.open_menu(entries, *position, Some(focus), cx);
             }
-            FileTreeEvent::Moved { from, to } => self.path_renamed(from, to.clone(), cx),
-            FileTreeEvent::Renamed { from, to } => {
-                self.path_renamed(from, to.clone(), cx);
-                let handle = self.file_tree.read(cx).focus_handle(cx);
-                self.focus_later(handle, cx);
-            }
+            FileTreeEvent::Move { paths, folder } => self.move_files(paths, folder, cx),
+            FileTreeEvent::Rename { path, name } => match self.rename_path(path, name, cx) {
+                Ok(to) => {
+                    self.file_tree
+                        .update(cx, |tree, cx| tree.finish_rename(&to, cx));
+                    self.focus_later(self.file_tree.read(cx).focus_handle(cx), cx);
+                }
+                Err(error) if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui => {
+                    self.notify_error("Cannot rename", error, cx)
+                }
+                Err(error) => self.file_tree.update(cx, |tree, cx| {
+                    tree.rename_error(Some(error.into()), cx);
+                }),
+            },
             FileTreeEvent::Open { .. } => {}
         }
     }
@@ -2309,21 +2564,36 @@ impl Workspace {
     }
 
     /// `weep.editor.corner` "ide": the ⋮ at the end of a split's tab row,
-    /// as the JetBrains IDEs have one: going to files and places, then the
+    /// as the JetBrains IDEs have one: editor size, files and places, then the
     /// split's tabs, then splitting (`rust-rover-probe/reports/live-corner.md`;
     /// WEEP's actions and words).
     pub(super) fn tab_row_more_menu(
         &mut self,
         p: usize,
         position: Point<Pixels>,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ix) = self.panes.get(p).and_then(|pane| pane.active) {
+        let Some(pane) = self.panes.get(p) else {
+            return;
+        };
+        if let Some(ix) = pane
+            .active
+            .filter(|_| !pane.focus_handle.contains_focused(window, cx))
+        {
             self.activate_tab(p, ix, window, cx);
         }
-        let focus = self.active_editor().map(|e| e.read(cx).focus_handle(cx));
-        let entries = Self::entries(
+        let focus = window.focused(cx);
+        let editor = self.panes[p].active_tab().and_then(Tab::editor);
+        let mut entries = editor
+            .filter(|_| compact)
+            .map(|e| self.layout_entries(e, cx))
+            .unwrap_or_default();
+        let state = self.main_menu_state(Some(window), cx);
+        let layout = vec![state.maximize_editor(), MainMenuRow::Separator];
+        entries.extend(Self::menu_rows(layout, &state, None, cx));
+        entries.extend(Self::entries(
             &[
                 "Recent Files=goto/recent-file",
                 "Recent Locations=weep/recent-locations",
@@ -2337,7 +2607,7 @@ impl Workspace {
                 "split-down",
             ],
             cx,
-        );
+        ));
         self.open_menu(entries, position, focus, cx);
     }
 
@@ -2499,7 +2769,6 @@ impl Workspace {
             tool_titles: self.tool_titles(),
             action_titles: self.tool_action_titles(),
             active_tools,
-            workspaces: Layout::recent_workspaces(),
             snippets: self.snippet_sources(cx),
             has_editor: self.active_editor().is_some(),
             runs: self.goto_run_rows(cx),
@@ -2602,7 +2871,7 @@ impl Workspace {
             sources.pack_groups = self.pack_goto_groups(cx);
         }
         let open_document = self.open_document_fn(cx);
-        let goto = cx.new(|cx| GotoPanel::new(mode, sources, &initial, open_document, cx));
+        let goto = cx.new(|cx| GotoPanel::new(mode, sources, &initial, open_document, window, cx));
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
         self.goto_return = window.focused(cx);
         goto.read(cx).focus_handle(cx).focus(window, cx);
@@ -2658,10 +2927,8 @@ impl Workspace {
             }
         }
         self.open_goto(GotoMode::TextSearch, window, cx);
-        if replace {
-            if let Some(goto) = self.goto.clone() {
-                goto.update(cx, |g, cx| g.set_replace_mode(true, cx));
-            }
+        if let Some(goto) = &self.goto {
+            goto.update(cx, |g, cx| g.set_replace_mode(replace, cx));
         }
     }
 
@@ -2679,6 +2946,13 @@ impl Workspace {
             GotoEvent::Open { target, split } => {
                 self.goto = None;
                 self.open_goto_target(target.clone(), *split, window, cx);
+            }
+            GotoEvent::ShowSearch => {
+                let seed = goto.read(cx).search_seed(cx);
+                self.goto = None;
+                self.goto_return = None;
+                self.new_search(window, cx)
+                    .update(cx, |tool, cx| tool.load(seed, cx));
             }
             GotoEvent::Cancel => {
                 self.goto = None;
@@ -2698,35 +2972,50 @@ impl Workspace {
                 replacement,
                 files,
             } => self.apply_replace_all(query, replacement, files, cx),
-            GotoEvent::ReplaceOne {
-                query,
-                path,
-                row,
-                range,
-                replacement,
-            } => {
-                self.open_path(path.clone(), false, cx);
-                // Not when another file stayed active (a big file asks
-                // first), nor when the text there no longer matches.
-                if let Some(editor) = self
-                    .active_editor()
-                    .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-                    .cloned()
-                {
-                    editor.update(cx, |e, cx| {
-                        let text = e.document.read(cx).buffer.text();
-                        if let Some((range, with)) =
-                            query.replace_one(&text, *row, range, replacement)
-                        {
-                            e.replace_range(range, &with, cx);
-                        }
-                    });
+            GotoEvent::ReplaceOne(edit) => {
+                match self.apply_replace_one(edit, cx) {
+                    Ok(()) => goto.update(cx, |g, _| g.replaced(edit)),
+                    Err(reason) => {
+                        let name = edit.path.strip_prefix(&self.root).unwrap_or(&edit.path);
+                        self.report_replacement(
+                            Level::Warning,
+                            "Replace",
+                            format!("{}: {reason}", name.display()),
+                            cx,
+                        );
+                    }
                 }
-                self.files_changed(cx);
+                self.refresh_searches(cx);
                 goto.read(cx).focus_handle(cx).focus(window, cx);
             }
         }
         cx.notify();
+    }
+
+    fn goto_editor(
+        &mut self,
+        path: &Path,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        place: impl FnOnce(&mut EditorView, &mut Context<EditorView>),
+    ) {
+        let handle = if split {
+            self.document_for(path, cx).map(|doc| {
+                let editor = self.new_editor(doc, cx);
+                self.active_pane =
+                    self.insert_pane(self.active_pane, crate::tiling::Edge::Right, cx);
+                self.insert_tab(TabView::Editor(editor.clone()), false, cx);
+                editor.update(cx, place);
+                editor.read(cx).focus_handle(cx)
+            })
+        } else {
+            self.open_at(path, cx, place)
+        };
+        match handle {
+            Some(handle) => handle.focus(window, cx),
+            None => self.focus_editor_now(window, cx),
+        }
     }
 
     pub(super) fn open_goto_target(
@@ -2737,35 +3026,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match target {
-            GotoTarget::File(path) => {
-                if split {
-                    self.split_right(&SplitRight, window, cx);
-                }
-                self.open_path(path, false, cx);
-                self.focus_editor_now(window, cx);
-            }
+            GotoTarget::File(path) => self.goto_editor(&path, split, window, cx, |_, _| {}),
             GotoTarget::Symbol { path, range } => {
-                if split {
-                    self.split_right(&SplitRight, window, cx);
-                }
-                let shown = self.open_at(&path, false, cx, |e, cx| e.select_bytes(range, cx));
-                match shown {
-                    Some(handle) => handle.focus(window, cx),
-                    None => self.focus_editor_now(window, cx),
-                }
+                self.goto_editor(&path, split, window, cx, |e, cx| e.select_bytes(range, cx));
             }
             GotoTarget::TextMatch { path, row, range } => {
-                if split {
-                    self.split_right(&SplitRight, window, cx);
-                }
-                let shown = self.open_at(&path, false, cx, |e, cx| {
-                    let text = e.document.read(cx).buffer.text();
-                    e.select_range(match_chars(&text, row, &range), cx);
+                self.goto_editor(&path, split, window, cx, |e, cx| {
+                    let chars = e.document.read(cx).buffer.search_range(row, range);
+                    e.select_range(chars, cx);
                 });
-                match shown {
-                    Some(handle) => handle.focus(window, cx),
-                    None => self.focus_editor_now(window, cx),
-                }
             }
             GotoTarget::Action(id) if crate::pack_host::is_pack_action(&id) => {
                 // A pack's: on the document Goto was opened over.
@@ -2778,14 +3047,15 @@ impl Workspace {
                 // panel's focus), as Fleet's do.
                 if is_editor_action(&id) {
                     self.goto_return = None;
-                    self.focus_editor_now(window, cx);
+                    let Some(editor) = self.active_editor() else {
+                        self.focus_editor_now(window, cx);
+                        return;
+                    };
+                    editor.read(cx).focus_handle(cx).focus(window, cx);
                 } else {
                     self.leave_goto(window, cx);
                 }
                 if let Some(action) = action_for(&id) {
-                    if is_editor_action(&id) && self.active_editor().is_none() {
-                        return;
-                    }
                     window.dispatch_action(action, cx);
                 }
             }
@@ -2929,10 +3199,13 @@ impl Workspace {
                 cx.defer(move |cx| {
                     crate::open_workspace_window(root, Vec::new(), false, (1280., 800.), cx)
                 });
+                self.focus_active_editor(cx);
                 true
             }
             crate::open_path::Target::File(path) => {
-                self.open_path(path, false, cx);
+                if self.edit_path(&path, cx).is_none() {
+                    self.focus_active_editor(cx);
+                }
                 true
             }
             crate::open_path::Target::Missing => false,
@@ -2980,9 +3253,55 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.choose_tool(Side::Left, Tool::Search, window, cx);
-        self.search_tool
-            .update(cx, |tool, cx| tool.show(false, None, window, cx));
+        self.searches[&0].update(cx, |tool, cx| tool.select_query(cx));
     }
+
+    pub(super) fn search_new_tool(
+        &mut self,
+        _: &SearchNewTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_search(window, cx);
+    }
+
+    fn new_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<SearchTool> {
+        let side = self.side_showing(Tool::Search).unwrap_or(Side::Left);
+        self.panel_mut(side).seek(|t| t.matches_jump(Tool::Search));
+        self.new_search_in(side, window, cx)
+    }
+
+    pub(super) fn new_search_in(
+        &mut self,
+        side: Side,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SearchTool> {
+        let view = Self::make_search_tool(self.root.clone(), window, cx);
+        let instance = view.entity_id().as_u64() as usize;
+        self.searches.insert(instance, view.clone());
+        self.wire_search(instance, window, cx);
+        let panel = self.panel_mut(side);
+        let ix = panel
+            .tools
+            .iter()
+            .rposition(|t| t.tool == Tool::Search)
+            .map_or(panel.tools.len(), |i| i + 1);
+        panel.tools.insert(
+            ix,
+            ToolTab {
+                tool: Tool::Search,
+                instance,
+            },
+        );
+        panel.active = ix;
+        panel.open = true;
+        self.focus_panel(side, window, cx);
+        self.save_layout();
+        cx.notify();
+        view
+    }
+
     pub(super) fn files_jump_to_tool(
         &mut self,
         _: &FilesJumpToTool,
@@ -3165,21 +3484,14 @@ impl Workspace {
             };
             point(cell.cols(lead), crate::toolbar::tui_height(window, cx))
         } else {
-            // On Linux Fleet's menu hangs from the toolbar's bottom edge
-            // (the menu look probe, 2026-12-18), elsewhere 2 px below it.
-            let below = if cfg!(target_os = "linux") {
-                0.
-            } else {
-                m.popup_offset_y
-            };
             point(
                 px(m.toolbar_pad_x + m.toolbar_button + m.toolbar_gap),
-                px(m.toolbar_height + below),
+                px(m.toolbar_height + m.popup_offset_y),
             )
         };
         let focus = window.focused(cx);
         let mut state = self.main_menu_state(Some(window), cx);
-        state.recents = self.main_menu_recents();
+        state.recents = Layout::recent_workspaces(Some(&self.root));
         let (labels, handles) = self.window_menu_rows(window, cx);
         state.windows = labels;
         let entries = self.main_menu(&state, &handles, cx);
@@ -3195,28 +3507,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Each pack's settings page shows: its pack is started for it
-        // (`workspace/packs.rs`).
+        self.settings_tab(window, cx);
+    }
+
+    pub(super) fn settings_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsView> {
         self.load_pack_pages(cx);
-        // The Settings tab dropped on a panel is shown there: there is one.
-        let docked = self
-            .docked
-            .iter()
-            .find_map(|(_, tab)| matches!(tab.view, TabView::Settings(_)).then(|| tab.id()));
-        if let Some(id) = docked {
-            if self.reveal_docked(id, cx) {
-                return;
-            }
-        }
-        for p in 0..self.panes.len() {
-            if let Some(ix) = self.panes[p]
-                .tabs
-                .iter()
-                .position(|t| matches!(t.view, TabView::Settings(_)))
-            {
-                self.activate_tab(p, ix, window, cx);
-                return;
-            }
+        if let Some(view) = self.focus_existing_tab(window, cx, |view| match view {
+            TabView::Settings(view) => Some(view),
+            _ => None,
+        }) {
+            return view;
         }
         let root_name = self.file_tree.read(cx).root_name();
         // M10: the workspace scope's toolchain rows come from this
@@ -3261,16 +3565,8 @@ impl Workspace {
             },
         )
         .detach();
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        pane.tabs.push(Tab {
-            view: TabView::Settings(view),
-            preview: false,
-        });
-        pane.active = Some(pane.tabs.len() - 1);
-        pane.scroll.scroll_to_item(pane.tabs.len() - 1);
-        self.focus_editor_now(window, cx);
-        self.after_activate(cx);
+        self.add_focused_tab(TabView::Settings(view.clone()), window, cx);
+        view
     }
     /// `notifications/toggle`: Fleet's Notifications popup under the toolbar's
     /// bell (batch 7); what it shows reads once it has been open
@@ -3303,6 +3599,7 @@ impl Workspace {
             self.notifications.update(cx, |n, cx| {
                 n.home = Some(home);
                 n.dismiss_toasts(cx);
+                n.popup_scroll.set_offset(gpui::Point::default());
                 n.popup_stops(tui, cx);
             });
             self.notifications_opened += 1;
@@ -3332,7 +3629,7 @@ impl Workspace {
         }
         self.notifications_open = false;
         let back = self.notifications_return.take();
-        if self.notifications_focus.is_focused(window) {
+        if self.notifications_focus.contains_focused(window, cx) {
             match back {
                 Some(handle) => handle.focus(window, cx),
                 None => self.focus_editor_now(window, cx),
@@ -3362,7 +3659,15 @@ impl Workspace {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.render_notifications_popup_tui(theme, m);
         }
-        let empty = self.notifications.read(cx).is_empty();
+        let viewport = window.viewport_size();
+        let top = m.toolbar_height + m.notifications_top_gap;
+        let space =
+            f32::from(viewport.height) - top - m.notifications_header - m.island_margin - 2.;
+        let height = space.clamp(0., m.goto_max_height / 2.);
+        let width = (f32::from(viewport.width) - 2. * m.notifications_right)
+            .clamp(0., m.notifications_width);
+        let notifications = self.notifications.read(cx);
+        let empty = notifications.is_empty();
         // A header button as a stop with Fleet's ring while it has the focus.
         let header_stop = |el: gpui::Stateful<gpui::Div>,
                            ix: usize,
@@ -3391,6 +3696,13 @@ impl Workspace {
                     .rounded(px(m.button_radius))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.ghost_hovered))
+                    .tooltip(crate::tooltip::Tooltip::text(
+                        if ix == crate::notifications::CLEAR {
+                            "Clear All Notifications"
+                        } else {
+                            "Open Settings"
+                        },
+                    ))
                     .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
                     .child(icon(path, m.icon_size, theme.icon_primary));
                 header_stop(
@@ -3457,7 +3769,7 @@ impl Workspace {
             ));
         let body: AnyElement = if empty {
             div()
-                .h(px(m.notifications_empty_height))
+                .h(px(m.notifications_empty_height.min(height)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -3466,11 +3778,11 @@ impl Workspace {
                 .into_any_element()
         } else {
             div()
-                .max_h(px(m.goto_max_height / 2.))
+                .max_h(px(height))
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(self.notifications.clone())
+                .child(notifications.popup(theme, m, &self.notifications, window))
                 .into_any_element()
         };
         notifications_backdrop(
@@ -3482,16 +3794,15 @@ impl Workspace {
                 .occlude()
                 .absolute()
                 .right(px(m.notifications_right))
-                .top(px(m.toolbar_height + m.notifications_top_gap))
-                .w(px(m.notifications_width))
+                .top(px(top))
+                .w(px(width))
                 .flex()
                 .flex_col()
                 .rounded(px(m.popup_radius))
                 .border_1()
                 .border_color(theme.popup_border)
                 .bg(theme.popup_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .shadow(vec![BoxShadow {
                     color: theme.shadow_medium,
@@ -3559,108 +3870,55 @@ impl Workspace {
 
     // ---- the Search tool's events ------------------------------------------------------
 
+    pub(super) fn open_result(
+        &mut self,
+        tab: ToolTab,
+        target: &OpenMatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let OpenMatch {
+            path,
+            row,
+            range,
+            mode,
+        } = target;
+        if *mode == OpenMode::Preview {
+            if let Some(editor) = self.preview_path(path, tab, cx) {
+                editor.update(cx, |e, cx| {
+                    let chars = e.document.read(cx).buffer.search_range(*row, range.clone());
+                    e.select_range(chars, cx);
+                });
+            }
+        } else {
+            self.open_goto_target(
+                GotoTarget::TextMatch {
+                    path: path.clone(),
+                    row: *row,
+                    range: range.clone(),
+                },
+                *mode == OpenMode::Split,
+                window,
+                cx,
+            );
+        }
+    }
+
     fn on_search_tool_event(
         &mut self,
-        _: &Entity<SearchTool>,
+        tab: ToolTab,
         event: &SearchToolEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
-            SearchToolEvent::OpenMatch {
-                path,
-                row,
-                range,
-                split: _,
-                preview: true,
-            } => {
-                // In the preview tab; the results keep the focus.
-                self.open_at(path, true, cx, |e, cx| {
-                    let text = e.document.read(cx).buffer.text();
-                    e.select_range(match_chars(&text, *row, range), cx);
-                });
-            }
-            SearchToolEvent::OpenMatch {
-                path,
-                row,
-                range,
-                split,
-                preview: false,
-            } => {
-                self.open_goto_target(
-                    GotoTarget::TextMatch {
-                        path: path.clone(),
-                        row: *row,
-                        range: range.clone(),
-                    },
-                    *split,
-                    window,
-                    cx,
-                );
-            }
+            SearchToolEvent::OpenMatch(target) => self.open_result(tab, target, window, cx),
             SearchToolEvent::ReplaceAll {
                 query,
                 replacement,
                 files,
             } => self.apply_replace_all(query, replacement, files, cx),
         }
-    }
-
-    /// `replace-in-path`: open documents are edited (one undo step each),
-    /// the rest rewritten on disk.
-    fn apply_replace_all(
-        &mut self,
-        query: &GrepQuery,
-        replacement: &str,
-        files: &[PathBuf],
-        cx: &mut Context<Self>,
-    ) {
-        let mut files_changed = 0;
-        let mut count = 0;
-        for path in files {
-            let view = self
-                .panes
-                .iter()
-                .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
-                .find(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()));
-            if let Some(editor) = view {
-                let text = editor.read(cx).document.read(cx).buffer.text();
-                let edits = query.replacements(&text, replacement);
-                if edits.is_empty() {
-                    continue;
-                }
-                count += edits.len();
-                files_changed += 1;
-                editor.update(cx, |e, cx| e.replace_ranges(edits, cx));
-            } else {
-                let Ok(text) = std::fs::read_to_string(path) else {
-                    continue;
-                };
-                let Some(new_text) = query.replace_in_text(&text, replacement) else {
-                    continue;
-                };
-                count += query
-                    .search_text(&text)
-                    .iter()
-                    .map(|l| l.ranges.len())
-                    .sum::<usize>();
-                files_changed += 1;
-                if let Err(e) = std::fs::write(path, new_text) {
-                    self.notify_error("Cannot write", format!("{}: {e}", path.display()), cx);
-                }
-            }
-        }
-        self.files_changed(cx);
-        self.notify(
-            Level::Info,
-            "Replace in Files",
-            Some(format!(
-                "Replaced {count} occurrence{} in {files_changed} file{}",
-                if count == 1 { "" } else { "s" },
-                if files_changed == 1 { "" } else { "s" }
-            )),
-            cx,
-        );
     }
 
     // ---- rendering -----------------------------------------------------------------------
@@ -3683,7 +3941,7 @@ impl Workspace {
         }
         out.extend(self.smart_overlays(theme, m, self_entity.clone(), window));
         out.extend(self.toolchain_overlays()); // M10: the toolchain list
-        out.extend(self.selector_overlay()); // the Keymap and Theme selectors
+        out.extend(self.selector_overlay());
         out.extend(self.shortcut_dialog_overlay()); // the Keymap tab's shortcut dialog
         out.extend(self.console_overlays()); // a SQL file's connection list
         if let Some(menu) = &self.menu {
@@ -3698,7 +3956,7 @@ impl Workspace {
         if let Some(toasts) =
             self.notifications
                 .read(cx)
-                .render_toasts(theme, m, &notifications, cx)
+                .render_toasts(theme, m, &notifications, window, cx)
         {
             out.push(toasts.into_any_element());
         }
@@ -3729,6 +3987,14 @@ fn notifications_backdrop(
     popup: impl IntoElement,
 ) -> AnyElement {
     let (next, prev) = (notifications.clone(), notifications.clone());
+    let scroll = |direction| {
+        let notes = notifications.clone();
+        move |window: &mut Window, cx: &mut App| {
+            let handle = notes.read(cx).popup_scroll.clone();
+            let line = cx.global::<Metrics>().notification_line;
+            crate::list::scroll_handle(handle, line)(direction, window, cx);
+        }
+    };
     let step =
         move |n: &Entity<Notifications>, forward: bool, window: &mut Window, cx: &mut App| {
             let stops = n.update(cx, |n, cx| n.popup_stops(tui, cx));
@@ -3744,6 +4010,12 @@ fn notifications_backdrop(
             .occlude()
             .track_focus(focus)
             .key_context("Popup")
+            .when(!tui, |d| {
+                let up = scroll(crate::list::Move::PageUp);
+                let down = scroll(crate::list::Move::PageDown);
+                d.on_action(move |_: &crate::actions::PopupPageUp, w, cx| up(w, cx))
+                    .on_action(move |_: &crate::actions::PopupPageDown, w, cx| down(w, cx))
+            })
             .on_action(move |_: &crate::actions::PopupTab, window, cx| {
                 step(&next, true, window, cx)
             })

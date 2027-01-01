@@ -229,7 +229,7 @@ fn hints_with<'a>(hints: &'a [LineHint], cols: &Range<usize>, len: usize) -> &'a
 /// The last column a caret on a display row of `cols` can be at: the end
 /// of one whose row `continues` is the next one's start, where the caret is
 /// drawn.
-fn last_column(cols: &Range<usize>, continues: bool) -> usize {
+pub(super) fn last_column(cols: &Range<usize>, continues: bool) -> usize {
     cols.end - usize::from(continues && cols.end > cols.start)
 }
 
@@ -336,6 +336,11 @@ pub(super) fn cells_by_char(hints: &[LineHint], len: usize) -> Vec<usize> {
 }
 
 impl DisplayMap {
+    fn hover_row(&self, y: Pixels) -> Option<usize> {
+        let d = self.row_at(y);
+        (y >= px(0.) && d < self.total && !self.is_gap(d)).then_some(d)
+    }
+
     /// The char columns a segment's text shows: a folded row's end where
     /// its fold starts.
     pub(super) fn shown_cols(&self, buffer: &Buffer, row: usize, seg: usize) -> Range<usize> {
@@ -871,30 +876,80 @@ pub(super) fn pad_layout(shaped: &mut ShapedLine, line: &DisplayLine) {
     **shaped = Arc::new(padded);
 }
 
-/// A row with hints as the last frame drew its first segment, for what is
-/// under the pointer.
-pub(super) struct HintedRow {
-    pub(super) row: usize,
-    pub(super) line: DisplayLine,
-    pub(super) shaped: ShapedLine,
+struct HoverRow {
+    display: usize,
+    gutter_action: bool,
+    x: Pixels,
+    start: usize,
+    line_end: Option<usize>,
+    line: DisplayLine,
+    layout: Arc<LineLayout>,
 }
 
-impl EditorView {
-    /// The char column under `x` (from the text's left) on a row's first
-    /// segment, `usize::MAX` past its end and `None` on a hint. A monospace
-    /// column on a row without hints.
-    pub(super) fn column_under(&self, row: usize, x: Pixels) -> Option<usize> {
-        if !self.map.hints.row(row).is_empty() {
-            if let Some(hinted) = self.hinted_rows.iter().find(|h| h.row == row) {
-                let wraps = self.map.rows.get(row).is_some_and(|r| r.segments.len() > 1);
-                return match hinted.shaped.index_for_x(x) {
-                    Some(byte) => hinted.line.char_under(byte),
-                    None if wraps => None,
-                    None => Some(usize::MAX),
-                };
-            }
+#[derive(Default)]
+pub(super) struct HoverRows {
+    generation: u64,
+    rows: Vec<HoverRow>,
+}
+
+impl HoverRows {
+    pub(super) fn take_painted_rows(
+        &mut self,
+        frame: &mut Prepaint,
+        offsets: Vec<(usize, usize)>,
+        text_x: Pixels,
+    ) {
+        self.generation = frame.map.generation;
+        self.rows.clear();
+        self.rows.extend(
+            frame
+                .rows
+                .drain(..)
+                .zip(offsets)
+                .map(|(row, (start, end))| HoverRow {
+                    display: row.display,
+                    gutter_action: row.gutter_icon.is_some(),
+                    x: text_x + px(row.wrap_x),
+                    start,
+                    line_end: (!row.continues && row.folded.is_none()).then_some(end),
+                    line: row.line,
+                    layout: Arc::clone(&row.shaped),
+                }),
+        );
+    }
+
+    fn row(&self, map: &DisplayMap, y: Pixels) -> Option<&HoverRow> {
+        if self.generation != map.generation {
+            return None;
         }
-        Some((x / self.space_px.max(px(1.))).floor() as usize)
+        let display = map.hover_row(y)?;
+        let i = self
+            .rows
+            .binary_search_by_key(&display, |r| r.display)
+            .ok()?;
+        self.rows.get(i)
+    }
+
+    pub(super) fn has_gutter_action(&self, map: &DisplayMap, y: Pixels) -> bool {
+        self.row(map, y).is_some_and(|row| row.gutter_action)
+    }
+
+    pub(super) fn offset(
+        &self,
+        map: &DisplayMap,
+        y: Pixels,
+        x: Pixels,
+        include_end: bool,
+    ) -> Option<usize> {
+        let row = self.row(map, y)?;
+        if x < row.x {
+            return None;
+        }
+        match row.layout.index_for_x(x - row.x) {
+            Some(byte) => row.line.char_under(byte).map(|column| row.start + column),
+            None if include_end => row.line_end,
+            None => None,
+        }
     }
 }
 
@@ -1060,6 +1115,17 @@ mod tests {
             assert_eq!(l.display_byte_for_char(0), caret);
             check_round_trips(&l);
         }
+    }
+
+    #[test]
+    fn space_dots_skip_tab_expansions_and_hint_text() {
+        let wide = line(
+            "\ta\t漢 🍐 ",
+            &[next(1, "n: "), previous(2, "→"), next(3, "ü")],
+        );
+        assert_eq!(wide.spaces().collect::<Vec<_>>(), [19, 24]);
+        let narrow = line("a  \t \t", &[]);
+        assert_eq!(narrow.spaces().collect::<Vec<_>>(), [1, 2, 4]);
     }
 
     #[test]
@@ -1335,6 +1401,89 @@ mod tests {
             ..Default::default()
         };
         map.display_line(buffer, 0, &buffer.line(0), &(0..buffer.line_len(0)))
+    }
+
+    #[test]
+    fn hover_reaches_each_wrapped_segment() {
+        let buffer = Buffer::new("let total = add(first, second) + more(of, the, same);");
+        let map = map(&buffer, &[], Some(12));
+        assert!(map.total > 1);
+        for d in 0..map.total {
+            assert_eq!(map.hover_row(map.top(d) + px(1.)), Some(d));
+        }
+    }
+
+    #[test]
+    fn hover_uses_the_painted_glyphs_and_skips_hints_and_wrap_indent() {
+        let text = "let total = add(first, \t果b);";
+        let buffer = Buffer::new(text);
+        let target = text.chars().position(|c| c == '果').unwrap();
+        let mut map = map(&buffer, &[next(target, "#")], Some(14));
+        let display = map.display_row(0, target);
+        assert!(display > 0);
+        let cols = map.segment_range(&buffer, 0, map.at(display).1);
+        let line = map.display_line(&buffer, 0, text, &cols);
+        let origin = px(48.);
+        let mut x = px(0.);
+        let glyphs = line
+            .text
+            .char_indices()
+            .map(|(index, ch)| {
+                let position = point(x, px(0.));
+                x += px(if ch == '果' { 20. } else { 10. });
+                ShapedGlyph {
+                    id: gpui::GlyphId(0),
+                    position,
+                    index,
+                    is_emoji: false,
+                }
+            })
+            .collect();
+        let layout = Arc::new(LineLayout {
+            len: line.text.len(),
+            width: x,
+            runs: vec![ShapedRun {
+                font_id: gpui::FontId(0),
+                glyphs: gpui::ShapedGlyphs::from_vec(glyphs),
+            }],
+            ..Default::default()
+        });
+        let hint_x = origin + layout.x_for_index(line.text.find('#').unwrap());
+        let word_x = origin + layout.x_for_index(line.text.find('果').unwrap());
+        let rows = HoverRows {
+            generation: map.generation,
+            rows: vec![HoverRow {
+                display,
+                gutter_action: true,
+                x: origin,
+                start: cols.start,
+                line_end: Some(cols.end),
+                line,
+                layout,
+            }],
+        };
+        let y = map.top(display) + px(1.);
+        assert!(rows.has_gutter_action(&map, y));
+        assert!(!rows.has_gutter_action(&map, map.top(map.total)));
+        assert_eq!(rows.offset(&map, y, origin - px(1.), true), None);
+        assert_eq!(rows.offset(&map, y, hint_x, true), None);
+        assert_eq!(rows.offset(&map, y, word_x + px(19.), false), Some(target));
+        assert_eq!(
+            rows.offset(&map, y, word_x + px(20.), false),
+            Some(target + 1)
+        );
+        assert_eq!(rows.offset(&map, y, origin + x, false), None);
+        assert_eq!(rows.offset(&map, y, origin + x, true), Some(cols.end));
+        map.rebuild(&buffer, None);
+        assert!(!rows.has_gutter_action(&map, y));
+        assert_eq!(rows.offset(&map, y, word_x, false), None);
+    }
+
+    #[test]
+    fn hover_ignores_space_above_and_below_the_document() {
+        let map = map(&Buffer::new("first\nlast"), &[], None);
+        assert_eq!(map.hover_row(map.top(map.total)), None);
+        assert_eq!(map.hover_row(px(-1.)), None);
     }
 
     #[test]

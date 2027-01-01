@@ -12,6 +12,7 @@ use crate::layout::{kept_tools, PanelTools};
 impl Workspace {
     /// The three panels as `layout.json` keeps them.
     pub(super) fn kept_panels(&self) -> [(PanelLayout, PanelTools); 3] {
+        let open = self.hidden_panels.restored(self.open_panels());
         [0, 1, 2].map(|ix| {
             let panel = &self.panels[ix];
             let halves: Vec<_> = panel
@@ -24,17 +25,18 @@ impl Workspace {
                 .collect();
             let (tools, shown) = kept_tools(&halves, panel.ratio);
             let layout = PanelLayout {
-                open: panel.open && shown,
+                open: open[ix] && shown,
                 size: panel.size,
             };
             (layout, tools)
         })
     }
 
-    /// The tab's name in `layout.json`; none for a debuggee's terminal,
-    /// which ran one command.
+    /// Extra searches and one-shot debug terminals only live in this window.
     fn kept_name(&self, tab: ToolTab) -> Option<&'static str> {
-        if tab.tool == Tool::Terminal && self.debuggee_terminals.contains(&tab.instance) {
+        if tab.extra_search()
+            || (tab.tool == Tool::Terminal && self.debuggee_terminals.contains(&tab.instance))
+        {
             return None;
         }
         tab.tool.saved_name()

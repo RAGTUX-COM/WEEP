@@ -354,7 +354,7 @@ fn save_plan<Id: Copy + PartialEq>(
 
 /// `path` with its links resolved; for a file that is not there, those of
 /// its folder.
-fn canonical(path: &Path) -> PathBuf {
+pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize()
         .or_else(|_| {
             let name = path.file_name().unwrap_or_default();
@@ -435,6 +435,9 @@ impl Workspace {
             ..Ending::default()
         };
         let message = with_running(message, &running);
+        let from_panel = self
+            .focused_panel(window, cx)
+            .map(|side| (side, self.panel(side).id));
         self.confirm_unsaved(
             Asking::Other,
             message,
@@ -448,28 +451,59 @@ impl Workspace {
                         return;
                     }
                 }
-                for id in close.to_close(&this.open_tabs(cx)) {
-                    if let Some((p, ix)) = this.tab_place(id) {
-                        this.remove_tab(p, ix, cx);
-                    } else {
-                        this.remove_docked(id, cx);
+                let open = this.open_tabs(cx);
+                let tabs = close.to_close(&open);
+                this.remove_tabs(&tabs, cx);
+                if answer == Answer::Discard {
+                    this.prune_documents(&would_lose(&open, &tabs), cx);
+                }
+                if let Some((side, id)) = from_panel {
+                    let panel = this.panel(side);
+                    if let Some(half) = panel.halves.iter().find(|h| h.id == id && panel.open) {
+                        this.focus_later(this.panel_focus(half, cx), cx);
                     }
                 }
-                this.after_activate(cx);
             },
         );
+        if from_panel.is_some() {
+            self.dialog_return = window.focused(cx);
+        }
     }
 
-    /// Closes `tabs`, asking nothing.
-    fn close_tabs_now(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
-        for id in tabs {
+    fn remove_tabs(&mut self, tabs: &[EntityId], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for &id in tabs {
             if let Some((p, ix)) = self.tab_place(id) {
                 self.remove_tab(p, ix, cx);
-                self.focus_editor_now(window, cx);
-                self.after_activate(cx);
+                changed = true;
             } else {
-                // An editor tab dropped on a panel.
                 self.remove_docked(id, cx);
+            }
+        }
+        if changed {
+            self.after_activate(cx);
+        }
+    }
+
+    fn close_tabs_now(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.focused_panel(window, cx);
+        let active = match side {
+            Some(side) => {
+                let panel = self.panel(side);
+                panel
+                    .tools
+                    .get(panel.active)
+                    .filter(|t| t.tool == Tool::Docked)
+                    .and_then(|t| self.docked_tab(t.instance))
+            }
+            None => self.panes.get(self.active_pane).and_then(Pane::active_tab),
+        };
+        let needs_focus = active.is_some_and(|tab| tabs.contains(&tab.id()));
+        self.remove_tabs(&tabs, cx);
+        if needs_focus {
+            match side {
+                Some(side) => self.focus_panel(side, window, cx),
+                None => self.focus_editor_now(window, cx),
             }
         }
     }
@@ -692,11 +726,8 @@ impl Workspace {
         }
     }
 
-    /// Writes the dirty ones of `documents` that a tab shows, as they are
-    /// (nothing is formatted), but none over a change on disk: that takes
-    /// the banner's Overwrite or a save of the file itself. Every one is
-    /// tried and each failure shown; false when any of them still has
-    /// unsaved edits.
+    /// Saves every open dirty document in the list without formatting.
+    /// Returns false if any write fails or edits remain.
     pub(super) fn save_documents(
         &mut self,
         documents: &[EntityId],
@@ -708,21 +739,12 @@ impl Workspace {
             let Some(editor) = editor else {
                 continue;
             };
-            let document = editor.read(cx).document.clone();
-            if document.update(cx, |d, cx| d.would_overwrite(cx)) {
-                saved = false;
-                let path = document.read(cx).path.clone().unwrap_or_default();
-                let message = format!("{} has been changed on disk", path.display());
-                self.notify_error("Save failed", message, cx);
-                cx.notify();
-                continue;
-            }
             saved &= self.write_editor(&editor, cx) && !editor.read(cx).is_dirty(cx);
         }
         saved
     }
 
-    fn editor_of(&self, document: EntityId, cx: &App) -> Option<Entity<EditorView>> {
+    pub(super) fn editor_of(&self, document: EntityId, cx: &App) -> Option<Entity<EditorView>> {
         let mut editors = self.every_tab();
         editors
             .find_map(|t| {
@@ -742,7 +764,11 @@ impl Workspace {
         documents.retain(|d| !self.rename_holds_document(*d, cx));
         for document in self.documents.clone() {
             let id = document.entity_id();
-            if documents.contains(&id) && document.update(cx, |d, cx| d.would_overwrite(cx)) {
+            if documents.contains(&id)
+                && document.update(cx, |d, cx| {
+                    !d.include_in_autosave() || d.would_overwrite(cx)
+                })
+            {
                 documents.retain(|d| *d != id);
                 cx.notify();
             }
@@ -758,7 +784,13 @@ impl Workspace {
         let unshown: Vec<Entity<Document>> = self
             .documents
             .iter()
-            .filter(|d| d.read(cx).is_dirty())
+            .filter(|d| {
+                let doc = d.read(cx);
+                doc.is_dirty()
+                    && self
+                        .unwritten
+                        .autosaves(d.entity_id(), doc.buffer.version())
+            })
             .filter(|d| !shown.iter().any(|t| t.document == Some(d.entity_id())))
             .cloned()
             .collect();
@@ -767,7 +799,9 @@ impl Workspace {
         }
         let settings = Self::settings(cx).clone();
         for document in unshown {
-            if document.update(cx, |d, cx| d.would_overwrite(cx)) {
+            if document.update(cx, |d, cx| {
+                !d.include_in_autosave() || d.would_overwrite(cx)
+            }) {
                 continue;
             }
             if let Err(e) = document.update(cx, |d, cx| d.save(&[], &settings, cx)) {
@@ -884,14 +918,16 @@ fn open_windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
         .collect()
 }
 
-/// Whether a window other than the one of the workspace `but` has the file
-/// at `path` open.
-pub(super) fn shown_elsewhere(path: &Path, but: EntityId, cx: &App) -> bool {
+pub(super) fn documents_elsewhere(but: EntityId, cx: &App) -> impl Iterator<Item = &Document> {
     open_windows(cx)
-        .iter()
-        .filter(|(_, w)| w.entity_id() != but)
-        .flat_map(|(_, w)| &w.read(cx).documents)
-        .any(|d| d.read(cx).path.as_deref() == Some(path))
+        .into_iter()
+        .filter(move |(_, w)| w.entity_id() != but)
+        .flat_map(move |(_, w)| &w.read(cx).documents)
+        .map(move |d| d.read(cx))
+}
+
+pub(super) fn shown_elsewhere(path: &Path, but: EntityId, cx: &App) -> bool {
+    documents_elsewhere(but, cx).any(|doc| doc.path.as_deref() == Some(path))
 }
 
 impl Workspace {
@@ -1359,6 +1395,27 @@ mod tests {
         // A tab that is gone is skipped.
         assert_eq!(close.to_close(&[tab(2, 20, false)]), vec![2]);
         assert!(close.to_close(&[]).is_empty());
+    }
+
+    #[test]
+    fn discarding_the_last_view_releases_only_the_confirmed_buffers() {
+        let open = [
+            tab(1, 10, true),
+            tab(2, 20, true),
+            tab(3, 30, false),
+            tab(4, 40, true),
+        ];
+        let close = Close::new(&open, vec![1, 2, 3]);
+        let discard = |tabs: &[OpenTab<u32>]| would_lose(tabs, &close.to_close(tabs));
+        assert_eq!(discard(&open), [10, 20]);
+        let now = [
+            open[0],
+            open[1],
+            tab(3, 30, true),
+            open[3],
+            tab(5, 20, true),
+        ];
+        assert_eq!(discard(&now), [10]);
     }
 
     fn released(documents: &[u32], owed: &[u32]) -> Released<u32> {

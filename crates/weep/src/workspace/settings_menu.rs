@@ -29,9 +29,7 @@
 //! Escape writes the first one back, as Fleet does.
 
 use super::*;
-use crate::actions::{
-    ConfigureWorkspace, OpenKeymap, OpenSettings, SelectKeymap, SelectTheme, ShowSettingsMenu,
-};
+use crate::actions::{ConfigureWorkspace, OpenKeymap, SelectKeymap, SelectTheme, ShowSettingsMenu};
 use crate::dialog::DialogButton;
 use crate::keymap_view::{KeymapView, KeymapViewEvent};
 use crate::menu::{MenuEntry, MenuIcon};
@@ -234,10 +232,7 @@ impl Workspace {
         let first = current.clone();
         let popup =
             cx.new(|cx| SelectorPopup::new(title, placeholder, entries, Some(first), empty, cx));
-        cx.subscribe(&popup, move |this, popup, event: &SelectorEvent, cx| {
-            if this.selector.as_ref().map(|(p, _)| p) != Some(&popup) {
-                return;
-            }
+        self.show_selector(popup, None, cx, move |this, event, cx| {
             let write = |key: &str, cx: &mut Context<Self>| {
                 crate::settings::set_value(selects.key(), serde_json::json!(key), cx)
             };
@@ -247,7 +242,6 @@ impl Workspace {
                     if selects == Selects::Theme {
                         write(key, cx);
                     }
-                    return;
                 }
                 SelectorEvent::Choose(key) if selects == Selects::HttpEnvironment => {
                     this.http_environment_chosen(key, cx)
@@ -268,21 +262,41 @@ impl Workspace {
                     }
                 }
             }
+        });
+    }
+
+    pub(super) fn show_selector(
+        &mut self,
+        popup: Entity<SelectorPopup>,
+        restore: Option<FocusHandle>,
+        cx: &mut Context<Self>,
+        handle_event: impl Fn(&mut Self, &SelectorEvent, &mut Context<Self>) + 'static,
+    ) {
+        cx.subscribe(&popup, move |this, popup, event: &SelectorEvent, cx| {
+            if this.selector.as_ref() != Some(&popup) {
+                return;
+            }
+            handle_event(this, event, cx);
+            if matches!(event, SelectorEvent::Selected(_)) {
+                return;
+            }
             this.selector = None;
-            this.focus_active_editor(cx);
+            if let Some(handle) = &restore {
+                this.focus_later(handle.clone(), cx);
+            } else {
+                this.focus_active_editor(cx);
+            }
             cx.notify();
         })
         .detach();
         let handle = popup.read(cx).focus_handle(cx);
-        self.selector = Some((popup, selects));
+        self.selector = Some(popup);
         self.focus_later(handle, cx);
         cx.notify();
     }
 
     pub(super) fn selector_overlay(&self) -> Option<AnyElement> {
-        self.selector
-            .as_ref()
-            .map(|(p, _)| p.clone().into_any_element())
+        self.selector.as_ref().map(|p| p.clone().into_any_element())
     }
 }
 
@@ -298,32 +312,16 @@ pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
 }
 
 impl Workspace {
-    /// `weep/configure-workspace`: the Settings tab (an open one reused, as
-    /// `open-settings` does) switched to the workspace scope, Toolchains
-    /// selected and the page left at its top, as Fleet's row does.
     pub(super) fn configure_workspace(
         &mut self,
         _: &ConfigureWorkspace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_settings(&OpenSettings, window, cx);
-        let views: Vec<_> = self
-            .panes
-            .iter()
-            .flat_map(|pane| pane.tabs.iter().map(|tab| &tab.view))
-            .chain(self.docked.iter().map(|(_, tab)| &tab.view))
-            .filter_map(|view| match view {
-                TabView::Settings(view) => Some(view.clone()),
-                _ => None,
-            })
-            .collect();
-        for view in views {
-            view.update(cx, |view, cx| {
-                view.set_scope(crate::settings_view::Scope::Workspace, cx);
-                view.mark_section("Toolchains", cx);
-            });
-        }
+        self.settings_tab(window, cx).update(cx, |view, cx| {
+            view.set_scope(crate::settings_view::Scope::Workspace, cx);
+            view.show_section("Toolchains", cx);
+        });
     }
 }
 
@@ -336,24 +334,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let docked = self
-            .docked
-            .iter()
-            .find_map(|(_, tab)| matches!(tab.view, TabView::Keymap(_)).then(|| tab.id()));
-        if let Some(id) = docked {
-            if self.reveal_docked(id, cx) {
-                return;
-            }
-        }
-        for p in 0..self.panes.len() {
-            if let Some(ix) = self.panes[p]
-                .tabs
-                .iter()
-                .position(|t| matches!(t.view, TabView::Keymap(_)))
-            {
-                self.activate_tab(p, ix, window, cx);
-                return;
-            }
+        if self
+            .focus_existing_tab(window, cx, |view| match view {
+                TabView::Keymap(view) => Some(view),
+                _ => None,
+            })
+            .is_some()
+        {
+            return;
         }
         let view = cx.new(crate::keymap_view::KeymapView::new);
         cx.subscribe(
@@ -382,34 +370,25 @@ impl Workspace {
                 KeymapViewEvent::SetWhen { entry, when } if !entry.is_vim() => {
                     let action = entry.spelt.trim_start_matches('-').to_string();
                     if let Some(chord) = entry.chord.clone() {
-                        let old = entry.when.clone();
-                        let new = when.clone();
-                        edit_keymap_file(cx, |text| {
+                        if edit_keymap_file(cx, |text| {
                             weep_keymap::user::set_when(
                                 text,
                                 &action,
                                 &chord,
-                                old.as_deref(),
-                                new.as_deref(),
+                                entry.when.as_deref(),
+                                when.as_deref(),
                                 weep_keymap::Platform::current(),
                             )
-                        });
+                        }) {
+                            reveal_binding(view, action, chord, when.clone(), cx);
+                        }
                     }
                 }
                 KeymapViewEvent::SetWhen { .. } => {}
             },
         )
         .detach();
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        pane.tabs.push(Tab {
-            view: TabView::Keymap(view),
-            preview: false,
-        });
-        pane.active = Some(pane.tabs.len() - 1);
-        pane.scroll.scroll_to_item(pane.tabs.len() - 1);
-        self.focus_editor_now(window, cx);
-        self.after_activate(cx);
+        self.add_focused_tab(TabView::Keymap(view), window, cx);
     }
 }
 
@@ -422,7 +401,7 @@ impl Workspace {
         &mut self,
         view: Entity<KeymapView>,
         id: &'static str,
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         cx: &mut Context<Self>,
     ) {
         let chords = view
@@ -503,7 +482,7 @@ impl Workspace {
         &mut self,
         view: Entity<KeymapView>,
         entry: crate::keymap_view::Entry,
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         cx: &mut Context<Self>,
     ) {
         if entry.is_vim() {
@@ -604,7 +583,7 @@ impl Workspace {
         &mut self,
         view: Entity<KeymapView>,
         entry: crate::keymap_view::Entry,
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         cx: &mut Context<Self>,
     ) {
         let mut entries = Vec::new();
@@ -699,15 +678,25 @@ impl Workspace {
             this.shortcut_dialog = None;
             if let ShortcutEvent::Save(chord) = event {
                 let platform = weep_keymap::Platform::current();
-                let chord = chord.clone();
-                let replace = replace.clone();
-                let when = when.as_deref();
-                edit_keymap_file(cx, |text| match &replace {
-                    Some(old) => {
-                        weep_keymap::user::replace(text, &action, old, &chord, when, platform)
-                    }
-                    None => weep_keymap::user::add(text, &action, &chord, when, platform),
-                });
+                if edit_keymap_file(cx, |text| match &replace {
+                    Some(old) => weep_keymap::user::replace(
+                        text,
+                        &action,
+                        old,
+                        chord,
+                        when.as_deref(),
+                        platform,
+                    ),
+                    None => weep_keymap::user::add(text, &action, chord, when.as_deref(), platform),
+                }) {
+                    reveal_binding(
+                        view.clone(),
+                        action.clone(),
+                        chord.clone(),
+                        when.clone(),
+                        cx,
+                    );
+                }
             }
             let handle = view.read(cx).focus_handle(cx);
             this.focus_later(handle, cx);
@@ -727,22 +716,72 @@ impl Workspace {
     }
 }
 
-/// The user's `keymap.json` changed by `edit` and written back, then bound
-/// again; a file that does not parse is left alone and said.
-fn edit_keymap_file(cx: &mut App, edit: impl FnOnce(Option<&str>) -> anyhow::Result<String>) {
-    let Some(path) = crate::settings::keymap_file() else {
-        return;
-    };
-    let text = std::fs::read_to_string(&path).ok();
-    let result = edit(text.as_deref()).and_then(|out| {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&path, out)?;
-        Ok(())
+fn reveal_binding(
+    view: Entity<KeymapView>,
+    action: String,
+    chord: String,
+    when: Option<String>,
+    cx: &mut App,
+) {
+    cx.defer(move |cx| {
+        view.update(cx, |view, cx| {
+            view.select_binding(&action, &chord, when.as_deref(), cx);
+        });
     });
-    match result {
-        Ok(()) => crate::keymap::reload(cx),
-        Err(e) => crate::workspace::notify_settings_error(format!("{}: {e:#}", path.display()), cx),
+}
+
+fn edit_keymap_file(
+    cx: &mut App,
+    edit: impl FnOnce(Option<&str>) -> anyhow::Result<String>,
+) -> bool {
+    let Some(path) = crate::settings::keymap_file() else {
+        return false;
+    };
+    let file = weep_folder::FilePaths::alone(path);
+    if let Err(e) = write_keymap(&file, edit) {
+        crate::workspace::notify_settings_error(
+            format!("keymap.json: {e:#}\n{}", file.write.display()),
+            cx,
+        );
+        return false;
+    }
+    crate::keymap::reload(cx);
+    true
+}
+
+fn write_keymap(
+    file: &weep_folder::FilePaths,
+    edit: impl FnOnce(Option<&str>) -> anyhow::Result<String>,
+) -> anyhow::Result<()> {
+    let text = file.read_to_string()?;
+    let out = edit(text.as_deref())?;
+    file.write(&out)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keymap_edits_create_a_missing_file_but_leave_an_unreadable_one_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = weep_folder::FilePaths::alone(dir.path().join("config/keymap.json"));
+        let add = |text: Option<&str>| {
+            weep_keymap::user::add(
+                text,
+                "copy",
+                "ctrl-insert",
+                None,
+                weep_keymap::Platform::current(),
+            )
+        };
+        write_keymap(&file, add).unwrap();
+        assert_eq!(file.read_to_string().unwrap(), Some(add(None).unwrap()));
+        for original in [b"\xff\xfe{\0}\0".as_slice(), br#"{"keymap": [bad"#] {
+            std::fs::write(&file.write, original).unwrap();
+            assert!(write_keymap(&file, add).is_err());
+            assert_eq!(std::fs::read(&file.write).unwrap(), original);
+        }
     }
 }

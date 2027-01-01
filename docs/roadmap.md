@@ -123,10 +123,10 @@ are added to it. Batches 1–3 ran against Fleet and WEEP on Windows
 (`docs/fleet-probe.md`, third pass); the `editor` and `light` scenes pass
 `compare.py` on every island, tab-row and status-bar edge. Left for later:
 shared buffers across splits (a split-right copy is its own editor until
-M2), the overflow glyph in a narrow panel's tab row, Fleet's zoom step (WEEP
-steps by 0.1), the Windows caption on the other platforms (they keep the
-desktop's title bar, as Fleet does), and the island shadow, which Fleet
-does not draw (the `shadow.*` keys are the popups').
+M2), the overflow glyph in a narrow panel's tab row, the Windows caption
+on the other platforms (they keep the desktop's title bar, as Fleet does),
+and the island shadow, which Fleet does not draw (the `shadow.*` keys are
+the popups').
 
 - `zoomLevel` support: one scale factor applied to every metric, with the
   `zoom-in`, `zoom-out`, `reset-zoom` actions; this is also what lets probes

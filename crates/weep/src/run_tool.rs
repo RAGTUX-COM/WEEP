@@ -13,9 +13,8 @@
 //! the first opening a block; Stop stops the session, Rerun restarts it.
 //!
 //! Long lines (batch 13, twenty-first pass): output wraps at the body's
-//! width with a hanging indent ([`wrap_hanging`]); a command line does not,
-//! it is cut at the body's right padding (Fleet cut both the `cargo build`
-//! line and the adapter's at 896 on a 904 island edge).
+//! width with a hanging indent ([`wrap_hanging`]). The first command line
+//! is cut before the buttons, later ones at the body's right padding.
 //!
 //! M9 (the cargo lane): a `cargo` row that compiles runs with cargo's JSON
 //! messages (`weep_cargo::messages::with_json_messages`). The tool shows
@@ -261,8 +260,7 @@ pub struct RunView {
     /// failure (`pack::run_notice`), said when the step fails.
     step_args: Vec<String>,
     notice: Option<String>,
-    exit: Option<Option<i32>>,
-    error: Option<String>,
+    end: Option<StepEnd>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     _pump: Option<Task<()>>,
@@ -277,9 +275,6 @@ pub struct RunView {
     tui_bars: crate::skin::FrameBars,
     /// The tui skin's first visible output row (rule 6: whole rows).
     tui_scroll: RowScroll,
-    /// The tool's width as last laid out (less the padding, the Fleet
-    /// skin's wrap width); 0 before the first frame.
-    width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The links of each row shown, read when the row first came into view
     /// (or changed): its text, its step and its links.
     links: HashMap<usize, (SharedString, usize, Rc<Vec<Link>>)>,
@@ -342,8 +337,7 @@ impl RunView {
             text_messages: None,
             step_args: Vec::new(),
             notice: None,
-            exit: None,
-            error: None,
+            end: None,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _pump: None,
@@ -353,7 +347,6 @@ impl RunView {
             tui_grid: Default::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
-            width: Default::default(),
             links: HashMap::new(),
             wraps: Wraps::default(),
             link_root: None,
@@ -398,8 +391,7 @@ impl RunView {
         self.stop_process();
         self.run = None;
         self.clear_output();
-        self.exit = None;
-        self.error = None;
+        self.end = None;
         self.stopped.set(false);
         self.started = next_start();
         let mut command = Command::shell("", std::path::Path::new("."));
@@ -475,15 +467,14 @@ impl RunView {
         };
         job.done = true;
         if job.watched.stopped() {
-            self.exit = Some(None);
+            self.end = Some(StepEnd::Stopped);
         } else if let Some(why) = failed {
-            self.error = Some(why.to_string());
             for line in why.lines() {
                 self.lines
                     .push(OutLine::Note(line.to_string().into(), true));
             }
         } else {
-            self.exit = Some(Some(i32::from(tests_failed)));
+            self.end = Some(StepEnd::Exited(i32::from(tests_failed)));
         }
         cx.notify();
     }
@@ -503,6 +494,7 @@ impl RunView {
     pub fn restarted(&mut self, session: &Entity<DebugSession>) {
         if self.debug.as_ref() == Some(session) {
             self.started = next_start();
+            self.wraps = Wraps::default();
         }
     }
 
@@ -513,8 +505,7 @@ impl RunView {
         self.run = None;
         self._pump = None;
         self.clear_output();
-        self.exit = None;
-        self.error = None;
+        self.end = None;
         self.replan = None;
         self.then = None;
         self.pending = false;
@@ -569,10 +560,11 @@ impl RunView {
     /// change it). Command lines and fixes' rows have none. Only a row in
     /// view is read: each path in it is looked for on the disk.
     fn read_links(&mut self, ix: usize, row: &Row) {
+        let line = self.wraps.text(ix);
         let same = self
             .links
             .get(&ix)
-            .is_some_and(|(text, step, _)| *text == row.text && *step == row.step);
+            .is_some_and(|(text, step, _)| text == line && *step == row.step);
         if same {
             return;
         }
@@ -582,7 +574,7 @@ impl RunView {
         let plain = row.kind != RunLineKind::Command
             && row.fix.is_none()
             && row.note.is_none()
-            && row.text.len() <= MAX_LINKED;
+            && line.len() <= MAX_LINKED;
         let found = if plain {
             let bases = self.link_bases(row.step);
             let home = links::home_dir();
@@ -592,12 +584,12 @@ impl RunView {
                 is_file: &Resolver::disk,
                 forms: &self.link_forms,
             };
-            links::find_links(&row.text, &resolver)
+            links::find_links(line, &resolver)
         } else {
             Vec::new()
         };
         self.links
-            .insert(ix, (row.text.clone(), row.step, Rc::new(found)));
+            .insert(ix, (line.clone(), row.step, Rc::new(found)));
     }
 
     fn set_link_mods(&mut self, held: bool, cx: &mut Context<Self>) {
@@ -749,14 +741,14 @@ impl RunView {
         self.steps.len() + usize::from(self.then.is_some())
     }
 
-    /// The process ended with a non-zero code or could not start (a debug
-    /// session: [`DebugSession::failed`]): the tab's icon takes the error
-    /// badge. In a chain, the last step run's (Fleet's `after fail` tab had
-    /// no badge while its own command exited 0).
+    fn job_failed(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.done) && self.end.is_none()
+    }
+
     pub fn failed(&self, cx: &App) -> bool {
         match &self.debug {
             Some(session) => session.read(cx).failed(),
-            None => self.error.is_some() || matches!(self.exit, Some(code) if code != Some(0)),
+            None => self.job_failed() || self.end.is_some_and(step_failed),
         }
     }
 
@@ -800,8 +792,7 @@ impl RunView {
         self.replan = replan;
         self.then = then;
         self.clear_output();
-        self.exit = None;
-        self.error = None;
+        self.end = None;
         self.start(cx);
     }
 
@@ -1143,7 +1134,6 @@ impl RunView {
                 self._pump = None;
                 self.lines
                     .push(OutLine::Text(format!("Could not start: {e}").into(), true));
-                self.error = Some(e);
                 self.ended(None, cx);
             }
         }
@@ -1154,7 +1144,8 @@ impl RunView {
     /// next step starts once this update is over, unless the tab is
     /// stopped by then; any other end ends the chain here.
     fn ended(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
-        self.exit = Some(code);
+        let end = StepEnd::of(self.stopped.get(), self.run.is_some(), code);
+        self.end = Some(end);
         cx.emit(RunViewEvent::Exited(code));
         if self.debug.is_some() {
             return;
@@ -1168,7 +1159,6 @@ impl RunView {
         if let Some(offer) = offer {
             self.lines.push(OutLine::Offer(offer.into()));
         }
-        let end = StepEnd::of(self.stopped.get(), self.error.is_none(), code);
         if next_step(self.at, self.chain_len(), end).is_none() {
             self.halt(end);
             return;
@@ -1185,6 +1175,7 @@ impl RunView {
     /// the tab's title and badge stay on that step.
     fn halt(&mut self, end: StepEnd) {
         self.pending = false;
+        self.end = Some(end);
         let mut not_run: Vec<&str> = self
             .steps
             .get(self.at + 1..)
@@ -1224,8 +1215,7 @@ impl RunView {
         let next = self.at + 1;
         if next < self.steps.len() {
             self.at = next;
-            self.exit = None;
-            self.error = None;
+            self.end = None;
             let line = self.steps[next].command.display.clone();
             self.lines.push(OutLine::Command(line.into()));
             self.start(cx);
@@ -1268,7 +1258,7 @@ impl RunView {
                 }
                 Event::Exited(code) => {
                     self.read_text_messages(None);
-                    if *code != Some(0) {
+                    if *code != Some(0) && !self.stopped.get() {
                         if let Some(notice) = self.notice.take() {
                             cx.emit(RunViewEvent::Said(notice));
                         }
@@ -1314,10 +1304,12 @@ impl RunView {
 /// right-aligned verb plus the kept blank put `0.08s` at column 5 (a fixed
 /// indent of 5 would read the same in that one line: an estimate). An
 /// indent past half the row is dropped (estimate) so a row keeps room.
-/// One column per char, a tab included (estimate: the output seen had none).
+/// One column per char after expanding tabs.
 /// The tool lays out [`wrap_spans`], the same rows as parts of the line.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn wrap_hanging(text: &str, cols: usize) -> Vec<String> {
+    let expanded = expanded_output(text);
+    let text = expanded.as_deref().unwrap_or(text);
     let chars: Vec<char> = text.chars().collect();
     wrap_spans(text, cols)
         .into_iter()
@@ -1389,13 +1381,24 @@ fn block_starts(row: &Row) -> bool {
 /// line it shows after them, and those chars as bytes.
 type WrapSpan = (usize, Range<usize>, Range<usize>);
 
-/// How rows wrap at a number of columns: `None` for one that fits. A run's
-/// output may be hundreds of thousands of lines, or one of many megabytes,
-/// and every frame needs each one's height.
+/// A native tab at a fractional glyph advance can disappear. Measure, link
+/// and draw the same expanded text, keeping the process output untouched.
+pub(crate) fn expanded_output(text: &str) -> Option<SharedString> {
+    text.contains('\t')
+        .then(|| crate::editor::expanded_text(text).into())
+}
+
+struct LineLayout {
+    text: SharedString,
+    spans: Vec<WrapSpan>,
+}
+
+/// Keep only the source for lines that need neither expansion nor wrapping.
+/// A run may print hundreds of thousands of them.
 #[derive(Default)]
 struct Wraps {
     cols: usize,
-    rows: Vec<(SharedString, Option<Rc<Vec<WrapSpan>>>)>,
+    rows: Vec<(SharedString, Option<Box<LineLayout>>)>,
 }
 
 impl Wraps {
@@ -1416,7 +1419,7 @@ impl Wraps {
             if same {
                 continue;
             }
-            let entry = (row.text.clone(), Self::spans(row, cols));
+            let entry = (row.text.clone(), Self::layout(row, cols));
             match self.rows.get_mut(ix) {
                 Some(at) => *at = entry,
                 None => self.rows.push(entry),
@@ -1424,14 +1427,21 @@ impl Wraps {
         }
     }
 
-    fn spans(row: &Row, cols: usize) -> Option<Rc<Vec<WrapSpan>>> {
+    fn layout(row: &Row, cols: usize) -> Option<Box<LineLayout>> {
+        let expanded = expanded_output(&row.text);
+        let text = expanded.as_ref().unwrap_or(&row.text);
         let whole = row.kind == RunLineKind::Command || row.fix.is_some();
         // A text has no more chars than bytes.
-        if whole || row.text.len() <= cols || row.text.chars().count() <= cols {
-            return None;
+        if whole || text.len() <= cols || text.chars().count() <= cols {
+            return expanded.map(|text| {
+                Box::new(LineLayout {
+                    text,
+                    spans: Vec::new(),
+                })
+            });
         }
         let mut at = 0;
-        let mut rest = row.text.char_indices().map(|(byte, _)| byte);
+        let mut rest = text.char_indices().map(|(byte, _)| byte);
         let mut next = rest.next();
         // The spans follow one another: the text is walked once.
         let mut byte = |to: usize| {
@@ -1439,24 +1449,33 @@ impl Wraps {
                 next = rest.next();
                 at += 1;
             }
-            next.unwrap_or(row.text.len())
+            next.unwrap_or(text.len())
         };
-        let spans = wrap_spans(&row.text, cols)
+        let spans = wrap_spans(text, cols)
             .into_iter()
             .map(|(pad, span)| {
                 let bytes = byte(span.start)..byte(span.end);
                 (pad, span, bytes)
             })
             .collect();
-        Some(Rc::new(spans))
+        Some(Box::new(LineLayout {
+            text: text.clone(),
+            spans,
+        }))
+    }
+
+    fn text(&self, ix: usize) -> &SharedString {
+        let (source, layout) = &self.rows[ix];
+        layout.as_ref().map_or(source, |l| &l.text)
+    }
+
+    fn spans(&self, ix: usize) -> &[WrapSpan] {
+        self.rows[ix].1.as_ref().map_or(&[], |l| &l.spans)
     }
 
     /// The lines row `ix` takes.
     fn lines(&self, ix: usize) -> usize {
-        self.rows
-            .get(ix)
-            .and_then(|(_, spans)| spans.as_ref())
-            .map_or(1, |spans| spans.len())
+        self.spans(ix).len().max(1)
     }
 
     /// The `lines` of row `ix`, wrapped where it does not fit.
@@ -1469,15 +1488,15 @@ impl Wraps {
             span,
             note: row.note,
         };
-        let spans = self.rows.get(ix).and_then(|(_, spans)| spans.as_ref());
-        let Some(spans) = spans else {
-            let chars = row.text.chars().count();
-            return vec![piece(row.text.clone(), 0, 0..chars)];
-        };
+        let text = self.text(ix);
+        let spans = self.spans(ix);
+        if spans.is_empty() {
+            return vec![piece(text.clone(), 0, 0..text.chars().count())];
+        }
         spans[lines.start.min(spans.len())..lines.end.min(spans.len())]
             .iter()
             .map(|(pad, span, bytes)| {
-                let text = format!("{}{}", " ".repeat(*pad), &row.text[bytes.clone()]);
+                let text = format!("{}{}", " ".repeat(*pad), &text[bytes.clone()]);
                 piece(text.into(), *pad, span.clone())
             })
             .collect()
@@ -1569,16 +1588,80 @@ fn wrap_cols(width: f32, advance: f32) -> Option<usize> {
     (width > 0. && advance > 0.).then(|| (((width + 0.5) / advance).floor() as usize).max(1))
 }
 
+fn step_failed(end: StepEnd) -> bool {
+    !matches!(end, StepEnd::Exited(0) | StepEnd::Stopped)
+}
+
+struct RunHeader {
+    height: f32,
+    buttons_width: f32,
+    command_width: f32,
+    inline: bool,
+}
+
+impl RunHeader {
+    fn fit(width: f32, height: f32, line: f32, running: bool, m: &Metrics) -> Self {
+        let buttons_width = m.run_tool_button * if running { 2. } else { 1. };
+        let command_width = width - 2. * m.run_tool_pad_x - m.run_tool_button_right - buttons_width;
+        let head = (m.run_tool_command_top + line).max(m.run_tool_button_top + m.run_tool_button);
+        Self {
+            height: head,
+            buttons_width,
+            command_width: command_width.max(0.),
+            inline: height < head.max(m.run_tool_command_top + line + m.run_tool_output_gap) + line,
+        }
+    }
+
+    fn gap_before(&self, rows: &[Row], ix: usize, line: f32, block: f32, m: &Metrics) -> f32 {
+        if ix == 0 {
+            return 0.;
+        }
+        let after_command = rows[ix - 1].kind == RunLineKind::Command;
+        let gap = if block_starts(&rows[ix]) {
+            block
+        } else if after_command {
+            m.run_tool_output_gap
+        } else {
+            0.
+        };
+        if ix == 1 && after_command {
+            (m.run_tool_command_top + line + gap - self.height).max(0.)
+        } else {
+            gap
+        }
+    }
+}
+
 impl Render for RunView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(cx);
         }
+        let tool = cx.entity();
+        gpui::container_query(move |size, window, cx| {
+            tool.update(cx, |this, cx| this.render_fleet(size, window, cx))
+        })
+        .size_full()
+        .into_any_element()
+    }
+}
+
+impl RunView {
+    fn render_fleet(
+        &mut self,
+        size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let (font_size, line_height) = m.terminal_text(&cx.global::<AppSettings>().settings);
         let running = self.running(cx);
         let rows = self.rows(cx);
+        let width = f32::from(size.width);
+        let head = RunHeader::fit(width, size.height.into(), line_height, running, &m);
+        let command = rows.first().filter(|row| row.kind == RunLineKind::Command);
+        let first = usize::from(command.is_some());
         let cell = |id: &'static str| {
             div()
                 .id(id)
@@ -1593,9 +1676,9 @@ impl Render for RunView {
         // Batch 13: while the process runs, Stop (`icon.background.red`) and
         // Rerun share one 56 x 28 box at batch 11's place; Rerun alone after.
         let buttons = div()
-            .absolute()
-            .top(px(m.run_tool_button_top))
-            .right(px(m.run_tool_button_right))
+            .flex_shrink_0()
+            .mt(px(m.run_tool_button_top))
+            .w(px(head.buttons_width))
             .h(px(m.run_tool_button))
             .flex()
             .rounded(px(m.button_radius))
@@ -1621,75 +1704,92 @@ impl Render for RunView {
             );
         // The wrap width: the body inside its padding, in the mono font's
         // columns (batch 13: 512 px on a 528 island, 65 columns of 7.8).
+        let font = gpui::font(theme.mono_font.clone());
         let advance = {
             let text = cx.text_system();
-            let id = text.resolve_font(&gpui::font(theme.mono_font.clone()));
+            let id = text.resolve_font(&font);
             text.advance(id, px(font_size), 'W')
                 .map(|s| f32::from(s.width))
                 .unwrap_or(font_size * 0.6)
         };
-        let cols = wrap_cols(self.width.get() - 2. * m.run_tool_pad_x, advance);
-        let measure = {
-            let width = self.width.clone();
-            gpui::canvas(
-                move |bounds, window, _| {
-                    let w = f32::from(bounds.size.width);
-                    if (width.get() - w).abs() > 0.01 {
-                        width.set(w);
-                        skin::redraw(window);
-                    }
-                },
-                |_, _, _, _| {},
+        let cols = wrap_cols(width - 2. * m.run_tool_pad_x, advance);
+        let header = div()
+            .flex()
+            .flex_shrink_0()
+            .h(px(head.height))
+            .overflow_hidden()
+            .when(!head.inline, |d| d.pl(px(m.run_tool_pad_x)))
+            .gap(px(m.run_tool_pad_x))
+            .child(
+                div()
+                    .id("run-command-head")
+                    .w(px(head.command_width))
+                    .mt(px(m.run_tool_command_top))
+                    .h(px(line_height))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(theme.text_secondary)
+                    .when_some(command, |d, row| {
+                        let text = crate::label::single_line(row.text.clone());
+                        let mut run = window.text_style().to_run(text.len());
+                        run.font = font.clone();
+                        let width = window
+                            .text_system()
+                            .shape_line(text.clone(), px(font_size), &[run], None)
+                            .width;
+                        d.when(width > px(head.command_width), |d| {
+                            d.tooltip(Tooltip::text(row.text.clone()))
+                        })
+                        .child(crate::label::fitted(text).ellipsis(""))
+                    }),
             )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-        };
+            .child(buttons);
         // Only the lines in view are elements, with room for the rest over
         // and under them: a run may print hundreds of thousands.
+        let follow = self.wraps.rows.is_empty()
+            || self.scroll.max_offset().y + self.scroll.offset().y <= px(1.);
         self.wraps.read(&rows, cols);
-        let gap = |ix: usize| {
-            let row = &rows[ix];
-            // The chain's end row stands where the next block would have:
-            // the same gap above it (an estimate).
-            if ix == 0 {
-                0.
-            } else if block_starts(row) {
-                // A new block (batch 13: the adapter's command line 54 under
-                // the build's last row; a `dependsOn` chain's next
-                // configuration closer, as Fleet's chain tab).
-                if self.debug.is_some() {
-                    m.run_tool_block_gap
-                } else {
-                    m.run_tool_step_gap
-                }
-            } else if rows[ix - 1].kind == RunLineKind::Command {
-                m.run_tool_output_gap
-            } else {
-                0.
-            }
+        let block = if self.debug.is_some() {
+            m.run_tool_block_gap
+        } else {
+            m.run_tool_step_gap
         };
-        let heights = || (0..rows.len()).map(|ix| (f64::from(gap(ix)), self.wraps.lines(ix)));
+        let gap = |ix| head.gap_before(&rows, ix, line_height, block, &m);
+        let heights = || (first..rows.len()).map(|ix| (f64::from(gap(ix)), self.wraps.lines(ix)));
         let line = f64::from(line_height);
         let total: f64 = heights().map(|(gap, n)| gap + n as f64 * line).sum();
-        // The window's height holds the body's whatever it is laid out to
-        // next, a further one on each side what a scroll brings in.
-        let view = f64::from(f32::from(window.viewport_size().height));
-        let from = (-f64::from(f32::from(self.scroll.offset().y))).min(total - view / 2.);
+        let view = f64::from(f32::from(size.height).max(line_height));
+        let inline = if head.inline { head.height } else { 0. };
+        let end = total - view / 2.;
+        let from = if follow {
+            self.scroll.scroll_to_bottom();
+            end
+        } else {
+            f64::from(-f32::from(self.scroll.offset().y) - inline).min(end)
+        };
         let (before, shown, after) = in_view(heights(), line, from - view, from + 2. * view);
-        let gaps: Vec<f32> = shown.iter().map(|part| gap(part.row)).collect();
         let room = |height: f64| {
             div()
                 .h(px(height as f32))
                 .flex_shrink_0()
                 .into_any_element()
         };
-        let mut body: Vec<gpui::AnyElement> = vec![room(before)];
-        for (part, gap) in shown.into_iter().zip(gaps) {
-            let (ix, row) = (part.row, &rows[part.row]);
+        let mut body = Vec::new();
+        let pinned = if head.inline {
+            body.push(header.into_any_element());
+            None
+        } else {
+            Some(header)
+        };
+        body.push(room(before));
+        for part in shown {
+            let ix = first + part.row;
+            let row = &rows[ix];
             if part.gap {
-                body.push(room(f64::from(gap)));
+                body.push(room(f64::from(gap(ix))));
+            }
+            if part.lines.is_empty() {
+                continue;
             }
             // M9: a fix's row, cut at the padding, a click applying it.
             if let Some(fix) = row.fix {
@@ -1725,8 +1825,19 @@ impl Render for RunView {
             }
         }
         body.push(room(after));
-        // The output scrolls by Fleet's list keys while the tool has the
-        // focus (the sweep: nothing moved it).
+        if !running {
+            let (status, color) = self.status(running, &theme, cx);
+            if !status.is_empty() {
+                body.push(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(line_height))
+                        .text_color(color)
+                        .child(crate::label::fitted(status))
+                        .into_any_element(),
+                );
+            }
+        }
         let scroll = crate::list::scroll_handle(self.scroll.clone(), line_height);
         div()
             .id("run-tool")
@@ -1734,9 +1845,10 @@ impl Render for RunView {
             .track_focus(&self.focus_handle)
             .map(|d| crate::list::scroll_keys(d, None, scroll))
             .size_full()
-            .relative()
+            .flex()
+            .flex_col()
             .overflow_hidden()
-            .font_family(theme.mono_font.clone())
+            .font(font)
             .text_size(px(font_size))
             .line_height(px(line_height))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -1745,25 +1857,34 @@ impl Render for RunView {
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 this.set_link_mods(event.modifiers.secondary(cx), cx)
             }))
-            .child(measure)
+            .children(pinned)
             .child(
                 div()
-                    .id("run-output")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(px(m.run_tool_pad_x))
-                    .pt(px(m.run_tool_command_top))
-                    .flex()
-                    .flex_col()
-                    .children(body),
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("run-output")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .px(px(m.run_tool_pad_x))
+                            .flex()
+                            .flex_col()
+                            .children(body),
+                    )
+                    .child(crate::scrollbar::scrollbar(
+                        "run-scroll",
+                        &self.scroll,
+                        m.scrollbar_thumb,
+                        &theme,
+                        &m,
+                    )),
             )
-            .child(buttons)
             .into_any_element()
     }
-}
 
-impl RunView {
     /// M9: a fix's row in either skin: its text in [`RunView::fix_color`],
     /// clickable while the fix is offered.
     fn fix_row(
@@ -1806,6 +1927,38 @@ impl RunView {
         self.tui_bars.clone()
     }
 
+    fn status(&self, running: bool, theme: &Theme, cx: &App) -> (String, Hsla) {
+        use crate::debugger::SessionState;
+        if running {
+            return ("running".into(), theme.text_secondary);
+        }
+        let exited = |code: i64| {
+            let color = if code == 0 {
+                theme.text_positive
+            } else {
+                theme.text_dangerous
+            };
+            (format!("exit {code}"), color)
+        };
+        if let Some(session) = &self.debug {
+            let session = session.read(cx);
+            return match session.state {
+                _ if session.stopped_by_user() => ("stopped".into(), theme.text_secondary),
+                SessionState::Exited(Some(code)) => exited(code),
+                _ if session.failed() => ("failed".into(), theme.text_dangerous),
+                _ => ("finished".into(), theme.text_secondary),
+            };
+        }
+        match self.end {
+            Some(StepEnd::Exited(code)) => exited(i64::from(code)),
+            Some(StepEnd::Stopped) => ("stopped".into(), theme.text_secondary),
+            Some(StepEnd::Signal) => ("killed".into(), theme.text_dangerous),
+            Some(StepEnd::NotStarted) => ("could not start".into(), theme.text_dangerous),
+            None if self.job_failed() => ("failed".into(), theme.text_dangerous),
+            None => (String::new(), theme.text_secondary),
+        }
+    }
+
     fn render_tui(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.tui_bars.clear();
         let theme = cx.global::<Theme>().clone();
@@ -1813,29 +1966,7 @@ impl RunView {
         let cell = Cell::current(cx);
         let cols = self.tui_grid.get().0;
         let running = self.running(cx);
-        let debug_state = self.debug.as_ref().map(|s| s.read(cx).state.clone());
-        let (state, state_color) = match (running, self.exit, &self.error) {
-            (true, _, _) => ("running".to_string(), theme.text_secondary),
-            // M8: a debug session's end.
-            (false, _, _) if debug_state.is_some() => match debug_state {
-                Some(crate::debugger::SessionState::Exited(Some(0))) => {
-                    ("exit 0".to_string(), theme.text_positive)
-                }
-                Some(crate::debugger::SessionState::Exited(Some(code))) => {
-                    (format!("exit {code}"), theme.text_dangerous)
-                }
-                Some(crate::debugger::SessionState::Failed(_)) => {
-                    ("failed".to_string(), theme.text_dangerous)
-                }
-                _ => ("stopped".to_string(), theme.text_dangerous),
-            },
-            (_, _, Some(_)) if self.job.is_some() => ("failed".to_string(), theme.text_dangerous),
-            (_, _, Some(_)) => ("could not start".to_string(), theme.text_dangerous),
-            (_, Some(Some(0)), _) => ("exit 0".to_string(), theme.text_positive),
-            (_, Some(Some(code)), _) => (format!("exit {code}"), theme.text_dangerous),
-            (_, Some(None), _) => ("killed".to_string(), theme.text_dangerous),
-            (false, None, None) => (String::new(), theme.text_secondary),
-        };
+        let (state, state_color) = self.status(running, &theme, cx);
         let gap = || div().w(px(cell.w)).flex_shrink_0();
         let rerun = skin::button("run-rerun", HEAD_BUTTONS[0], false, &theme, cell)
             .when(running, |d| d.text_color(theme.text_disabled))
@@ -2010,6 +2141,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stopping_a_process_does_not_mark_its_tab_as_failed() {
+        assert!(!step_failed(StepEnd::of(true, true, Some(1))));
+        assert!(!step_failed(StepEnd::Exited(0)));
+        assert!(step_failed(StepEnd::Exited(19)));
+        assert!(step_failed(StepEnd::Signal));
+        assert!(step_failed(StepEnd::NotStarted));
+    }
+
+    #[test]
+    fn the_first_command_stops_before_the_buttons() {
+        let m = Metrics::at(1.);
+        let stopped = RunHeader::fit(200., 100., 22., false, &m);
+        let running = RunHeader::fit(200., 100., 22., true, &m);
+        assert_eq!(stopped.command_width, 140.);
+        assert_eq!(running.command_width, 112.);
+        assert_eq!(RunHeader::fit(80., 100., 22., true, &m).command_width, 0.);
+    }
+
+    #[test]
+    fn the_header_leaves_a_line_of_output_or_scrolls_with_it() {
+        let m = Metrics::at(1.);
+        let row = |kind| Row {
+            kind,
+            text: "x".into(),
+            fix: None,
+            step: 0,
+            note: None,
+        };
+        let command = row(RunLineKind::Command);
+        let output = row(RunLineKind::Stdout);
+        let rows = [command.clone(), output.clone(), command.clone(), output];
+        let steps = [command.clone(), command];
+        for line in [22., 36.] {
+            let header = RunHeader::fit(200., 120., line, true, &m);
+            assert!(!header.inline);
+            assert!(header.height >= m.run_tool_button_top + m.run_tool_button);
+            assert!(RunHeader::fit(200., 50., line, true, &m).inline);
+            let minimum =
+                (m.run_tool_command_top + line + m.run_tool_output_gap).max(header.height) + line;
+            assert!(RunHeader::fit(200., minimum - 1., line, true, &m).inline);
+            assert!(!RunHeader::fit(200., minimum, line, true, &m).inline);
+            let gap = |rows: &[Row], ix| header.gap_before(rows, ix, line, m.run_tool_step_gap, &m);
+            let bottom = m.run_tool_command_top + line;
+            assert_eq!(
+                header.height + gap(&rows, 1),
+                bottom + m.run_tool_output_gap
+            );
+            assert_eq!(gap(&rows, 2), m.run_tool_step_gap);
+            assert_eq!(gap(&rows, 3), m.run_tool_output_gap);
+            assert_eq!(header.height + gap(&steps, 1), bottom + m.run_tool_step_gap);
+        }
+    }
+
+    #[test]
     fn a_command_line_past_the_rows_columns_is_cut() {
         assert!(!command_cut("cargo test", Some(10)));
         assert!(command_cut("cargo tests", Some(10)));
@@ -2126,6 +2311,38 @@ mod tests {
             .map(|p| p.text.to_string())
             .collect();
         assert_eq!(shown, wrap_hanging(line, 12));
+    }
+
+    #[test]
+    fn output_tabs_align_before_wrapping_and_leave_the_original_line_intact() {
+        let mut row = Row {
+            kind: RunLineKind::Stdout,
+            text: "FAIL\tgeo\t1s".into(),
+            fix: None,
+            step: 0,
+            note: None,
+        };
+        let mut wraps = Wraps::default();
+        let mut shown = |row: &Row, cols| {
+            wraps.read(std::slice::from_ref(row), Some(cols));
+            wraps
+                .pieces(0, row, 0..wraps.lines(0))
+                .into_iter()
+                .map(|p| p.text.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&row, 80), ["FAIL    geo 1s"]);
+        assert_eq!(shown(&row, 10), ["FAIL    ", "geo 1s"]);
+        assert_eq!(row.text.as_str(), "FAIL\tgeo\t1s");
+        row.text = "α\tb".into();
+        assert_eq!(shown(&row, 10), ["α   b"]);
+        row.text = "no tabs".into();
+        assert_eq!(shown(&row, 10), ["no tabs"]);
+        row.text = "abc\tpath".into();
+        assert_eq!(shown(&row, 10), ["abc path"]);
+        row.text = "FAIL\tsrc/main.rs:3".into();
+        assert_eq!(shown(&row, 12), ["FAIL    ", "src/main.rs:", "3"]);
+        assert_eq!(wraps.text(0).find("src/"), Some(8));
     }
 
     #[test]

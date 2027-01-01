@@ -8,15 +8,15 @@
 //! Fleet's console is in LLDB's "commands" mode (batch 13, debug-fleet-console
 //! and -console-evaluated): its first line says so, then "Launching:
 //! <program>"; a typed line is an LLDB command, a line after `?` an
-//! expression. Each becomes a block ([`Block`]): the input highlighted as
-//! Rust on a band of `background.secondary` after a chevron, the answer
+//! expression. Each becomes a block ([`Block`]): the expression highlighted
+//! in the frame's language after a chevron, the answer
 //! under it (an expression's `{type} value` in the UI font, the type in
 //! `text.secondary`; a command's output as mono lines), then the time it
 //! took ("3ms", `text.tertiary` italics) and "rerun" (`link.text.default`,
 //! re-sending the input as a new block) at the right, a 1 px
 //! `separator.default` rule between a block and its neighbours
 //! (`metrics::CONSOLE_BLOCK_*`). The lines 32.5 in from the island, wrapped
-//! at its width; the input a 100 px band of `background.secondary` across
+//! at its width; the input a band up to 100 px high across
 //! the island's bottom with a `text.tertiary` chevron at its left
 //! (`metrics::CONSOLE_*`). The adapter's own lines are `text.primary`
 //! (batch 13); stderr and errors `text.dangerous` (estimate). The list
@@ -112,7 +112,8 @@ pub struct Block {
     /// Its index in `DebugSession::evaluations` (what rerun sends again).
     pub index: usize,
     /// As typed, the `?` kept.
-    pub input: String,
+    pub input: SharedString,
+    pub language: Option<Language>,
     pub rows: Vec<BlockRow>,
     /// "3ms", once answered.
     pub elapsed: Option<String>,
@@ -179,7 +180,8 @@ pub fn console_items(console: &[ConsoleLine], evaluations: &[Evaluation]) -> Vec
                 let e = evaluations.get(index);
                 items.push(Item::Block(Block {
                     index,
-                    input: line.text.to_string(),
+                    input: line.text.clone(),
+                    language: e.and_then(|e| e.language),
                     rows: e
                         .and_then(|e| e.answer.as_ref())
                         .map(block_rows)
@@ -208,10 +210,20 @@ pub enum TuiRow {
     /// A rule across the island.
     Rule,
     /// `› input` on the band's colour.
-    Input(String),
+    Input(SharedString, Option<Language>),
     Answer(BlockRow),
     /// The time and `rerun` at the right, for the block at this index.
     Meta(usize, String),
+}
+
+fn row_count(items: &[Item]) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::Line(..) | Item::Rule => 1,
+            Item::Block(b) => 1 + b.rows.len() + usize::from(b.elapsed.is_some()),
+        })
+        .sum()
 }
 
 pub fn tui_rows(items: &[Item]) -> Vec<TuiRow> {
@@ -221,7 +233,7 @@ pub fn tui_rows(items: &[Item]) -> Vec<TuiRow> {
             Item::Line(kind, text) => rows.push(TuiRow::Line(*kind, text.clone())),
             Item::Rule => rows.push(TuiRow::Rule),
             Item::Block(b) => {
-                rows.push(TuiRow::Input(b.input.clone()));
+                rows.push(TuiRow::Input(b.input.clone(), b.language));
                 rows.extend(b.rows.iter().cloned().map(TuiRow::Answer));
                 if let Some(elapsed) = &b.elapsed {
                     rows.push(TuiRow::Meta(b.index, elapsed.clone()));
@@ -291,8 +303,9 @@ fn value_text(type_text: Option<&str>, value: &str, theme: &Theme) -> StyledText
     StyledText::new(text).with_highlights(highlights)
 }
 
-/// Estimate: the field's hint.
-const HINT: &str = "Evaluate expression";
+const HINT: &str = "?expr or command";
+
+type Highlighted = (SharedString, Vec<TextRun>);
 
 pub struct DebugConsole {
     follow: Follow,
@@ -305,9 +318,7 @@ pub struct DebugConsole {
     /// The list follows new output (it was at its bottom).
     stick: bool,
     highlighter: Highlighter,
-    /// Each block's input highlighted, by the input's text, in the theme
-    /// named by `code_theme`.
-    code: HashMap<String, (SharedString, Vec<TextRun>)>,
+    code: HashMap<(Option<Language>, SharedString), Highlighted>,
     code_theme: String,
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     tui_bars: FrameBars,
@@ -369,23 +380,16 @@ impl DebugConsole {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let InputEvent::Submit { .. } = event {
-            let text = input.read(cx).text().trim().to_string();
-            if text.is_empty() {
-                return;
-            }
+        let (InputEvent::Submit { .. }, Some(session)) = (event, &self.follow.session) else {
+            return;
+        };
+        let text = input.read(cx).text().trim().to_owned();
+        if session.update(cx, |s, cx| s.evaluate_in_console(&text, cx)) {
             self.history.push(&text);
             input.update(cx, |i, cx| i.set_text_at_end("", cx));
-            self.send(text, cx);
+            self.stick = true;
+            cx.notify();
         }
-    }
-
-    fn send(&mut self, text: String, cx: &mut Context<Self>) {
-        self.stick = true;
-        if let Some(session) = self.session() {
-            session.update(cx, |s, cx| s.evaluate_in_console(text, cx));
-        }
-        cx.notify();
     }
 
     /// A block's "rerun": its input again, as a new block at the bottom.
@@ -416,29 +420,37 @@ impl DebugConsole {
                 let s = s.read(cx);
                 console_items(&s.console, &s.evaluations)
             }
-            None => Vec::new(),
+            None => vec![Item::Line(
+                ConsoleKind::Console,
+                "Start debugging to use the console.".into(),
+            )],
         }
     }
 
-    /// A block's input highlighted as Rust (batch 13: Fleet highlights the
-    /// input as code, its `?` included), in the editor's font and colours.
-    fn code(&mut self, input: &str, theme: &Theme, cx: &App) -> (SharedString, Vec<TextRun>) {
+    fn code(
+        &mut self,
+        input: SharedString,
+        language: Option<Language>,
+        theme: &Theme,
+        cx: &App,
+    ) -> Highlighted {
         if self.code_theme != theme.name || self.code.len() > 512 {
             self.code.clear();
             self.code_theme = theme.name.clone();
         }
-        if let Some(found) = self.code.get(input) {
+        let key = (language, input.clone());
+        if let Some(found) = self.code.get(&key) {
             return found.clone();
         }
-        let spans: Vec<(std::ops::Range<usize>, &'static str)> = self
-            .highlighter
-            .highlight(Language::Rust, input.as_bytes())
+        let spans: Vec<_> = language
+            .map(|language| self.highlighter.highlight(language, input.as_bytes()))
+            .unwrap_or_default()
             .into_iter()
             .map(|s| (s.range, s.attribute))
             .collect();
-        let (text, runs) = styled_line(input, &spans, theme, cx);
+        let (text, runs) = styled_line(&input, &spans, theme, cx);
         let made = (SharedString::from(text), runs);
-        self.code.insert(input.to_string(), made.clone());
+        self.code.insert(key, made.clone());
         made
     }
 
@@ -496,7 +508,7 @@ impl DebugConsole {
         let offset = self.scroll.offset().y;
         let max = self.scroll.max_offset().y;
         let at_bottom = f32::from(max) <= 0. || f32::from(offset) <= -f32::from(max) + 1.;
-        if self.follow_rows(tui_rows(&items).len(), at_bottom) {
+        if self.follow_rows(row_count(&items), at_bottom) {
             self.scroll.scroll_to_bottom();
         }
         let mut children: Vec<AnyElement> = Vec::new();
@@ -527,25 +539,38 @@ impl DebugConsole {
                 }
             }
         }
-        let prompt_top = m.console_prompt_centre - m.icon_size / 2.;
-        let field_top = m.console_prompt_centre - line_height / 2.;
+        let centre = m.console_prompt_centre.max(line_height / 2.);
+        let prompt_top = centre - m.icon_size / 2.;
+        let field_top = centre - line_height / 2.;
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(
                 div()
-                    .id("console-output")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .font_family(theme.mono_font.clone())
-                    .text_size(px(font_size))
-                    .line_height(px(line_height))
-                    .flex()
-                    .flex_col()
-                    .children(children),
+                    .child(
+                        div()
+                            .id("console-output")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .font(gpui::font(theme.mono_font.clone()))
+                            .text_size(px(font_size))
+                            .line_height(px(line_height))
+                            .flex()
+                            .flex_col()
+                            .children(children),
+                    )
+                    .child(crate::scrollbar::scrollbar(
+                        "debug-console-scroll",
+                        &self.scroll,
+                        m.scrollbar_thumb,
+                        &theme,
+                        &m,
+                    )),
             )
             // The input: a band of `background.secondary` across the
             // island's bottom, a chevron, the field on its first line.
@@ -553,6 +578,8 @@ impl DebugConsole {
                 div()
                     .flex_shrink_0()
                     .h(px(m.console_input_height))
+                    .min_h(px(centre * 2.))
+                    .max_h(gpui::relative(1. / 3.))
                     .relative()
                     .bg(theme.background_secondary)
                     .child(
@@ -593,11 +620,14 @@ impl DebugConsole {
         m: Metrics,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (code, runs) = self.code(&block.input, theme, cx);
-        let band = m.console_block_input;
+        let (code, runs) = self.code(block.input, block.language, theme, cx);
+        let band = m.console_block_input.max(line_height);
         let band_el = div()
             .flex_shrink_0()
-            .h(px(band))
+            .min_h(px(band))
+            .py(px((band - line_height) / 2.))
+            .pl(px(m.console_block_code_x))
+            .pr(px(m.console_pad_right))
             .relative()
             .rounded(px(m.console_block_radius))
             .bg(theme.background_secondary)
@@ -612,26 +642,15 @@ impl DebugConsole {
                         theme.text_tertiary,
                     )),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(m.console_block_code_x))
-                    .right(px(m.console_pad_right))
-                    .top(px((band - line_height) / 2.))
-                    .h(px(line_height))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(font_size))
-                    .child(StyledText::new(code).with_runs(runs)),
-            );
+            .text_size(px(font_size))
+            .child(StyledText::new(code).with_runs(runs));
         let rows: Vec<AnyElement> = block
             .rows
             .iter()
             .map(|row| match row {
                 BlockRow::Value { type_text, value } => div()
                     .min_h(px(m.console_block_row))
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .line_height(px(m.console_block_row))
                     .child(value_text(type_text.as_deref(), value, theme))
                     .into_any_element(),
@@ -662,9 +681,10 @@ impl DebugConsole {
                     .flex()
                     .justify_end()
                     .gap(px(m.console_block_meta_gap))
-                    .pr(px(m.console_block_meta_right))
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .pr(px(m
+                        .console_block_meta_right
+                        .max(m.scrollbar_thumb_hovered)))
+                    .map(|d| theme.ui_text(d))
                     .line_height(px(m.console_block_row))
                     .child(
                         div()
@@ -731,9 +751,9 @@ impl DebugConsole {
                 TuiRow::Rule => line
                     .child(skin::rule(cell, cols, theme.separator, m))
                     .into_any_element(),
-                TuiRow::Input(input) => {
+                TuiRow::Input(input, language) => {
                     // The runs are in the mono font, the grid's.
-                    let (code, runs) = self.code(&input, &theme, cx);
+                    let (code, runs) = self.code(input, language, &theme, cx);
                     line.w(cell.cols(cols))
                         .flex()
                         .bg(theme.background_secondary)
@@ -877,6 +897,7 @@ mod tests {
         Evaluation {
             input: input.into(),
             command: !input.starts_with('?'),
+            language: input.starts_with('?').then_some(Language::Rust),
             started: std::time::Instant::now(),
             elapsed: answer.as_ref().map(|_| std::time::Duration::from_millis(3)),
             answer,
@@ -941,9 +962,11 @@ mod tests {
             evaluation("bt", None),
         ];
         let items = console_items(&console, &evaluations);
+        assert_eq!(row_count(&items), tui_rows(&items).len());
         let block0 = Block {
             index: 0,
             input: "?total * 2".into(),
+            language: Some(Language::Rust),
             rows: vec![BlockRow::Value {
                 type_text: Some("{int} ".into()),
                 value: "28".into(),
@@ -953,6 +976,7 @@ mod tests {
         let block1 = Block {
             index: 1,
             input: "bt".into(),
+            language: None,
             rows: Vec::new(),
             elapsed: None,
         };
@@ -983,7 +1007,7 @@ mod tests {
             vec![
                 TuiRow::Line(ConsoleKind::Console, "Launching: /p".into()),
                 TuiRow::Rule,
-                TuiRow::Input("?total * 2".into()),
+                TuiRow::Input("?total * 2".into(), Some(Language::Rust)),
                 TuiRow::Answer(BlockRow::Value {
                     type_text: Some("{int} ".into()),
                     value: "28".into()

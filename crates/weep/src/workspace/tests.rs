@@ -168,7 +168,7 @@ impl Workspace {
                     line.saturating_sub(1) as usize,
                     column.saturating_sub(1) as usize,
                 );
-                if let Some(handle) = self.open_at(path, false, cx, |e, cx| e.goto(row, col, cx)) {
+                if let Some(handle) = self.open_at(path, cx, |e, cx| e.goto(row, col, cx)) {
                     self.focus_later(handle, cx);
                 }
             }

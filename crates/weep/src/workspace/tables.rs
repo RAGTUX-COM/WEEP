@@ -409,7 +409,7 @@ impl Workspace {
         let Some(file) = Self::table_kind(editor, cx) else {
             return;
         };
-        let view = cx.new(DataGrid::new);
+        let view = cx.new(|cx| DataGrid::for_file(!file, cx));
         let document = editor.read(cx).document.clone();
         let path = editor.read(cx).path(cx);
         if let Some(path) = &path {
@@ -993,12 +993,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_path(path.clone(), false, cx);
-        let Some(editor) = self
-            .active_editor()
-            .cloned()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-        else {
+        let Some(editor) = self.open_path(&path, cx) else {
             return;
         };
         self.set_table(&editor, true, window, cx);

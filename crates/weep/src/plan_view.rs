@@ -25,8 +25,8 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, uniform_list, AnyElement, App, ClipboardItem, Context, ElementId,
-    EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    ScrollStrategy, SharedString, UniformListScrollHandle, Window,
+    EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Render, ScrollStrategy,
+    SharedString, UniformListScrollHandle, Window,
 };
 use std::cell::Cell as Shared;
 use std::collections::HashSet;
@@ -176,7 +176,7 @@ impl PlanView {
         }
     }
 
-    fn menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn menu(&mut self, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         let mut entries = Vec::new();
         if !self.as_text() {
             if let Some(text) = self.copied() {
@@ -230,6 +230,15 @@ impl PlanView {
 }
 
 impl crate::list::ListKeys for PlanView {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        let m = cx.global::<Metrics>();
+        let row = if self.as_text() {
+            m.terminal_text(&cx.global::<AppSettings>().settings).1
+        } else {
+            m.tree_row_height
+        };
+        crate::list::uniform_page(&self.scroll, row, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         match self.as_text() {
             true => self.plan.raw.lines().count(),
@@ -271,7 +280,7 @@ impl crate::list::ListKeys for PlanView {
         }
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.shell.anchor.at(window.mouse_position());
+        let at = self.shell.anchor.menu(window.mouse_position());
         self.menu(at, cx);
     }
 }

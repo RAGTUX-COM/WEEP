@@ -120,8 +120,7 @@ pub fn in_code(spans: &[weep_syntax::Span], byte: usize) -> bool {
     if byte >= span.range.end {
         return true;
     }
-    let a = span.attribute;
-    !(a == "comment" || a.starts_with("comment.") || a == "string" || a.starts_with("string."))
+    crate::document::code_attribute(span.attribute)
 }
 
 /// The text quick evaluate sends for a selection: trimmed, `None` when
@@ -233,39 +232,6 @@ impl EditorView {
             let row_end = row_start + line.len();
             in_code(&doc.spans_of(row_start..row_end), byte).then_some((text, range))
         })
-    }
-
-    /// The char under a window position, `None` outside the text (as the
-    /// documentation popup's pointer finds it: the row, then a monospace
-    /// column).
-    pub fn eval_offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
-        let bounds = self.last_bounds;
-        if !bounds.contains(&position) {
-            return None;
-        }
-        let y = position.y - bounds.origin.y + self.scroll_y;
-        let d = self.map.row_at(y);
-        if self.map.is_gap(d) {
-            return None;
-        }
-        let (row, seg) = self.map.at(d);
-        if seg > 0 {
-            return None;
-        }
-        let x = position.x - bounds.origin.x - self.text_offset() - px(self.tm.gutter_width)
-            + self.scroll_x;
-        if x < px(0.) {
-            return None;
-        }
-        let col = self.column_under(row, x)?;
-        let doc = self.document.read(cx);
-        if row >= doc.buffer.line_count() {
-            return None;
-        }
-        if col >= doc.buffer.line(row).chars().count() {
-            return None;
-        }
-        Some(doc.buffer.line_to_char(row) + col)
     }
 
     /// A char's cell in window coordinates.
@@ -765,7 +731,7 @@ impl Render for QuickEvaluate {
             .max_w(width_cap)
             .flex()
             .flex_col()
-            .font_family(theme.mono_font.clone())
+            .font(gpui::font(theme.mono_font.clone()))
             .text_size(px(m.ui_font_size))
             .text_color(theme.popup_text)
             .rounded(px(m.popup_radius))
@@ -811,7 +777,7 @@ impl Render for QuickEvaluate {
                         .px(px(m.smart_popup_pad_x))
                         .border_t_1()
                         .border_color(theme.popup_separator)
-                        .font_family(theme.ui_font.clone())
+                        .font(theme.ui_font.clone())
                         .child(
                             div()
                                 .id("quick-evaluate-watch")

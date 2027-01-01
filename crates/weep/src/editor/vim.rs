@@ -21,6 +21,7 @@
 //! false and the view keeps no state.
 
 use super::{fill_cells, shape_glyph, EditorEvent, EditorView, Folded, Prepaint};
+use crate::list::Move;
 use crate::theme::metrics::EDITOR_OVERSCROLL_LINES;
 use crate::vim::{self as app, effects, Status};
 use gpui::{
@@ -419,11 +420,7 @@ impl EditorView {
         };
         let before = self.document.read(cx).buffer.version();
         let scroll_before = self.scroll_y;
-        let editable = {
-            let doc = self.document.read(cx);
-            doc.too_big().is_none() && !doc.is_read_only()
-        };
-        let outcome = if editable {
+        let outcome = if self.can_edit(cx) {
             let cursor = &mut self.cursor;
             let document = self.document.clone();
             let view = &mut hview;
@@ -561,11 +558,7 @@ impl EditorView {
         };
         let before = self.document.read(cx).buffer.version();
         let scroll_before = self.scroll_y;
-        let editable = {
-            let doc = self.document.read(cx);
-            doc.too_big().is_none() && !doc.is_read_only()
-        };
-        let outcome = if editable {
+        let outcome = if self.can_edit(cx) {
             let cursor = &mut self.cursor;
             let document = self.document.clone();
             let view = &mut state.view;
@@ -740,7 +733,7 @@ impl EditorView {
     /// down or up while it is open, else the popup opened as `completion`
     /// opens it.
     fn vim_complete(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if !self.complete_step(if forward { 1 } else { -1 }, cx) {
+        if !self.complete_step(if forward { Move::Down } else { Move::Up }, cx) {
             cx.emit(EditorEvent::Completion { explicit: true });
         }
     }
@@ -977,7 +970,7 @@ impl EditorView {
             None => weep_vim::CaretShape::Block,
         };
         // Still while the mouse drags: the bar is where the selection ends.
-        let held = self.dragging || self.carries_text();
+        let held = self.dragging.is_some() || self.carries_text();
         let blink = blink && !held;
         Some(match held_shape(shape, held) {
             weep_vim::CaretShape::Block => (CaretShape::Block, false),
@@ -1191,12 +1184,7 @@ pub(super) fn paint_jump_labels(
                 .filter(|(row, column, _)| *row == laid.row && laid.cols.contains(column))
             {
                 let at = column - laid.cols.start;
-                let x = |col: usize| {
-                    row_text_x
-                        + laid
-                            .shaped
-                            .x_for_index(laid.line.display_byte_for_char(col))
-                };
+                let x = |col| row_text_x + laid.x_for_index(laid.line.display_byte_for_char(col));
                 let (x0, x1) = (x(at), x(at + 1).max(x(at) + prepaint.space_width));
                 fill_cells(window, x0, x1, y, lh, theme.link);
                 let glyph = shape_glyph(

@@ -31,9 +31,9 @@
 //! Settings... and Quit WEEP (`app_menu` in `main.rs`).
 
 use crate::actions::*;
-use crate::layout::Layout;
+use crate::layout::{Layout, Recent};
+use crate::workspace::PanelCommand;
 use gpui::{App, Window};
-use std::path::PathBuf;
 
 /// Where Help › Documentation and Report Issue... go.
 pub const DOCUMENTATION_URL: &str = "https://weep.cc";
@@ -61,6 +61,7 @@ pub struct MenuState {
     pub can_redo: bool,
     /// Whether the focused editor soft-wraps; None without one.
     pub soft_wrap: Option<bool>,
+    pub panel_command: Option<PanelCommand>,
     /// Paste from History... has something to paste.
     pub paste_history: bool,
     /// The editor area is split (Unsplit), and in three or more (Unsplit
@@ -83,21 +84,27 @@ pub struct MenuState {
 pub struct GitState {
     /// The workspace is in a repository.
     pub repo: bool,
+    /// The active editor has a text file in this repository.
+    pub comparable_file: bool,
     /// The Git tool has something to push.
     pub can_push: bool,
     /// The repository has a remote.
     pub remote: bool,
 }
 
-/// A recent workspace: its name, its path as shown, its folder.
-#[derive(Clone, Debug)]
-pub struct Recent {
-    pub name: String,
-    pub path: String,
-    pub root: PathBuf,
-}
-
 impl MenuState {
+    pub fn maximize_editor(&self) -> Row {
+        let label = match self.panel_command {
+            Some(PanelCommand::Restore) => "Restore Panels",
+            _ => "Maximize Editor",
+        };
+        row(
+            label,
+            "weep/maximize-editor",
+            self.panel_command.is_some() || self.editor.is_none(),
+        )
+    }
+
     /// Rows that act in an editor are live.
     fn editor_rows(&self) -> bool {
         self.editor != Some(false)
@@ -106,7 +113,7 @@ impl MenuState {
 
 #[derive(Clone, Debug)]
 pub enum Row {
-    /// A row for a Fleet action id, under its label.
+    /// A row for an action id, under its label.
     Action {
         label: String,
         id: &'static str,
@@ -314,6 +321,7 @@ fn view(s: &MenuState) -> Vec<Row> {
         s.editor != Some(true),
     ));
     panels.extend(live(&["Hide All Panels=hide-all-panels"]));
+    panels.push(s.maximize_editor());
     rows.push(Row::Submenu("Side Panels", panels));
     rows.push(Row::Separator);
     let mut layout = given(&["Unsplit=unsplit"], s.split);
@@ -474,18 +482,17 @@ fn run(s: &MenuState) -> Vec<Row> {
 fn git(s: &MenuState) -> Vec<Row> {
     let g = s.git;
     let remote = g.repo && g.remote;
-    let mut current_file = vec![
+    let compare = g.repo && g.comparable_file && s.editor_rows();
+    let current_file = vec![
         row("File History", "git/file-history", g.repo),
         row(
             "Toggle Git Blame",
             "git/toggle-blame",
             g.repo && s.editor_rows(),
         ),
+        row("Compare with Branch...", "git/compare-with-branch", compare),
+        row("Compare with Commit...", "git/compare-with-commit", compare),
     ];
-    // Not in WEEP yet: Fleet's `git/compare-with-branch` and
-    // `git/compare-with-commit`.
-    current_file.push(Row::Off("Compare with Branch..."));
-    current_file.push(Row::Off("Compare with Commit..."));
     vec![
         row("Commit...", "git/commit/jump-to-tool", g.repo),
         row("Sync", "git/pull-and-push", remote),
@@ -627,8 +634,10 @@ mod tests {
             editor: Some(true),
             can_undo: true,
             soft_wrap: Some(false),
+            panel_command: Some(PanelCommand::Maximize),
             git: GitState {
                 repo: true,
+                comparable_file: true,
                 can_push: false,
                 remote: false,
             },
@@ -774,6 +783,7 @@ mod tests {
                 "  -",
                 "  [Hide Active Panel]",
                 "  Hide All Panels",
+                "  Maximize Editor",
                 "-",
                 "Layout ›",
                 "  [Unsplit]",
@@ -792,6 +802,15 @@ mod tests {
                 "Enable Soft Wraps in Current Editor",
             ]
         );
+    }
+
+    #[test]
+    fn maximize_changes_to_restore_and_is_disabled_without_panels() {
+        let mut state = editor_focused();
+        state.panel_command = Some(PanelCommand::Restore);
+        assert!(submenu(&state, "View").contains(&"  Restore Panels".to_string()));
+        state.panel_command = None;
+        assert!(submenu(&state, "View").contains(&"  [Maximize Editor]".to_string()));
     }
 
     #[test]
@@ -918,6 +937,7 @@ mod tests {
         let pushed = MenuState {
             git: GitState {
                 repo: true,
+                comparable_file: true,
                 can_push: true,
                 remote: true,
             },
@@ -926,6 +946,21 @@ mod tests {
         let git = submenu(&pushed, "Git");
         assert_eq!(git[1..5], ["Sync", "Push", "Pull", "Fetch"]);
         assert_eq!(git[12], "  Toggle Git Blame");
+    }
+
+    #[test]
+    fn compare_current_file_needs_an_editor_file_but_no_remote() {
+        let mut state = editor_focused();
+        let items = |state: &MenuState| submenu(state, "Git")[13..15].to_vec();
+        assert_eq!(
+            items(&state),
+            ["  Compare with Branch...", "  Compare with Commit..."]
+        );
+        state.git.comparable_file = false;
+        assert_eq!(items(&state), items(&files_focused()));
+        state.git.comparable_file = true;
+        state.git.repo = false;
+        assert_eq!(items(&state), items(&files_focused()));
     }
 
     /// Fleet's state (b): the rows that act in an editor grey, New Folder...

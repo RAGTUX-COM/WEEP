@@ -27,6 +27,22 @@ pub const PROMPT_ROW_HEIGHT: f32 = 24.;
 pub const PROMPT_FIELD_HEIGHT: f32 = 28.;
 pub const PROMPT_MAX_ROWS: usize = 10;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchStart {
+    Current(String),
+    Branch(String),
+    Commit { id: String, short_id: String },
+}
+
+impl BranchStart {
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Self::Current(name) | Self::Branch(name) => name,
+            Self::Commit { short_id, .. } => short_id,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PromptKind {
     /// A file name, created under `dir` and opened.
@@ -41,7 +57,7 @@ pub enum PromptKind {
     PasteHistory,
     /// A branch name, created from the branch `from` and checked out
     /// (`git/new-branch`; Fleet's "Create branch and checkout", branch-04).
-    NewBranch { from: String },
+    NewBranch { from: BranchStart },
     /// M10: the folder of a toolchain of `kind` to add ("Add Rust
     /// Toolchain..."; Fleet opens its file chooser, WEEP has none).
     ToolchainFolder { kind: &'static str },
@@ -107,10 +123,42 @@ const BRANCH_TITLE_GAP: f32 = 12.;
 const BRANCH_TEXT_X: f32 = 9.;
 const BRANCH_HINT_ROW: f32 = 32.;
 const BRANCH_FOOT: f32 = 12.;
-const BRANCH_ERROR_ROW: f32 = 16.;
-const BRANCH_ERROR_ICON: f32 = 12.;
-const BRANCH_ERROR_ICON_X: f32 = 2.;
-const BRANCH_ERROR_TEXT_GAP: f32 = 7.;
+const ERROR_ROW: f32 = 16.;
+const ERROR_ICON: f32 = 12.;
+const ERROR_ICON_X: f32 = 2.;
+const ERROR_TEXT_GAP: f32 = 7.;
+
+pub(crate) fn field_error(error: SharedString, theme: &Theme, z: f32) -> gpui::Div {
+    div()
+        .min_h(px(ERROR_ROW * z))
+        .flex_shrink_0()
+        .pl(px(ERROR_ICON_X * z))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .size(px(ERROR_ICON * z))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(theme.icon_red)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(9. * z))
+                .line_height(px(ERROR_ICON * z))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(gpui::white())
+                .child("!"),
+        )
+        .child(
+            div()
+                .ml(px(ERROR_TEXT_GAP * z))
+                .min_w_0()
+                .whitespace_normal()
+                .text_color(theme.text_primary)
+                .child(error),
+        )
+}
 
 impl PromptKind {
     fn title(&self) -> &'static str {
@@ -310,6 +358,17 @@ impl Prompt {
                 self.refresh_completions(cx);
                 cx.notify();
             }
+            InputEvent::Changed
+                if matches!(
+                    self.kind,
+                    PromptKind::Rename { .. }
+                        | PromptKind::NewFile { .. }
+                        | PromptKind::NewFolder { .. }
+                ) =>
+            {
+                self.error = None;
+                cx.notify();
+            }
             InputEvent::Tab { .. } if self.kind.path_base().is_some() => {
                 self.take_row(self.selected, false, cx)
             }
@@ -327,7 +386,7 @@ impl Prompt {
     fn hint(&self) -> Option<SharedString> {
         match &self.kind {
             PromptKind::NewBranch { from } => {
-                Some(format!("Branch will be created from '{from}'").into())
+                Some(format!("Branch will be created from '{}'", from.label()).into())
             }
             PromptKind::RunArguments { hint, .. } => Some(hint.clone()),
             _ => None,
@@ -449,8 +508,7 @@ impl Render for Prompt {
                 .border_1()
                 .border_color(theme.popup_border)
                 .bg(theme.popup_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .shadow(vec![BoxShadow {
                     color: theme.shadow_medium,
@@ -477,6 +535,7 @@ impl Render for Prompt {
                         .child(self.kind.title())
                 })
                 .children(self.input.clone().map(|input| {
+                    let invalid = error.is_some();
                     div()
                         .h(px(PROMPT_FIELD_HEIGHT * m.zoom))
                         .flex_shrink_0()
@@ -493,15 +552,27 @@ impl Render for Prompt {
                                     crate::theme::device_line(window, m.input_focus_border);
                                 d.relative()
                                     .border(border)
-                                    .border_color(theme.input_focus_border)
+                                    .border_color(if invalid {
+                                        theme.input_focus_border_error
+                                    } else {
+                                        theme.input_focus_border
+                                    })
                                     .child(crate::dialog::focus_ring(
                                         border,
                                         m.focus_outline,
                                         m.input_radius,
-                                        theme.input_focus_outline,
+                                        if invalid {
+                                            theme.input_focus_outline_error
+                                        } else {
+                                            theme.input_focus_outline
+                                        },
                                     ))
                             } else {
-                                d.border(px(1.)).border_color(theme.input_border)
+                                d.border(px(1.)).border_color(if invalid {
+                                    theme.input_border_error
+                                } else {
+                                    theme.input_border
+                                })
                             }
                         })
                         .child(div().flex_1().min_w_0().h_full().child(input))
@@ -518,37 +589,7 @@ impl Render for Prompt {
                 }))
                 .when(branch || error.is_some(), |d| match error {
                     None => d.child(div().h(px(BRANCH_FOOT * z)).flex_shrink_0()),
-                    // What is wrong with what was entered (the branch's
-                    // name, `open`'s path), Fleet's red circle before it.
-                    Some(error) => d.child(
-                        div()
-                            .h(px(BRANCH_ERROR_ROW * z))
-                            .flex_shrink_0()
-                            .pl(px(BRANCH_ERROR_ICON_X * z))
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .size(px(BRANCH_ERROR_ICON * z))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(theme.icon_red)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(9. * z))
-                                    .line_height(px(BRANCH_ERROR_ICON * z))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(gpui::white())
-                                    .child("!"),
-                            )
-                            .child(
-                                div()
-                                    .ml(px(BRANCH_ERROR_TEXT_GAP * z))
-                                    .text_color(theme.text_primary)
-                                    .child(error),
-                            ),
-                    ),
+                    Some(error) => d.child(field_error(error, &theme, z)),
                 })
                 .when(!self.items.is_empty(), |d| {
                     d.child(

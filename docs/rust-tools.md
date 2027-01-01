@@ -381,14 +381,12 @@ lane may have changed it a minute ago.
   - The gutter's columns are fields of `TextMetrics` (`run_icon_x`, `gutter_number_right`,
     `line_status_x`, `fold_chevron_x`, `breakpoint_hint_x`; the tui skin's are set in cells
     in `TextMetrics::on_grid`, `TUI_GUTTER_EXTRA` columns besides the digits). The run icon
-    sits at `run_icon_left()`, or after the numbers with `ff.runIconsAfterLineNumbers`. A
-    gutter mark and a coverage stripe each need a column in both layouts; the stripe can
-    share the line status's (`line_status_x`, the git hunk bar) only if the two never show
-    together, so it more likely sits beside it.
-  - Per-row gutter facts are gathered in prepaint into `LaidOutRow` (`run_icon: bool` is
-    the model) and painted in the Fleet branch around the line numbers and in `paint_tui`.
+    sits at `run_icon_x`. With `ff.runIconsAfterLineNumbers` the Fleet skin reserves a
+    column between the numbers and the fold chevron for it. Gutter marks use the
+    same column as Run. The coverage stripe sits to the right of the chevron.
+  - Prepaint chooses one `GutterIcon` per `LaidOutRow` for the Fleet skin and `paint_tui`.
     Clicks are resolved in the mouse-down handler by x against those columns (see how
-    `run_left` and `line_status_hit` are tested) and through `Hit`.
+    `in_run_column` and `line_status_hit`) and through `Hit`.
   - Run icon rows come from `Document::run_icon_rows()` once per frame; the marks'
     `gutter_marks()` allocates a moved copy, so read it once per frame too.
   - Text after a line's end has a precedent in the blame column and the inlay hints

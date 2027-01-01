@@ -15,6 +15,8 @@
 //! inset, the caret, the selection colour and the scroll-to-bottom button are
 //! estimates, marked in `theme.rs::metrics`.
 
+pub(crate) mod profiles;
+
 use crate::actions::{
     Find, GotoEverything, NextOccurrence, PrevOccurrence, SelectAllTerminal, TerminalClear,
     TerminalCopy, TerminalPaste,
@@ -1114,13 +1116,12 @@ impl TerminalView {
                 if let Some(terminal) = self.terminal.as_mut() {
                     terminal.close_search_selecting();
                 }
-                // Escape or the close box: the shell takes the keys again.
-                let handle = self.focus_handle.clone();
-                cx.defer(move |cx| {
-                    if let Some(window) = cx.active_window() {
+                if let Some(window) = self.window {
+                    let handle = self.focus_handle.clone();
+                    cx.defer(move |cx| {
                         let _ = window.update(cx, |_, window, cx| handle.focus(window, cx));
-                    }
-                });
+                    });
+                }
                 cx.notify();
             }
             FindBarEvent::Changed => cx.notify(),
@@ -2102,8 +2103,10 @@ fn find_bar_cover(
         - m.find_bar_detached_right
         - m.find_bar_detached_width
         - m.find_bar_cover_left;
-    let bar_bottom =
-        f32::from(bounds.top()) + m.find_bar_top + m.find_bar_height + m.find_bar_cover_bottom;
+    let bar_bottom = f32::from(bounds.top())
+        + m.find_bar_top
+        + crate::find::terminal_bar_height(bounds.size, m)
+        + m.find_bar_cover_bottom;
     cells_under(
         (f32::from(origin.x), f32::from(origin.y)),
         (f32::from(cell.0), f32::from(cell.1)),

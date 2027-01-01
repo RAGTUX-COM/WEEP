@@ -583,11 +583,13 @@ again. Written into run.json only when the user edits one.
 -coverprofile=<temporary file> -covermode=atomic -coverpkg=./... <the row's packages, pattern
 and flags>` (the user's own `-covermode` or `-coverpkg` kept), in the project's folder, under
 the same environment as a run; the profile (`mode:`, then `<import path>/<file>:<line>.<col>,<line>.<col>
-<statements> <count>`, read from Go 1.26.10's) converted in the gpui-free crate: a block's lines
-take its count, a block that every test binary wrote (`-coverpkg` makes each package's binary
-write every package's blocks) is added up, blocks of no statement are no code, and a line
-where one block ran and another never did (an `if`'s line whose body did not run) is partial;
-an import path maps to its file through the modules (`go.work`'s, else `go.mod`'s), a file of no
+<statements> <count>`) is read in the gpui-free crate. A block ends just before its final
+position. For example, Go 1.27.3 reports `6.3,7.1` for the missed return in the shapes
+test. Only line 6 gets a red stripe. Go 1.26.10 reported `5.20,7.3`, including both
+braces, so line 5 also had a missed block. A line with both a hit and a miss is partial.
+WEEP adds the counts of identical blocks from different test binaries and ignores empty
+ranges and blocks without statements. The table counts lines. The Go log counts statements.
+An import path maps to its file through the modules (`go.work`'s, else `go.mod`'s), a file of no
 module here is left out. Failing tests still give the lines that ran (the status line says the
 tests failed). **What hands it to the tool is the build tool's `Coverer`** (`COVERER`): the
 common Coverage tool finds coverage by a row's build tool, and Go's (`gomod`, rung 5) is the

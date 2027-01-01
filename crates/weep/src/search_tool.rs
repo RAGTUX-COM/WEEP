@@ -1,71 +1,65 @@
-//! The Search tool: `find-in-path` and `replace-in-path` in the panel, in
-//! Fleet's form (M10, the search-forms lane; `docs/fleet-probe.md`, "M10
-//! forms: search-forms"). One field, focused on opening, its placeholder
-//! "Search (Alt+Up for history)" in the UI face, Aa · W · .* inside; a
-//! chevron at its left opens a Replace field and "Replace All". Under it a
-//! row with the counter ("8 results in 1 file") and a sliders button whose
-//! menu holds "Filter: Scope, File Mask" (each adds its field: "In folder"
-//! with a folder button, "File mask: *.*") and "Group By: Folder". The
-//! results are a row per match under file rows with count badges; nothing
-//! typed says "Type a search query to find text in files", nothing found
-//! "Nothing found", centred in the space below. The panel tab's title
-//! becomes the query (`workspace`). Fleet's stored query has `text`,
-//! `caseSensitive`, `words`, `regex`, a `mask`, a `path`, a `limit` of 100
-//! and a `searchMode` (its local storage); the engine is `weep-search`'s
-//! `grep`, the tool's plain logic its `tool` module. The tool searches as
-//! the query changes, on a background thread, with the open documents'
-//! unsaved text in place of the disk's.
+//! Search panel and result navigation. Each tab owns its query, current
+//! occurrence and folded groups. Text Search can seed a new tab at the
+//! selected occurrence. Both views use `SearchRun` to scan open buffers
+//! and files on disk. Measurements and shortcuts are in `docs/fleet-probe.md`.
 
-use crate::actions::{GoToNextHistoryItem, GoToPrevHistoryItem, PopupDown, PopupUp};
+use crate::actions::{
+    GoToNextHistoryItem, GoToPrevHistoryItem, NextOccurrence, PopupCancel, PopupDown, PopupUp,
+    PrevOccurrence,
+};
 use crate::assets::{file_icon, icon};
 use crate::input::{InputEvent, TextInput};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
-use crate::theme::{metrics, Metrics, Theme};
+use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
-    canvas, deferred, div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, Div,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    PathPromptOptions, ScrollHandle, SharedString, Stateful, StyledText, Task, Window,
+    div, prelude::*, px, uniform_list, AnyElement, App, Context, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, HighlightStyle, PathPromptOptions, ScrollHandle,
+    SharedString, Stateful, UniformListScrollHandle, Window,
 };
-use std::cell::Cell as Shared;
-use std::collections::HashSet;
-use std::ops::Range;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
-use weep_search::{
-    counter, match_window, result_rows, FileMatches, GrepOptions, GrepQuery, QueryHistory,
-    ResultRow, Results,
-};
+use std::sync::Arc;
+use weep_search::{FileMatches, GrepOptions, GrepQuery, QueryHistory, ResultRow};
 
-/// Fleet's stored result limit.
-const RESULT_LIMIT: usize = 100;
-/// How long after the last keystroke the search starts (estimate).
-const DEBOUNCE_MS: u64 = 150;
+/// The panel starts at Fleet’s “1000+ results” (see `docs/fleet-probe.md`).
+const FIRST_PAGE: usize = 1_000;
+
+mod excerpt;
+mod filters;
+pub(crate) mod match_paths;
+mod run;
+mod tree;
+pub(crate) use run::SearchRun;
+pub(crate) use tree::{Location, OpenMatch, OpenMode, Tree};
+
+pub(crate) struct SearchSeed {
+    pub text: String,
+    pub options: GrepOptions,
+    pub replacement: Option<String>,
+    pub selected: Option<Location>,
+}
 
 /// Fleet's words (`search-tool-fleet-*`).
-const PLACEHOLDER: &str = "Search (Alt+Up for history)";
+pub(crate) fn query_placeholder(cx: &App) -> SharedString {
+    match crate::keymap::hint_for(cx, "go-to-prev-history-item") {
+        Some(key) => format!("Search ({key} for history)").into(),
+        None => "Search".into(),
+    }
+}
 const EMPTY_QUERY: &str = "Type a search query to find text in files";
 const NOTHING_FOUND: &str = "Nothing found";
 
 #[derive(Clone, Debug)]
-pub enum SearchToolEvent {
-    /// Open the file at the match: `range` is the byte range inside the line.
-    OpenMatch {
-        path: PathBuf,
-        row: usize,
-        range: Range<usize>,
-        split: bool,
-        /// Space on the row (Fleet's `select`): the match in the preview
-        /// tab, the focus left in the list (the keyboard probe, §2).
-        preview: bool,
-    },
+pub(crate) enum SearchToolEvent {
+    OpenMatch(OpenMatch),
     /// Replace every match of the current query in the listed files.
     ReplaceAll {
-        query: GrepQuery,
+        query: Box<GrepQuery>,
         replacement: String,
-        files: Vec<PathBuf>,
+        files: Arc<[FileMatches]>,
     },
 }
 
@@ -74,6 +68,7 @@ enum Toggle {
     Case,
     Word,
     Regex,
+    Context,
 }
 
 /// The sliders menu's check rows.
@@ -84,54 +79,52 @@ enum Filter {
     Folder,
 }
 
-/// Supplies the open documents' current text, by path.
-pub type Overrides = Rc<dyn Fn(&mut App) -> Vec<(PathBuf, String)>>;
+/// Snapshot the ropes on the UI thread. Only flatten documents the search reads.
+pub type Overrides = Rc<dyn Fn(&mut App) -> HashMap<PathBuf, weep_text::Rope>>;
 
 pub struct SearchTool {
     /// The stops besides the fields and the list (`focus_cycle.rs`): Aa,
     /// W, .*, Replace All, the options button.
-    toggle_focus: [FocusHandle; 3],
+    toggle_focus: [FocusHandle; 4],
     replace_all_focus: FocusHandle,
     sliders_focus: FocusHandle,
+    filter_focus: [FocusHandle; 3],
+    filter_scroll: ScrollHandle,
+    filter_return: Option<FocusHandle>,
+    more_focus: FocusHandle,
     root: PathBuf,
-    pub query: Entity<TextInput>,
-    pub replace: Entity<TextInput>,
+    query: Entity<TextInput>,
+    replace: Entity<TextInput>,
     /// "In folder": the path scope (Filter: Scope).
     scope: Entity<TextInput>,
     /// "File mask: *.*" (Filter: File Mask).
     mask: Entity<TextInput>,
-    pub replace_mode: bool,
+    replace_mode: bool,
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
     scope_on: bool,
     mask_on: bool,
-    group_by_folder: bool,
     menu_open: bool,
     history: QueryHistory,
-    results: Results,
-    /// Folded rows: a file's full path, a folder's path relative to the root
-    /// (empty for the root's row).
-    collapsed: HashSet<PathBuf>,
-    selected: Option<ResultRow>,
-    error: Option<String>,
-    searching: bool,
-    generation: u64,
-    pending: Option<Task<()>>,
+    run: SearchRun,
+    stale: bool,
+    edited: HashSet<PathBuf>,
+    limit: usize,
+    tree: Tree,
+    short_folders: Vec<Option<SharedString>>,
+    resume: Option<Location>,
     /// The open documents' current text, searched instead of the disk's.
     overrides: Overrides,
     focus_handle: FocusHandle,
-    scroll: ScrollHandle,
-    /// The results' width as last laid out, for how much of a line shows.
-    width: Rc<Shared<f32>>,
-    /// The tui skin's body in whole cells, as last laid out.
-    tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
+    fields_scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
+    size: Rc<std::cell::Cell<gpui::Size<gpui::Pixels>>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
     tui_bars: crate::skin::FrameBars,
     /// The tui skin's first shown result: the results scroll by whole rows (rule 6).
     tui_scroll: RowScroll,
-    /// A result row the tui skin brings into view when it next lays out.
-    tui_reveal: Option<usize>,
+    reveal_row: Option<usize>,
 }
 
 impl EventEmitter<SearchToolEvent> for SearchTool {}
@@ -143,15 +136,44 @@ impl Focusable for SearchTool {
 }
 
 impl SearchTool {
-    pub fn new(root: PathBuf, overrides: Overrides, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextInput::new(PLACEHOLDER, cx));
-        let replace = cx.new(|cx| TextInput::new("Replace", cx));
-        let scope = cx.new(|cx| TextInput::new("In folder", cx));
-        let mask = cx.new(|cx| TextInput::new("File mask: *.*", cx));
-        cx.subscribe(&query, Self::on_query_input).detach();
-        cx.subscribe(&replace, Self::on_replace_input).detach();
+    pub fn new(
+        root: PathBuf,
+        overrides: Overrides,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hint = query_placeholder(cx);
+        let mut field = |placeholder: SharedString| {
+            cx.new(|cx| {
+                let mut field = TextInput::new(placeholder, cx);
+                field.pass_tab = true;
+                field
+            })
+        };
+        let query = field(hint);
+        let scope = field("In folder".into());
+        let mask = field("File mask: *.*".into());
+        let replace = cx.new(|cx| {
+            let mut field = TextInput::new("Replace", cx).multiline();
+            field.pass_tab = true;
+            field
+        });
+        cx.subscribe_in(&query, window, Self::on_query_input)
+            .detach();
         cx.subscribe(&scope, Self::on_filter_input).detach();
         cx.subscribe(&mask, Self::on_filter_input).detach();
+        for field in [&query, &replace, &scope, &mask] {
+            cx.subscribe_in(field, window, |_, field, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Changed)
+                    && Skin::current(cx) == Skin::Fleet
+                    && field.read(cx).is_focused(window)
+                {
+                    crate::focus_cycle::request_reveal(&field.focus_handle(cx));
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         SearchTool {
             root,
             query,
@@ -164,61 +186,68 @@ impl SearchTool {
             regex: false,
             scope_on: false,
             mask_on: false,
-            group_by_folder: false,
             menu_open: false,
             history: QueryHistory::default(),
-            results: Results::default(),
-            collapsed: HashSet::new(),
-            selected: None,
-            error: None,
-            searching: false,
-            generation: 0,
-            pending: None,
+            run: SearchRun::default(),
+            stale: false,
+            edited: HashSet::new(),
+            limit: FIRST_PAGE,
+            tree: Tree::default(),
+            short_folders: Vec::new(),
+            resume: None,
             overrides,
             focus_handle: cx.focus_handle(),
-            toggle_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            toggle_focus: std::array::from_fn(|_| cx.focus_handle()),
             replace_all_focus: cx.focus_handle(),
             sliders_focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            width: Rc::default(),
-            tui_grid: Rc::default(),
+            filter_focus: std::array::from_fn(|_| cx.focus_handle()),
+            filter_scroll: ScrollHandle::new(),
+            filter_return: None,
+            more_focus: cx.focus_handle(),
+            fields_scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
+            size: Rc::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
-            tui_reveal: None,
+            reveal_row: None,
         }
     }
 
-    /// `find-in-path` / `replace-in-path`: seeds the query with `seed` (the
-    /// editor's one-line selection) and focuses the field.
-    pub fn show(
-        &mut self,
-        with_replace: bool,
-        seed: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.replace_mode = self.replace_mode || with_replace;
-        match seed.filter(|s| !s.is_empty() && !s.contains('\n')) {
-            Some(text) => self.query.update(cx, |q, cx| {
-                q.set_text(&text, cx);
-                q.select_all(cx);
-            }),
-            None => self.query.update(cx, |q, cx| q.select_all(cx)),
-        }
-        self.query.read(cx).focus_handle(cx).focus(window, cx);
-        self.schedule_search(cx);
-        cx.notify();
+    pub fn select_query(&self, cx: &mut Context<Self>) {
+        self.query.update(cx, |input, cx| input.select_all(cx));
     }
 
-    pub fn query_text(&self, cx: &App) -> String {
+    pub(crate) fn load(&mut self, seed: SearchSeed, cx: &mut Context<Self>) {
+        self.case_sensitive = seed.options.case_sensitive;
+        self.whole_word = seed.options.whole_word;
+        self.regex = seed.options.regex;
+        self.scope_on = !seed.options.path.is_empty();
+        self.mask_on = !seed.options.mask.is_empty();
+        self.replace_mode = seed.replacement.is_some();
+        self.query
+            .update(cx, |field, cx| field.set_text_at_end(&seed.text, cx));
+        self.scope.update(cx, |field, cx| {
+            field.set_text_at_end(&seed.options.path, cx)
+        });
+        self.mask.update(cx, |field, cx| {
+            field.set_text_at_end(&seed.options.mask, cx)
+        });
+        if let Some(text) = seed.replacement {
+            self.replace
+                .update(cx, |field, cx| field.set_text_at_end(&text, cx));
+        }
+        self.update_placeholder(cx);
+        self.resume = seed.selected;
+        self.start_search(false, cx);
+    }
+
+    fn query_text(&self, cx: &App) -> String {
         self.query.read(cx).text().to_string()
     }
 
-    /// The panel tab's title: the query once one is typed (Fleet's tab
-    /// shows it after a magnifier), else none.
-    pub fn tab_title(&self, cx: &App) -> Option<SharedString> {
-        let text = self.query_text(cx);
-        (!text.is_empty()).then(|| text.into())
+    pub fn tab_title<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        let text = self.query.read(cx).text();
+        (!text.is_empty()).then_some(text)
     }
 
     fn options(&self, cx: &App) -> GrepOptions {
@@ -239,126 +268,104 @@ impl SearchTool {
             },
             exclude: settings.files_exclude(),
             search_big_files: settings.ff_search_in_big_unindexed_files(),
-            limit: RESULT_LIMIT,
+            limit: self.limit,
+            context: if self.tree.layout.context { 2 } else { 0 },
         }
     }
 
-    fn current_query(&self, cx: &App) -> Result<GrepQuery, String> {
-        GrepQuery::new(&self.query_text(cx), self.options(cx))
+    fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        self.limit = FIRST_PAGE;
+        self.resume = None;
+        self.start_search(debounce, cx);
     }
 
-    /// Searches once the field has been quiet for `DEBOUNCE_MS`.
-    fn schedule_search(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
-        let generation = self.generation;
-        self.pending = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(DEBOUNCE_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
-                    this.search_now(cx);
-                }
-            });
-        }));
+    fn start_search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        self.stale = false;
+        self.edited.clear();
+        self.tree.rows.clear();
+        self.reveal_row = None;
+        self.run = SearchRun::start(
+            &self.root,
+            &self.overrides,
+            self.query_text(cx),
+            self.options(cx),
+            debounce,
+            cx,
+            Self::finish_search,
+        );
     }
 
-    /// Runs the search on the background executor; the results land here.
-    pub fn search_now(&mut self, cx: &mut Context<Self>) {
-        // A search of its own: one still running (or a debounced one still
-        // waiting) no longer lands.
-        self.generation += 1;
-        let query = match self.current_query(cx) {
-            Ok(q) => q,
-            Err(message) => {
-                self.results = Results::default();
-                self.error = (!message.is_empty()).then_some(message);
-                self.searching = false;
-                self.selected = None;
-                cx.notify();
+    fn finish_search(&mut self, run: SearchRun, cx: &mut Context<Self>) {
+        let refresh = !self.edited.is_empty();
+        let location = if refresh {
+            self.edited.clear();
+            self.tree.location(self.run.results.files())
+        } else {
+            let text = self.query_text(cx);
+            if run.error.is_none() && self.history.shown() != Some(text.as_str()) {
+                self.history.record(&text);
+            }
+            self.resume.take()
+        };
+        let open = self.run.finish(run, cx);
+        self.short_folders = match_paths::folders(&self.root, self.run.results.files());
+        self.tree
+            .rebuild(self.run.results.files(), &self.root, location);
+        if !refresh {
+            self.reveal(cx);
+        }
+        if let Some(split) = open {
+            self.open_hit(split, cx);
+        }
+    }
+
+    fn open_hit(&mut self, split: bool, cx: &mut Context<Self>) {
+        if self.tree.hit_number().is_none() {
+            if !self.tree.advance(self.run.results.files(), true) {
                 return;
             }
-        };
-        self.error = None;
-        self.searching = true;
-        let root = self.root.clone();
-        let overrides = (self.overrides)(cx);
-        let generation = self.generation;
-        let text = self.query_text(cx);
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move { Results::search(query, &root, &overrides) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                // A query searched goes into the history, unless Alt+Up put
-                // it in the field.
-                if this.history.shown() != Some(text.as_str()) {
-                    this.history.record(&text);
-                }
-                this.results = found;
-                this.searching = false;
-                this.selected = this.rows().first().cloned();
-                this.scroll.scroll_to_item(0);
-                this.tui_scroll.reset();
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+            self.reveal(cx);
+        }
+        self.open_row(OpenMode::confirm(split), cx);
     }
 
-    fn on_query_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
+    fn on_query_input(
+        &mut self,
+        field: &Entity<TextInput>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             InputEvent::Changed => {
                 self.history.stop();
-                self.schedule_search(cx);
+                self.search(true, cx);
             }
-            InputEvent::Submit { shift } => {
-                if self.results.is_empty() {
-                    self.generation += 1;
-                    self.search_now(cx);
-                } else {
-                    self.open_selected(*shift, cx);
-                }
+            InputEvent::Submit { shift } if self.run.searching() => {
+                self.run
+                    .open_when_ready(*shift, field.focus_handle(cx), window, cx, |this| {
+                        &mut this.run
+                    });
             }
-            InputEvent::Tab { shift } => self.defer_step(!*shift, cx),
-            InputEvent::Cancel => {}
+            InputEvent::Submit { .. } if self.run.results.is_empty() => self.search(false, cx),
+            InputEvent::Submit { shift } => self.open_hit(*shift, cx),
+            InputEvent::Cancel => self.run.cancel_open(),
+            InputEvent::Tab { .. } => {}
         }
     }
 
-    fn on_replace_input(
+    fn on_filter_input(
         &mut self,
         _: Entity<TextInput>,
         event: &InputEvent,
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Submit { .. } => self.replace_all(cx),
-            InputEvent::Tab { shift } => self.defer_step(!*shift, cx),
-            _ => {}
-        }
-    }
-
-    fn on_filter_input(
-        &mut self,
-        input: Entity<TextInput>,
-        event: &InputEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            InputEvent::Changed => self.schedule_search(cx),
+            InputEvent::Changed => self.search(true, cx),
             InputEvent::Submit { .. } => {
-                self.generation += 1;
-                self.search_now(cx);
+                self.search(false, cx);
             }
-            InputEvent::Tab { shift } => {
-                let _ = input;
-                self.defer_step(!*shift, cx)
-            }
-            InputEvent::Cancel => {}
+            InputEvent::Tab { .. } | InputEvent::Cancel => {}
         }
     }
 
@@ -368,10 +375,12 @@ impl SearchTool {
     fn focus_stops(&self, cx: &App) -> Vec<FocusHandle> {
         let field = |input: &Entity<TextInput>| input.read(cx).focus_handle(cx);
         let mut out = vec![field(&self.query)];
-        out.extend(self.toggle_focus.iter().cloned());
+        out.extend(self.toggle_focus[..3].iter().cloned());
         if self.replace_mode {
             out.push(field(&self.replace));
-            out.push(self.replace_all_focus.clone());
+            if self.can_replace_all() {
+                out.push(self.replace_all_focus.clone());
+            }
         }
         if self.scope_on {
             out.push(field(&self.scope));
@@ -379,24 +388,15 @@ impl SearchTool {
         if self.mask_on {
             out.push(field(&self.mask));
         }
+        if self.run.results.truncated() {
+            out.push(self.more_focus.clone());
+        }
+        out.push(self.toggle_focus[Toggle::Context as usize].clone());
         out.push(self.sliders_focus.clone());
-        if !self.rows().is_empty() {
+        if !self.tree.rows.is_empty() {
             out.push(self.focus_handle.clone());
         }
         out
-    }
-
-    /// Tab from a field: the next stop once the key's event is over.
-    fn defer_step(&self, forward: bool, cx: &mut Context<Self>) {
-        let this = cx.entity();
-        cx.defer(move |cx| {
-            if let Some(window) = cx.windows().first().copied() {
-                let _ = window.update(cx, |_, window, cx| {
-                    let stops = this.read(cx).focus_stops(cx);
-                    crate::focus_cycle::step(&stops, forward, window, cx);
-                });
-            }
-        });
     }
 
     fn focus_next(
@@ -426,9 +426,29 @@ impl SearchTool {
             Toggle::Case => self.case_sensitive = !self.case_sensitive,
             Toggle::Word => self.whole_word = !self.whole_word,
             Toggle::Regex => self.regex = !self.regex,
+            Toggle::Context => {
+                self.tree.layout.context = !self.tree.layout.context;
+                self.invalidate(cx);
+                cx.notify();
+                return;
+            }
         }
-        self.generation += 1;
-        self.search_now(cx);
+        self.update_placeholder(cx);
+        self.search(false, cx);
+    }
+
+    fn update_placeholder(&self, cx: &mut Context<Self>) {
+        let hint = match (self.case_sensitive, self.whole_word, self.regex) {
+            (false, false, false) => query_placeholder(cx),
+            (true, false, false) => "Match case".into(),
+            (false, true, false) => "Match words".into(),
+            (false, false, true) => "Use regex".into(),
+            (true, true, false) => "Match case and words".into(),
+            (true, false, true) => "Match case and regex".into(),
+            (false, true, true) => "Match words and regex".into(),
+            (true, true, true) => "Match case, words, and regex".into(),
+        };
+        self.query.update(cx, |q, cx| q.set_placeholder(hint, cx));
     }
 
     /// A check row of the sliders menu: the menu stays open, as Fleet's.
@@ -437,52 +457,24 @@ impl SearchTool {
             Filter::Scope => {
                 self.scope_on = !self.scope_on;
                 if !self.scope.read(cx).is_empty() {
-                    self.refresh(cx);
+                    self.search(false, cx);
                 }
             }
             Filter::Mask => {
                 self.mask_on = !self.mask_on;
                 if !self.mask.read(cx).is_empty() {
-                    self.refresh(cx);
+                    self.search(false, cx);
                 }
             }
             Filter::Folder => {
-                self.group_by_folder = !self.group_by_folder;
-                self.selected = self.rows().first().cloned();
+                let files = self.run.results.files();
+                self.tree.layout.grouped = !self.tree.layout.grouped;
+                self.tree
+                    .rebuild(files, &self.root, self.tree.location(files));
+                self.reveal(cx);
             }
         }
         cx.notify();
-    }
-
-    /// The folder button of "In folder": the platform's folder picker; a
-    /// folder inside the workspace is written relative to it.
-    fn pick_scope(&mut self, cx: &mut Context<Self>) {
-        let answer = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        let root = self.root.clone();
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = answer.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let text = path
-                .strip_prefix(&root)
-                .map(Path::to_path_buf)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let _ = this.update(cx, |this, cx| {
-                this.scope.update(cx, |s, cx| s.set_text_at_end(&text, cx));
-                this.refresh(cx);
-            });
-        })
-        .detach();
     }
 
     /// Alt+Up: the query before (Fleet's `go-to-prev-history-item`).
@@ -502,7 +494,7 @@ impl SearchTool {
 
     fn set_query(&mut self, text: &str, cx: &mut Context<Self>) {
         self.query.update(cx, |q, cx| q.set_text_at_end(text, cx));
-        self.schedule_search(cx);
+        self.search(true, cx);
         cx.notify();
     }
 
@@ -513,268 +505,384 @@ impl SearchTool {
         cx.notify();
     }
 
+    fn can_replace_all(&self) -> bool {
+        self.edited.is_empty() && self.run.results.can_replace_all()
+    }
+
     fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let Some((query, files)) = self.results.to_replace() else {
+        if !self.edited.is_empty() {
+            return;
+        }
+        let Some((query, files)) = self.run.results.to_replace() else {
             return;
         };
         cx.emit(SearchToolEvent::ReplaceAll {
-            query,
+            query: Box::new(query),
             replacement: self.replace.read(cx).text().to_string(),
             files,
         });
     }
 
-    /// After a replacement or a disk change: the same query again.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.query_text(cx).is_empty() {
-            self.generation += 1;
-            self.search_now(cx);
+    /// Coalesce edits until this tab renders. Keep the previous rows in
+    /// place while typing, but never offer to replace from a stale list.
+    pub fn file_edited(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.run.results.query().is_none() {
+            if !self.run.searching() {
+                return;
+            }
+            self.invalidate(cx);
+        } else {
+            self.run.cancel();
         }
-    }
-
-    fn rows(&self) -> Vec<ResultRow> {
-        result_rows(
-            self.results.files(),
-            &self.root,
-            self.group_by_folder,
-            &|p| self.collapsed.contains(p),
-        )
-    }
-
-    fn total_matches(&self) -> usize {
-        self.results.files().iter().map(FileMatches::count).sum()
-    }
-
-    /// The selected row's place among `rows`.
-    fn cursor(&self, rows: &[ResultRow]) -> Option<usize> {
-        let s = self.selected.as_ref()?;
-        rows.iter().position(|r| r == s)
-    }
-
-    fn set_cursor(&mut self, rows: &[ResultRow], ix: usize, cx: &mut Context<Self>) {
-        let Some(row) = rows.get(ix) else {
-            return;
-        };
-        self.selected = Some(row.clone());
-        self.scroll.scroll_to_item(ix);
-        self.tui_reveal = Some(ix);
+        self.edited.insert(path.to_owned());
         cx.notify();
     }
 
-    /// Up and Down from the fields too (the tool's since M3), by the
-    /// lists' one stepping (`list.rs`).
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let rows = self.rows();
-        let mv = if delta < 0 {
-            crate::list::Move::Up
-        } else {
-            crate::list::Move::Down
-        };
-        if let Some(to) = crate::list::step(self.cursor(&rows), rows.len(), mv, 1) {
-            self.set_cursor(&rows, to, cx);
+    /// Inactive tabs should not scan the workspace on every file change.
+    pub fn invalidate(&mut self, cx: &mut Context<Self>) {
+        if self.stale || self.query.read(cx).text().is_empty() {
+            return;
+        }
+        if self.run.results.query().is_some() {
+            self.resume = self.tree.location(self.run.results.files());
+        }
+        self.run = SearchRun::default();
+        self.tree.rows.clear();
+        self.stale = true;
+        self.edited.clear();
+        cx.notify();
+    }
+
+    fn show_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run.results.truncated() {
+            self.limit = self.limit.saturating_mul(5);
+            if self.more_focus.is_focused(window) {
+                self.focus_handle.focus(window, cx);
+            }
+            self.invalidate(cx);
         }
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-1, cx);
-    }
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(1, cx);
-    }
-
-    fn activate(&mut self, row: ResultRow, split: bool, cx: &mut Context<Self>) {
-        self.selected = Some(row);
-        self.open_selected(split, cx);
-    }
-
-    /// The results as the shared rows draw them; a click activates a row.
-    fn result_list(&self, focused: bool, cx: &Context<Self>) -> ResultList<'_> {
+    fn more_button(&self, theme: &Theme, cx: &Context<Self>) -> Stateful<Div> {
         let entity = cx.entity();
+        let press = entity.clone();
+        crate::focus_cycle::stop(
+            div()
+                .id("search-more")
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .text_color(theme.link)
+                .hover(|s| s.underline())
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |this, cx| this.show_more(window, cx))
+                })
+                .tooltip(Tooltip::text(
+                    "Show more results. Replace All needs the full list.",
+                )),
+            &self.more_focus,
+            move |window, cx| press.update(cx, |this, cx| this.show_more(window, cx)),
+        )
+    }
+
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        self.reveal_row = self.tree.cursor();
+        cx.notify();
+    }
+
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        self.reveal(cx);
+        if let Some(target) = self
+            .tree
+            .target(self.run.results.files(), OpenMode::Preview)
+        {
+            cx.emit(SearchToolEvent::OpenMatch(target));
+        }
+    }
+
+    fn occurrence(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.tree.advance(self.run.results.files(), forward) {
+            self.preview(cx);
+        }
+    }
+
+    fn body(&self, cx: &mut Context<Self>) -> Div {
+        let size = self.size.clone();
+        let measure = gpui::canvas(
+            move |bounds, window, _| {
+                if size.replace(bounds.size) != bounds.size {
+                    skin::redraw(window);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        crate::list::keys(div(), cx)
+            .relative()
+            .child(measure)
+            .key_context(crate::list::context("SearchTool"))
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
+            .on_action(cx.listener(|this, _: &PopupUp, _, cx| this.occurrence(false, cx)))
+            .on_action(cx.listener(|this, _: &PopupDown, _, cx| this.occurrence(true, cx)))
+            .on_action(cx.listener(|this, _: &NextOccurrence, _, cx| this.occurrence(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevOccurrence, _, cx| this.occurrence(false, cx)))
+            .on_action(cx.listener(|this, _: &PopupCancel, window, cx| {
+                this.menu_open = false;
+                this.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(Self::history_prev))
+            .on_action(cx.listener(Self::history_next))
+            .size_full()
+    }
+
+    fn result_list(&self, focused: bool, entity: Entity<Self>, cx: &App) -> ResultList<'_> {
         ResultList {
             id: "search-row",
             root: &self.root,
-            files: self.results.files(),
-            collapsed: &self.collapsed,
-            selected: self.selected.as_ref(),
+            files: self.run.results.files(),
+            short_folders: &self.short_folders,
+            collapsed: &self.tree.collapsed,
+            selected: self.tree.selected(),
+            occurrence: self.tree.occurrence,
+            tab_size: cx.global::<AppSettings>().settings.editor_tab_size(),
             focused,
-            width: self.width.get(),
-            on_click: Rc::new(move |row, split, cx| {
-                entity.update(cx, |this, cx| this.activate(row, split, cx))
+            on_click: Rc::new(move |row, occurrence, event, window, cx| {
+                entity.update(cx, |this, cx| {
+                    let Some(ix) = this.tree.rows.iter().position(|r| *r == row) else {
+                        return;
+                    };
+                    this.tree.select(ix);
+                    this.tree.occurrence = occurrence;
+                    this.focus_handle.focus(window, cx);
+                    this.reveal(cx);
+                    this.open_row(OpenMode::click(event), cx);
+                })
             }),
         }
     }
 
-    fn open_selected(&mut self, split: bool, cx: &mut Context<Self>) {
-        self.open_row(split, false, cx);
-    }
-
-    /// The selected match opened (`preview`: in the preview tab, the focus
-    /// staying here), or a header folded.
-    fn open_row(&mut self, split: bool, preview: bool, cx: &mut Context<Self>) {
-        let Some(row) = self.selected.clone() else {
-            return;
-        };
-        match row {
-            ResultRow::Match {
-                file, line, range, ..
-            } => {
-                let file = &self.results.files()[file];
-                let line = &file.lines[line];
-                cx.emit(SearchToolEvent::OpenMatch {
-                    path: file.path.clone(),
-                    row: line.row,
-                    range: line.ranges.get(range).cloned().unwrap_or(0..0),
-                    split,
-                    preview,
-                });
-            }
-            header => {
-                if let Some(key) = fold_key(self.results.files(), &header) {
-                    if !self.collapsed.remove(&key) {
-                        self.collapsed.insert(key);
-                    }
-                }
-                cx.notify();
-            }
+    fn open_row(&mut self, mode: OpenMode, cx: &mut Context<Self>) {
+        let files = self.run.results.files();
+        if let Some(target) = self.tree.activate(files, &self.root, mode) {
+            cx.emit(SearchToolEvent::OpenMatch(target));
+        } else {
+            self.reveal(cx);
         }
     }
 
-    /// The counter: an error, or Fleet's count once a query is typed.
+    /// The results counter or a search error.
     fn counter(&self, theme: &Theme, cx: &App) -> (SharedString, gpui::Hsla) {
-        if let Some(err) = &self.error {
+        if let Some(err) = &self.run.error {
             return (err.clone().into(), theme.text_dangerous);
         }
-        if self.query_text(cx).is_empty() {
+        if self.query.read(cx).is_empty() {
             return ("".into(), theme.line_number);
         }
-        let text = counter(self.total_matches(), self.results.files().len());
+        if self.run.searching() && self.edited.is_empty() {
+            return ("Searching…".into(), theme.line_number);
+        }
+        let text = self.numbered(self.run.results.counter());
         // The counter's ink is `#7C7D7F` on the island: the alpha of
         // `editor.lineNumber.default` (M10 forms).
-        (text.into(), theme.line_number)
+        (text, theme.line_number)
+    }
+
+    fn numbered(&self, total: String) -> SharedString {
+        match self.tree.hit_number() {
+            Some(n) => format!("{n}/{total}").into(),
+            None => total.into(),
+        }
+    }
+
+    fn counter_row(&self, theme: &Theme, m: &Metrics, window: &Window, cx: &Context<Self>) -> Div {
+        let (counter, color) = self.counter(theme, cx);
+        let results = &self.run.results;
+        let width = |s: &str| theme.ui_text_width(s, window).ceil();
+        let buttons = m.search_tool_button_width + m.tree_icon_gap + m.search_sliders_button;
+        let mut room = f32::from(self.size.get().width) - 2. * m.panel_pad_x - buttons;
+        let full = width(&counter);
+        let more = results.truncated().then(|| {
+            room -= 2. * m.panel_pad_x;
+            let label = if full + width("Show more") <= room {
+                "Show more"
+            } else {
+                "More"
+            };
+            room -= width(label);
+            crate::focus_cycle::ring(
+                self.more_button(theme, cx)
+                    .px(px(m.panel_pad_x))
+                    .child(label),
+                self.more_focus.is_focused(window),
+                m.button_radius,
+                theme,
+                m,
+            )
+        });
+        let text = if full > room && !results.is_empty() {
+            let plus = if results.truncated() { "+" } else { "" };
+            self.numbered(format!("{}{plus}", results.count()))
+        } else {
+            counter.clone()
+        };
+        div()
+            .mt(px(m.search_counter_top - m.search_field_gap))
+            .flex_shrink_0()
+            .h(px(m.search_counter_row))
+            .pl(px(m.panel_pad_x - m.search_tool_chevron_x))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("search-counter")
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(color)
+                    .overflow_hidden()
+                    .when(full > room, |d| d.tooltip(Tooltip::text(counter)))
+                    .child(crate::label::fitted(text)),
+            )
+            .children(more)
     }
 
     /// The empty state's words, when there is no result to list.
     fn empty_text(&self, cx: &App) -> Option<&'static str> {
-        if self.error.is_some() || !self.results.is_empty() {
+        if self.run.error.is_some() || !self.run.results.is_empty() {
             return None;
         }
-        if self.query_text(cx).is_empty() {
+        if self.query.read(cx).is_empty() {
             Some(EMPTY_QUERY)
-        } else if self.searching {
+        } else if self.run.searching() {
             None
         } else {
             Some(NOTHING_FOUND)
         }
     }
-
-    /// The sliders menu (`search-tool-fleet-sliders-*`): two groups under
-    /// their headers, a check before each row that is on.
-    fn render_menu(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> AnyElement {
-        let entity = cx.entity();
-        let header = |text: &'static str| {
-            div()
-                .h(px(m.search_menu_header))
-                .pl(px(m.menu_row_pad_x))
-                .flex()
-                .items_center()
-                .text_color(theme.text_secondary)
-                .child(text)
-        };
-        let row = |id: &'static str, label: &'static str, on: bool, which: Filter| {
-            let entity = entity.clone();
-            div()
-                .id(id)
-                .relative()
-                .h(px(m.menu_row_height))
-                .flex()
-                .items_center()
-                .rounded(px(m.tree_row_radius))
-                .cursor_pointer()
-                .text_color(theme.popup_text)
-                .hover(|s| s.bg(theme.list_bg_focused))
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| this.toggle_filter(which, cx))
-                })
-                .when(on, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(px(m.search_menu_check_x - m.panel_pad_x))
-                            .top_0()
-                            .bottom_0()
-                            .flex()
-                            .items_center()
-                            .child(icon("weep/check", m.icon_size, theme.icon_primary)),
-                    )
-                })
-                .child(
-                    div()
-                        .pl(px(m.search_menu_label_x - m.panel_pad_x))
-                        .child(label),
-                )
-        };
-        let dismiss = entity.clone();
-        deferred(
-            div()
-                .id("search-sliders-menu")
-                .occlude()
-                .absolute()
-                .top_0()
-                .left(px(m.search_sliders_button + m.search_menu_gap))
-                .w(px(m.search_menu_width))
-                .p(px(m.panel_pad_x))
-                .flex()
-                .flex_col()
-                .rounded(px(m.popup_radius))
-                .border_1()
-                .border_color(theme.popup_border)
-                .bg(theme.popup_bg)
-                .shadow(vec![BoxShadow {
-                    color: theme.shadow_medium,
-                    offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                    blur_radius: px(m.popup_shadow_blur),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default()
-                })
-                .on_mouse_down_out(move |_, _, cx| {
-                    dismiss.update(cx, |this, cx| {
-                        this.menu_open = false;
-                        cx.notify();
-                    })
-                })
-                .child(header("Filter"))
-                .child(row(
-                    "search-filter-scope",
-                    "Scope",
-                    self.scope_on,
-                    Filter::Scope,
-                ))
-                .child(row(
-                    "search-filter-mask",
-                    "File Mask",
-                    self.mask_on,
-                    Filter::Mask,
-                ))
-                .child(header("Group By"))
-                .child(row(
-                    "search-group-folder",
-                    "Folder",
-                    self.group_by_folder,
-                    Filter::Folder,
-                )),
-        )
-        .with_priority(1)
-        .into_any_element()
-    }
 }
 
-/// A 20 px toggle button, as the find bar's, holding a 16 px glyph: Fleet's
-/// Aa, W and .* are drawings on the icon grid with 1 px strokes, not text
-/// (the A 9 wide where Inter's is 8 at the same height; seventeenth pass),
-/// hence WEEP's own `weep/match-case`, `weep/whole-word` and `weep/regex`.
+pub(crate) fn mask_field(field: &Entity<TextInput>) -> Stateful<Div> {
+    div()
+        .id("search-mask-field")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .tooltip(Tooltip::with_detail(
+            "File mask",
+            "*.js, !*.test.js, !tests/**",
+        ))
+        .child(field.clone())
+}
+
+pub(crate) fn folder_button(
+    root: &Path,
+    field: &Entity<TextInput>,
+    theme: &Theme,
+    m: &Metrics,
+) -> Stateful<Div> {
+    let root = root.to_path_buf();
+    let field = field.downgrade();
+    toggle_box("search-scope-pick", m)
+        .hover(|s| s.bg(theme.ghost_hovered))
+        .tooltip(Tooltip::text("Choose Folder"))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
+        .on_click(move |_, _, cx| {
+            let answer = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            });
+            let root = root.clone();
+            let field = field.clone();
+            cx.spawn(async move |cx| {
+                let Ok(Ok(Some(paths))) = answer.await else {
+                    return;
+                };
+                let Some(path) = paths.first() else {
+                    return;
+                };
+                let text = weep_search::scope_text(&root, path)
+                    .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+                let _ = field.update(cx, |input, cx| {
+                    input.set_text_at_end(&text, cx);
+                    cx.emit(InputEvent::Changed);
+                });
+            })
+            .detach();
+        })
+        .child(icon("weep/folder-outline", m.icon_size, theme.icon_primary))
+}
+
+pub(crate) fn search_toggle(
+    id: &'static str,
+    glyph: &'static str,
+    hint: &'static str,
+    on: bool,
+    focused: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> Stateful<Div> {
+    let fill = div()
+        .id("fill")
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(m.input_radius));
+    let fill = if on {
+        fill.bg(theme.ghost_on_bg)
+            .group_hover(id, |s| s.bg(theme.ghost_on_hovered))
+            .group_active(id, |s| s.bg(theme.ghost_on_pressed))
+            .child(icon(glyph, m.icon_size, theme.ghost_on_text))
+    } else {
+        fill.group_hover(id, |s| s.bg(theme.ghost_hovered))
+            .group_active(id, |s| s.bg(theme.ghost_pressed))
+            .child(
+                icon(glyph, m.icon_size, theme.ghost_text)
+                    .group_hover(id, |s| s.text_color(theme.ghost_text_hovered)),
+            )
+    };
+    toggle_box(id, m)
+        .w(px(m.search_tool_button_width))
+        .tooltip(Tooltip::text(hint))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
+        .child(crate::focus_cycle::ring(
+            fill,
+            focused,
+            m.input_radius,
+            theme,
+            m,
+        ))
+}
+
+fn toggle_box(id: &'static str, m: &Metrics) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(m.find_bar_toggle))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(m.button_radius))
+        .cursor_pointer()
+        .group(id)
+}
+
+/// The bordered toggles in Find and Keymap. The Search panel and popup
+/// use `search_toggle` and fit their fills to the inside of the field.
 pub fn toggle_button(
     id: &'static str,
     glyph: &'static str,
@@ -787,18 +895,8 @@ pub fn toggle_button(
     } else {
         (theme.toggle_off_text, theme.toggle_off_text_hovered)
     };
-    div()
-        .id(id)
-        .w(px(m.find_bar_toggle))
-        .h(px(m.find_bar_toggle))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(m.button_radius))
-        .cursor_pointer()
+    toggle_box(id, m)
         .border_1()
-        .group(id)
         .map(|d| {
             if on {
                 d.bg(theme.toggle_on_bg)
@@ -814,9 +912,27 @@ pub fn toggle_button(
         .child(icon(glyph, m.icon_size, color).group_hover(id, move |s| s.text_color(hovered)))
 }
 
-/// A field's frame with the focus ring (batch 5's find field).
+impl crate::theme::QueryButtons {
+    pub(crate) fn row(&self, buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+        div()
+            .flex()
+            .h_full()
+            .flex_shrink_0()
+            .gap(px(self.gap))
+            .children(buttons.into_iter().map(|button| {
+                button
+                    .h_full()
+                    .w(px(self.width))
+                    .p(px(self.inset))
+                    .pl(px(self.leading))
+            }))
+    }
+}
+
 pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div {
+    let border = m.search_border(focused, window);
     div()
+        .border(border)
         .h(px(m.search_field_height))
         .flex_1()
         .min_w_0()
@@ -828,57 +944,76 @@ pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div 
         .bg(theme.input_bg)
         .map(|d| {
             if focused {
-                // The ring as a border outside the field's (a 0-blur shadow
-                // paints nothing under wgpu, M10 pass); the field stays clear.
-                let border = crate::theme::device_line(window, m.input_focus_border);
-                d.relative()
-                    .border(border)
-                    .border_color(theme.input_focus_border)
-                    .child(crate::dialog::focus_ring(
+                d.relative().border_color(theme.input_focus_border).child(
+                    crate::dialog::focus_ring(
                         border,
                         m.focus_outline,
                         m.input_radius,
                         theme.input_focus_outline,
-                    ))
+                    ),
+                )
             } else {
-                d.border(px(1.)).border_color(theme.input_border)
+                d.border_color(theme.input_border)
             }
         })
 }
 
 impl Render for SearchTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.stale {
+            self.start_search(!self.edited.is_empty(), cx);
+        } else if !self.edited.is_empty() && !self.run.searching() {
+            self.run.refresh(
+                &self.root,
+                &self.overrides,
+                &self.edited,
+                cx,
+                Self::finish_search,
+            );
+        }
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_search(window, cx);
         let entity = cx.entity();
-        let focused = |input: &Entity<TextInput>| input.read(cx).is_focused(window);
-        let (query_focused, replace_focused, scope_focused, mask_focused) = (
-            focused(&self.query),
-            focused(&self.replace),
-            focused(&self.scope),
-            focused(&self.mask),
-        );
+        // Keyed state resets when the tab leaves the panel. Returning to
+        // it must reveal the query even if the window was inactive.
+        let last =
+            window.use_keyed_state("search-field-focus", cx, |_, _| std::cell::Cell::new(None));
+        let last = last.read(cx);
+        let previous = last.take();
+        let input_frame = |input: &Entity<TextInput>, buttons: &[FocusHandle]| {
+            let focused = input.read(cx).is_focused(window);
+            if focused {
+                let id = Some(input.entity_id());
+                last.set(id);
+                if previous != id {
+                    crate::focus_cycle::request_reveal(&input.focus_handle(cx));
+                }
+            }
+            let margin = m.search_border(focused, window) + px(m.focus_outline);
+            let handle = buttons
+                .iter()
+                .find(|h| h.is_focused(window))
+                .cloned()
+                .unwrap_or_else(|| input.focus_handle(cx));
+            frame(focused, window, &theme, &m)
+                .relative()
+                .child(crate::focus_cycle::reveal_with_margin(&handle, margin))
+        };
         let toggle_focus = self.toggle_focus.clone();
-        let toggle = |id, label, on, which: Toggle| {
+        let focused = self.query.read(cx).is_focused(window);
+        let buttons = m.query_buttons(m.search_query_height, m.search_border(focused, window));
+        let toggle = |id, glyph, hint, on, which: Toggle| {
             let entity = entity.clone();
             let press = entity.clone();
             let handle = &toggle_focus[which as usize];
-            crate::focus_cycle::ring(
-                crate::focus_cycle::stop(
-                    toggle_button(id, label, on, &theme, &m).on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| this.toggle(which, cx))
-                    }),
-                    handle,
-                    move |_, cx| press.update(cx, |this, cx| this.toggle(which, cx)),
-                ),
-                handle.is_focused(window),
-                m.button_radius,
-                &theme,
-                &m,
-            )
+            let button = search_toggle(id, glyph, hint, on, handle.is_focused(window), &theme, &m)
+                .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)));
+            crate::focus_cycle::stop(button, handle, move |_, cx| {
+                press.update(cx, |this, cx| this.toggle(which, cx))
+            })
         };
         let chevron = {
             let entity = entity.clone();
@@ -887,7 +1022,8 @@ impl Render for SearchTool {
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                     window.prevent_default()
                 })
-                .size(px(m.search_tool_chevron_box))
+                .w(px(m.search_tool_button_width))
+                .h(px(m.find_bar_toggle))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -918,38 +1054,49 @@ impl Render for SearchTool {
                     .children(lead),
             )
         };
-        let query_row = field_row(Some(chevron.into_any_element())).child(
-            frame(query_focused, window, &theme, &m)
-                .h(px(m.search_query_height))
-                .child(div().flex_1().min_w_0().h_full().child(self.query.clone()))
-                .child(div().w(px(m.find_bar_separator_gap_left)).flex_shrink_0())
-                .child(toggle(
-                    "search-case",
-                    "weep/match-case",
-                    self.case_sensitive,
-                    Toggle::Case,
-                ))
-                .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                .child(toggle(
-                    "search-word",
-                    "weep/whole-word",
-                    self.whole_word,
-                    Toggle::Word,
-                ))
-                .child(div().w(px(m.find_bar_toggle_gap)).flex_shrink_0())
-                .child(toggle(
-                    "search-regex",
-                    "weep/regex",
-                    self.regex,
-                    Toggle::Regex,
-                )),
-        );
+        let query_row = field_row(Some(chevron.into_any_element()))
+            .flex_shrink_0()
+            .child(
+                input_frame(&self.query, &self.toggle_focus[..3])
+                    .h(px(m.search_query_height))
+                    .pr(px(0.))
+                    .child(div().flex_1().min_w_0().h_full().child(self.query.clone()))
+                    .child(div().w(px(m.find_bar_separator_gap_left)).flex_shrink_0())
+                    .child(buttons.row([
+                        toggle(
+                            "search-case",
+                            "weep/match-case",
+                            "Match Case",
+                            self.case_sensitive,
+                            Toggle::Case,
+                        ),
+                        toggle(
+                            "search-word",
+                            "weep/whole-word",
+                            "Match Words",
+                            self.whole_word,
+                            Toggle::Word,
+                        ),
+                        toggle(
+                            "search-regex",
+                            "weep/regex",
+                            "Use Regex",
+                            self.regex,
+                            Toggle::Regex,
+                        ),
+                    ])),
+            );
         let replace_row = self.replace_mode.then(|| {
             let all = entity.clone();
+            let extra = self.replace.read(cx).visible_lines() - 1;
+            let height =
+                m.search_query_height + extra as f32 * crate::input::multiline_line_height(&m);
             field_row(None)
+                .h(px(height))
+                .min_h(px(m.search_query_height))
                 .child(
-                    frame(replace_focused, window, &theme, &m)
-                        .h(px(m.search_query_height))
+                    input_frame(&self.replace, std::slice::from_ref(&self.replace_all_focus))
+                        .h_full()
                         .child(
                             div()
                                 .flex_1()
@@ -960,193 +1107,163 @@ impl Render for SearchTool {
                 )
                 .child(div().w(px(m.search_replace_all_gap)).flex_shrink_0())
                 .child({
-                    let press = all.clone();
-                    crate::focus_cycle::stop(
-                        crate::dialog::button(
+                    if !self.can_replace_all() {
+                        crate::dialog::disabled_button(
                             "search-replace-all",
                             "Replace All".into(),
-                            crate::dialog::ButtonKind::Secondary,
-                            self.replace_all_focus.is_focused(window),
                             &theme,
                             &m,
                         )
                         .px(px(m.search_replace_all_pad_x))
-                        .on_click(move |_, _, cx| all.update(cx, |this, cx| this.replace_all(cx))),
-                        &self.replace_all_focus,
-                        move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
-                    )
+                        .when(self.run.results.truncated(), |d| {
+                            d.tooltip(Tooltip::text("Show all results before replacing"))
+                        })
+                    } else {
+                        let press = all.clone();
+                        crate::focus_cycle::stop(
+                            crate::dialog::button(
+                                "search-replace-all",
+                                "Replace All".into(),
+                                crate::dialog::ButtonKind::Secondary,
+                                self.replace_all_focus.is_focused(window),
+                                &theme,
+                                &m,
+                            )
+                            .px(px(m.search_replace_all_pad_x))
+                            .on_click(move |_, _, cx| {
+                                all.update(cx, |this, cx| this.replace_all(cx))
+                            }),
+                            &self.replace_all_focus,
+                            move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
+                        )
+                    }
                 })
         });
         let scope_row = self.scope_on.then(|| {
-            let pick = entity.clone();
-            field_row(None).child(
-                frame(scope_focused, window, &theme, &m)
+            field_row(None).flex_shrink_0().child(
+                input_frame(&self.scope, &[])
                     .h(px(m.search_filter_height))
                     .child(div().flex_1().min_w_0().h_full().child(self.scope.clone()))
-                    .child(
-                        div()
-                            .id("search-scope-pick")
-                            .size(px(m.find_bar_toggle))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(m.button_radius))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.ghost_hovered))
-                            .on_click(move |_, _, cx| {
-                                pick.update(cx, |this, cx| this.pick_scope(cx))
-                            })
-                            .child(icon("weep/folder-outline", m.icon_size, theme.icon_primary)),
-                    ),
+                    .child(folder_button(&self.root, &self.scope, &theme, &m)),
             )
         });
         let mask_row = self.mask_on.then(|| {
-            field_row(None).child(
-                frame(mask_focused, window, &theme, &m)
+            field_row(None).flex_shrink_0().child(
+                input_frame(&self.mask, &[])
                     .h(px(m.search_filter_height))
-                    .child(div().flex_1().min_w_0().h_full().child(self.mask.clone())),
+                    .child(mask_field(&self.mask)),
             )
         });
-        let (counter, counter_color) = self.counter(&theme, cx);
-        let sliders = {
-            let entity = entity.clone();
-            let press = entity.clone();
-            let sliders_focused = self.sliders_focus.is_focused(window);
-            div()
-                .relative()
-                .flex_shrink_0()
-                .child(crate::focus_cycle::ring(
-                    crate::focus_cycle::stop(
-                        div()
-                            .id("search-sliders")
-                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .size(px(m.search_sliders_button))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(m.button_radius))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.ghost_hovered))
-                            .when(self.menu_open, |d| d.bg(theme.ghost_hovered))
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.menu_open = !this.menu_open;
-                                    cx.notify();
-                                })
-                            })
-                            .child(icon(
-                                "weep/sliders-outline",
-                                m.icon_size,
-                                theme.icon_primary,
-                            )),
-                        &self.sliders_focus,
-                        move |_, cx| {
-                            press.update(cx, |this, cx| {
-                                this.menu_open = !this.menu_open;
-                                cx.notify();
-                            })
-                        },
-                    ),
-                    sliders_focused,
-                    m.button_radius,
-                    &theme,
-                    &m,
-                ))
-                .when(self.menu_open, |d| {
-                    d.child(self.render_menu(&theme, &m, cx))
-                })
-        };
-        let counter_row = div()
-            .mt(px(m.search_counter_top))
-            .h(px(m.search_counter_row))
-            .pl(px(m.panel_pad_x - m.search_tool_chevron_x))
-            .flex()
-            .items_center()
+        let counter_row = self
+            .counter_row(&theme, &m, window, cx)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(counter_color)
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(counter),
+                toggle(
+                    "search-context",
+                    "weep/search-context",
+                    "Show surrounding lines",
+                    self.tree.layout.context,
+                    Toggle::Context,
+                )
+                .mr(px(m.tree_icon_gap)),
             )
-            .child(sliders);
+            .child(self.filter_button(&theme, &m, window, cx));
         // The list holds the focus once clicked (Fleet's selection turns
         // `listItem.background.focused` and the field lets go).
         let list_focused = self.focus_handle.is_focused(window);
-        let list = self.result_list(list_focused, cx);
-        let rows: Vec<_> = self
-            .rows()
-            .into_iter()
-            .enumerate()
-            .map(|(ix, row)| list.row(ix, &row, &theme, &m))
-            .collect();
+        let base = self.scroll.0.borrow().base_handle.clone();
+        if let Some(ix) = self.reveal_row.take() {
+            if self.tree.layout.context {
+                let pinned = base.bounds().size.height >= px(2. * m.search_result_row);
+                self.scroll.scroll_to_item_with_offset(
+                    ix,
+                    gpui::ScrollStrategy::Center,
+                    pinned as usize,
+                );
+            } else {
+                self.scroll
+                    .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
+            }
+        }
+        let row_theme = theme.clone();
+        let list = uniform_list(
+            "search-results",
+            self.tree.rows.len(),
+            move |range, _, cx| {
+                let this = entity.read(cx);
+                let list = this.result_list(list_focused, entity.clone(), cx);
+                range
+                    .map(|ix| list.row(ix, &this.tree.rows[ix], &row_theme, &m))
+                    .collect()
+            },
+        )
+        .track_scroll(&self.scroll)
+        .when(self.tree.layout.context, |list| {
+            list.with_decoration(excerpt::StickyFile {
+                panel: cx.entity(),
+                focused: list_focused,
+            })
+        })
+        .size_full();
         let empty = self.empty_text(cx);
-        let width = self.width.clone();
-        crate::list::keys(div(), cx)
-            .key_context(crate::list::context("SearchTool"))
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::focus_next))
-            .on_action(cx.listener(Self::focus_prev))
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::history_prev))
-            .on_action(cx.listener(Self::history_next))
-            .size_full()
+        let field = m.search_filter_height.max(m.search_query_height) + 2. * m.focus_outline;
+        let margin = m.search_tool_top - m.focus_outline;
+        let space = f32::from(self.size.get().height) - field - margin - m.search_results_top;
+        let results = space.clamp(m.search_result_row, 2. * m.search_result_row);
+        let fields = div()
+            .id("search-fields")
+            .pl(px(m.search_tool_chevron_x))
+            .pr(px(m.panel_pad_x))
+            .pt(px(m.focus_outline))
             .flex()
             .flex_col()
+            .gap(px(m.search_field_gap))
+            .child(query_row)
+            .children(replace_row)
+            .children(scope_row)
+            .children(mask_row)
+            .child(counter_row);
+        self.body(cx)
+            .font_weight(crate::theme::UI_LABEL_WEIGHT)
+            .flex()
+            .flex_col()
+            .child(crate::focus_cycle::scrolls(&self.fields_scroll))
             .child(
-                div()
-                    .flex_shrink_0()
-                    .pl(px(m.search_tool_chevron_x))
-                    .pr(px(m.panel_pad_x))
-                    .pt(px(m.search_tool_top))
-                    .flex()
-                    .flex_col()
-                    .gap(px(m.search_field_gap))
-                    .child(query_row)
-                    .children(replace_row)
-                    .children(scope_row)
-                    .children(mask_row),
+                crate::scrollbar::scrolling_list(fields, &self.fields_scroll)
+                    .mt(px(margin))
+                    .min_h(px(field))
+                    .child(crate::scrollbar::scrollbar(
+                        "search-fields-scrollbar",
+                        &self.fields_scroll,
+                        m.scrollbar_thumb,
+                        &theme,
+                        &m,
+                    )),
             )
+            .child(crate::focus_cycle::scrolls_end())
             .child(
                 div()
-                    .flex_shrink_0()
-                    .pl(px(m.search_tool_chevron_x))
-                    .pr(px(m.panel_pad_x))
-                    .child(counter_row),
-            )
-            .child(
-                div()
-                    .id("search-results")
+                    .line_height(theme.search_line_height(window))
                     .relative()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(px(results))
                     .mt(px(m.search_results_top))
                     .px(px(m.panel_pad_x))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    // The rows first: `scroll_to_item` counts children, so row
-                    // `ix` must be child `ix` (the width probe after them).
-                    .children(rows)
-                    .child(
-                        canvas(
-                            move |bounds, _, _| width.set(f32::from(bounds.size.width)),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(0.)),
-                    )
-                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
+                    .when(!self.tree.rows.is_empty(), |d| d.child(list))
+                    .when(!self.tree.rows.is_empty(), |d| {
+                        d.when(!self.tree.layout.context, |d| {
+                            d.child(crate::scrollbar::top_fade(&base, &theme, &m))
+                        })
+                        .child(crate::scrollbar::scrollbar(
+                            "search-scrollbar",
+                            &base,
+                            m.scrollbar_thumb,
+                            &theme,
+                            &m,
+                        ))
+                    })
                     .when_some(empty, |d, text| {
                         d.child(
                             div()
@@ -1175,16 +1292,26 @@ const TUI_MENU_LABEL: usize = 10;
 const TUI_SLIDERS: &str = "[≡]";
 
 impl SearchTool {
-    /// The tool in the tui skin: the find and replace fields, and the folder
-    /// and mask fields its filters turn on, as rows with their labels in a
-    /// fixed column and the toggles after the query; a rule with the count
-    /// set in and `[≡]` (the sliders menu) at its right end, the menu's
-    /// two groups of checks as rows under it while open; then the results
-    /// as a tree with
-    /// the Files tool's guides. Everything is whole cells.
     /// The scroll bars this view's lists set on its island's frame.
     pub fn tui_bars(&self) -> crate::skin::FrameBars {
         self.tui_bars.clone()
+    }
+
+    fn tui_fixed_rows(&self) -> usize {
+        2 + self.scope_on as usize + self.mask_on as usize + 2 * self.menu_open as usize
+    }
+
+    fn tui_replace_rows(&self, fit: usize, cx: &App) -> usize {
+        if !self.replace_mode {
+            return 0;
+        }
+        let room = fit.saturating_sub(self.tui_fixed_rows() + 2);
+        self.replace.read(cx).visible_lines().min(room.max(1))
+    }
+
+    fn tui_page_rows(&self, fit: usize, cx: &App) -> usize {
+        fit.saturating_sub(self.tui_fixed_rows() + self.tui_replace_rows(fit, cx))
+            .max(1)
     }
 
     fn render_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1192,7 +1319,9 @@ impl SearchTool {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let cell = Cell::current(cx);
-        let cols = self.tui_grid.get().0;
+        let cols = Cell::fit(self.size.get().width, cell.w);
+        let fit = Cell::fit(self.size.get().height, cell.h);
+        let replace_rows = self.tui_replace_rows(fit, cx);
         let entity = cx.entity();
         let field = |label: &'static str,
                      chevron: Option<gpui::AnyElement>,
@@ -1215,18 +1344,24 @@ impl SearchTool {
                         })
                         .child(SharedString::from(format!(" {label}"))),
                 )
+                .when(input.read(cx).is_multiline(), |d| {
+                    d.child(
+                        div()
+                            .w(px(cell.w))
+                            .flex_shrink_0()
+                            .text_color(theme.input_focus_border)
+                            .when(focused, |d| d.child("›")),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .h(px(cell.h))
+                        .h_full()
                         .bg(theme.input_bg)
                         .child(input),
                 )
         };
-        // Tab's stops (`focus_stops`) are tracked here as in the Fleet
-        // branch, the focused one filled; untracked, Tab from the field put
-        // the focus on a handle no element held and the keys went nowhere.
         let toggle_focus = self.toggle_focus.clone();
         let toggle = |id: &'static str, label: &'static str, on: bool, which: Toggle| {
             let entity = entity.clone();
@@ -1303,21 +1438,26 @@ impl SearchTool {
                 self.replace.clone(),
                 self.replace.read(cx).is_focused(window),
             )
+            .h(cell.rows(replace_rows))
             .child(gap())
             .child({
-                let press = all.clone();
-                crate::focus_cycle::tui_fill(
-                    crate::focus_cycle::stop(
-                        skin::button("search-replace-all", "Replace All", false, &theme, cell)
-                            .on_click(move |_, _, cx| {
-                                all.update(cx, |this, cx| this.replace_all(cx))
-                            }),
-                        &self.replace_all_focus,
-                        move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
-                    ),
-                    self.replace_all_focus.is_focused(window),
-                    &theme,
-                )
+                if !self.can_replace_all() {
+                    skin::disabled_button("search-replace-all", "Replace All", &theme, cell)
+                } else {
+                    let press = all.clone();
+                    crate::focus_cycle::tui_fill(
+                        crate::focus_cycle::stop(
+                            skin::button("search-replace-all", "Replace All", false, &theme, cell)
+                                .on_click(move |_, _, cx| {
+                                    all.update(cx, |this, cx| this.replace_all(cx))
+                                }),
+                            &self.replace_all_focus,
+                            move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
+                        ),
+                        self.replace_all_focus.is_focused(window),
+                        &theme,
+                    )
+                }
             })
         });
         let scope_row = self.scope_on.then(|| {
@@ -1373,19 +1513,45 @@ impl SearchTool {
                 &theme,
             )
         };
+        let context = toggle(
+            "search-context",
+            "±",
+            self.tree.layout.context,
+            Toggle::Context,
+        )
+        .absolute()
+        .top_0()
+        .right(cell.cols(Cell::text_cols(TUI_SLIDERS) + 2))
+        .when(!self.tree.layout.context, |d| d.bg(theme.island_background))
+        .tooltip(Tooltip::text("Show surrounding lines"));
+        let more = self.run.results.truncated().then(|| {
+            crate::focus_cycle::tui_fill(
+                self.more_button(&theme, cx)
+                    .absolute()
+                    .top_0()
+                    .right(cell.cols(Cell::text_cols(TUI_SLIDERS) + 6))
+                    .bg(theme.island_background)
+                    .child("[+]"),
+                self.more_focus.is_focused(window),
+                &theme,
+            )
+        });
         let heading = skin::section(
             cell,
             cols,
             if counter.is_empty() {
                 Vec::new()
             } else {
-                let counter = skin::section_title(&counter, cols, Cell::text_cols(TUI_SLIDERS));
+                let end = Cell::text_cols(TUI_SLIDERS) + 4 + if more.is_some() { 4 } else { 0 };
+                let counter = skin::section_title(&counter, cols, end);
                 vec![skin::title(counter, counter_color)]
             },
             theme.border,
             theme.island_background,
             m,
         )
+        .children(more)
+        .child(context)
         .child(menu_mark);
         let menu_line = |label: &'static str| {
             div()
@@ -1423,28 +1589,21 @@ impl SearchTool {
                 menu_line(" Group By").child(check(
                     "search-group-folder",
                     "Folder",
-                    self.group_by_folder,
+                    self.tree.layout.grouped,
                     Filter::Folder,
                 )),
             ]
         });
-        // The fields, the rule and the menu's row above the results, one row
-        // each; the results show the rows that fit below them from
-        // `tui_scroll.top`, moved by whole rows (rule 6).
-        let above = 2
-            + self.replace_mode as usize
-            + self.scope_on as usize
-            + self.mask_on as usize
-            + 2 * self.menu_open as usize;
-        let all_rows = self.rows();
+        let all_rows = &self.tree.rows;
         let total = all_rows.len();
-        let fit = self.tui_grid.get().1;
-        let visible = if fit == 0 {
-            total
-        } else {
-            fit.saturating_sub(above).max(1)
-        };
-        let reveal = self.tui_reveal.take();
+        let visible = self.tui_page_rows(fit, cx);
+        let reveal = self.reveal_row.take();
+        if let Some(ix) = reveal {
+            let top = self.tui_scroll.top;
+            if self.tree.layout.context && !(top..top + visible).contains(&ix) {
+                self.tui_scroll.top = ix.saturating_sub(visible / 2);
+            }
+        }
         crate::file_tree::reveal_rows(&mut self.tui_scroll, reveal, total, visible);
         let top = self.tui_scroll.top;
         let bar = {
@@ -1456,7 +1615,7 @@ impl SearchTool {
                 })
             })
         };
-        let list = self.result_list(self.focus_handle.is_focused(window), cx);
+        let list = self.result_list(self.focus_handle.is_focused(window), cx.entity(), cx);
         let rows: Vec<gpui::AnyElement> = all_rows
             .iter()
             .enumerate()
@@ -1471,23 +1630,12 @@ impl SearchTool {
             })
             .collect();
         let empty = self.empty_text(cx);
-        crate::list::keys(div(), cx)
-            .key_context(crate::list::context("SearchTool"))
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::focus_next))
-            .on_action(cx.listener(Self::focus_prev))
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::history_prev))
-            .on_action(cx.listener(Self::history_next))
-            .size_full()
-            .relative()
+        self.body(cx)
             .flex()
             .flex_col()
             .font_family(theme.mono_font.clone())
             .text_size(px(cell.font_size))
             .line_height(px(cell.h))
-            .child(skin::measure(cell, &self.tui_grid))
             .child(query_row)
             .children(replace_row)
             .children(scope_row)
@@ -1529,18 +1677,37 @@ impl SearchTool {
 
 // ---- the result rows, shared with the TODO tool (M12) ------------------------
 
-/// The key a header row folds under: a folder's path relative to the root
-/// (empty for the root's row), a file's full path; none for a match.
 impl crate::list::ListKeys for SearchTool {
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
-        self.rows().len()
+        self.tree.rows.len()
     }
     fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
-        self.cursor(&self.rows())
+        self.tree.cursor()
+    }
+    fn list_page(&self, window: &Window, cx: &App) -> usize {
+        if Skin::current(cx) == Skin::Tui {
+            let fit = Cell::fit(self.size.get().height, Cell::current(cx).h);
+            return self.tui_page_rows(fit, cx);
+        }
+        crate::list::page_rows(
+            self.scroll.0.borrow().base_handle.bounds().size.height,
+            Metrics::for_search(window, cx).search_result_row,
+        )
+        .saturating_sub(self.tree.layout.context as usize)
+        .max(1)
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows();
-        self.set_cursor(&rows, ix, cx);
+        self.tree.select(ix);
+        self.preview(cx);
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.tree
+            .branch(self.run.results.files(), &self.root, false);
+        self.reveal(cx);
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.tree.branch(self.run.results.files(), &self.root, true);
+        self.preview(cx);
     }
     /// The fields above keep their keys: the list's act only while the
     /// list itself has the focus.
@@ -1548,28 +1715,29 @@ impl crate::list::ListKeys for SearchTool {
         Some(self.focus_handle.clone())
     }
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_row(false, false, cx);
+        self.open_row(OpenMode::Open, cx);
     }
     fn list_alternative_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_row(true, false, cx);
+        self.open_row(OpenMode::Split, cx);
     }
     /// Space: the match in the preview tab, the focus staying in the
     /// results (the keyboard probe, §2).
     fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_row(false, true, cx);
+        self.open_row(OpenMode::Preview, cx);
     }
 }
 
+/// The key a header row folds under: a folder's path relative to the root
+/// (empty for the root's row), a file's full path; none for a match.
 pub fn fold_key(files: &[FileMatches], row: &ResultRow) -> Option<PathBuf> {
     match row {
         ResultRow::Folder { dir, .. } => Some(dir.clone()),
         ResultRow::File { file, .. } => Some(files[*file].path.clone()),
-        ResultRow::Match { .. } => None,
+        ResultRow::Match { .. } | ResultRow::Source { .. } => None,
     }
 }
 
-/// What a click on a row does: the row, and whether Shift was held.
-pub type OnRow = Rc<dyn Fn(ResultRow, bool, &mut App)>;
+pub type OnRow = Rc<dyn Fn(ResultRow, usize, &gpui::ClickEvent, &mut Window, &mut App)>;
 
 /// A tool's results as the Search tool draws them (a file row with its
 /// count badge, a row per match with the match filled), for any list of
@@ -1579,23 +1747,20 @@ pub struct ResultList<'a> {
     pub id: &'static str,
     pub root: &'a Path,
     pub files: &'a [FileMatches],
+    pub short_folders: &'a [Option<SharedString>],
     pub collapsed: &'a HashSet<PathBuf>,
     pub selected: Option<&'a ResultRow>,
+    pub occurrence: usize,
+    pub tab_size: usize,
     /// The list has the focus (the selection's fill is the focused one).
     pub focused: bool,
-    /// The list's width as last laid out, for how much of a line shows.
-    pub width: f32,
     pub on_click: OnRow,
 }
 
 impl ResultList<'_> {
     /// A file's name and the folder it is in, relative to the root.
     fn rel(&self, path: &Path) -> (String, Option<String>) {
-        let rel = path
-            .strip_prefix(self.root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = match_paths::relative(self.root, path);
         match rel.rsplit_once('/') {
             Some((dir, name)) => (name.to_string(), Some(dir.to_string())),
             None => (rel, None),
@@ -1618,31 +1783,31 @@ impl ResultList<'_> {
         fold_key(self.files, row).is_some_and(|k| self.collapsed.contains(&k))
     }
 
-    /// The count badge: a 16 px pill in `search.counter.background`.
-    fn badge(count: usize, theme: &Theme, m: &Metrics) -> Div {
-        div()
-            .h(px(m.search_badge))
-            .min_w(px(m.search_badge))
-            .px(px(m.search_badge / 4.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(theme.search_counter_bg)
-            .text_color(theme.text_primary)
-            .text_size(px(m.search_badge_font))
-            .child(SharedString::from(count.to_string()))
-    }
-
     /// A row in the Fleet skin.
     pub fn row(&self, ix: usize, row: &ResultRow, theme: &Theme, m: &Metrics) -> Stateful<Div> {
         match row {
             ResultRow::Match {
                 file, line, range, ..
             } => self.match_row(ix, row, (*file, *line, *range), theme, m),
+            ResultRow::Source { file, line, .. } => {
+                self.source_row(ix, row, &self.files[*file], *line, theme, m)
+            }
             _ => self.header_row(ix, row, theme, m),
         }
+    }
+
+    fn clickable(
+        &self,
+        base: Stateful<Div>,
+        row: &ResultRow,
+        pick: Option<excerpt::Pick>,
+    ) -> Stateful<Div> {
+        let on_click = self.on_click.clone();
+        let clicked = row.clone();
+        base.on_click(move |event, window, cx| {
+            let occurrence = pick.as_ref().map_or(0, |p| p.at(event.position().x));
+            on_click(clicked.clone(), occurrence, event, window, cx)
+        })
     }
 
     /// A row's frame: 26 apart, the selection 24 tall inside it.
@@ -1654,17 +1819,15 @@ impl ResultList<'_> {
         m: &Metrics,
     ) -> (Stateful<Div>, Div) {
         let selected = self.selected == Some(row);
-        let on_click = self.on_click.clone();
-        let clicked = row.clone();
         let outer = div()
             .id(ElementId::NamedInteger(self.id.into(), ix as u64))
             .h(px(m.search_result_row))
-            .py(px(m.search_result_fill_inset))
+            .pt(px(m.search_result_fill_inset))
             .flex_shrink_0()
-            .cursor_pointer()
-            .on_click(move |event, _, cx| on_click(clicked.clone(), event.modifiers().shift, cx));
+            .cursor_pointer();
         let inner = div()
-            .size_full()
+            .w_full()
+            .h(px(m.search_row_height))
             .flex()
             .items_center()
             .rounded(px(m.tree_row_radius))
@@ -1697,45 +1860,46 @@ impl ResultList<'_> {
                 let (name, dir) = self.rel(&f.path);
                 (file_icon(&name), name, dir, f.count(), true)
             }
-            ResultRow::Match { .. } => unreachable!("a match row is not a header"),
+            ResultRow::Match { .. } | ResultRow::Source { .. } => {
+                unreachable!("a match row is not a header")
+            }
         };
         let indent = m.search_result_chevron_x + m.search_result_header_indent * row.depth() as f32;
-        outer.child(
-            inner
-                .pl(px(indent))
-                .pr(px(m.search_badge_right))
-                .gap(px(m.tree_icon_gap))
-                .child(icon(
-                    if collapsed {
-                        "expui/general/chevronRight"
-                    } else {
-                        "expui/general/chevronDown"
-                    },
-                    m.icon_size,
-                    theme.icon_secondary,
-                ))
-                .child(icon(glyph, m.icon_size, theme.icon_secondary))
-                // A long name is cut off with no ellipsis, as Fleet's.
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(theme.list_text)
-                        .when(bold, |d| {
-                            d.flex_shrink_0().font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .child(SharedString::from(name)),
-                )
-                .children(dir.map(|d| {
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(theme.list_text_secondary)
-                        .child(crate::label::fitted(d))
-                }))
-                .child(div().flex_1().min_w_0())
-                .child(Self::badge(count, theme, m)),
-        )
+        let path = match &dir {
+            Some(dir) => format!("{dir}/{name}"),
+            None => name.clone(),
+        };
+        let detail = dir.map(|dir| {
+            let short = match row {
+                ResultRow::File { file, .. } => self.short_folders.get(*file).cloned().flatten(),
+                _ => None,
+            };
+            crate::label::fitted(dir)
+                .middle()
+                .compact(short)
+                .vanishing()
+        });
+        let title = crate::label::name_and_detail(name, detail, bold, m.tree_icon_gap, theme);
+        self.clickable(outer, row, None)
+            .tooltip(Tooltip::text(path))
+            .child(
+                inner
+                    .pl(px(indent))
+                    .pr(px(m.search_badge_right))
+                    .gap(px(m.tree_icon_gap))
+                    .child(icon(
+                        if collapsed {
+                            "expui/general/chevronRight"
+                        } else {
+                            "expui/general/chevronDown"
+                        },
+                        m.icon_size,
+                        theme.icon_primary,
+                    ))
+                    .child(icon(glyph, m.icon_size, theme.icon_primary))
+                    .child(title)
+                    .child(crate::label::count_badge(count, theme, m)),
+            )
     }
 
     /// A match's row; `at` is the file's index, the line's in it and the
@@ -1752,30 +1916,19 @@ impl ResultList<'_> {
         let (outer, inner) = self.row_frame(ix, row, theme, m);
         let line = &self.files[file].lines[line];
         let x = m.search_result_line_x + m.search_result_line_indent * row.depth() as f32;
-        // The line without its indent; the match shifts with it, and a line
-        // too long for the row starts where its match shows.
-        let trimmed_start = line.text.len() - line.text.trim_start().len();
-        let text = &line.text[trimmed_start..];
-        let r = line.ranges.get(range).cloned().unwrap_or(0..0);
-        let r = r.start.saturating_sub(trimmed_start)..r.end.saturating_sub(trimmed_start);
-        let advance = m.ui_font_size * metrics::SEARCH_CHAR_ADVANCE;
-        // The width is the list's with its padding at both sides.
-        let width = ((self.width - 2. * m.panel_pad_x - x) / advance).max(0.) as usize;
-        let skip = match_window(text, r.clone(), width, metrics::SEARCH_MATCH_MARGIN);
-        let skip_bytes = text.char_indices().nth(skip).map_or(text.len(), |(b, _)| b);
-        let shown: String = text[skip_bytes..].chars().take(400).collect();
-        let (start, end) = (
-            r.start.saturating_sub(skip_bytes),
-            r.end.saturating_sub(skip_bytes).min(shown.len()),
-        );
-        let highlights = match_highlight(&shown, start..end, theme);
-        outer.child(
+        self.clickable(outer, row, None).child(
             inner.pl(px(x)).child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .text_color(theme.list_text)
-                    .child(StyledText::new(shown).with_highlights(highlights)),
+                    .child(match_label(
+                        line,
+                        range,
+                        theme.interline_match_text,
+                        theme.interline_match_bg,
+                    )),
             ),
         )
     }
@@ -1794,8 +1947,6 @@ impl ResultList<'_> {
         m: &Metrics,
     ) -> gpui::AnyElement {
         let selected = self.selected == Some(row);
-        let on_click = self.on_click.clone();
-        let clicked = row.clone();
         let base = div()
             .id(ElementId::NamedInteger(self.id.into(), slot as u64))
             .h(px(cell.h))
@@ -1812,8 +1963,11 @@ impl ResultList<'_> {
                 })
             })
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-            .on_click(move |event, _, cx| on_click(clicked.clone(), event.modifiers().shift, cx))
             .child(div().w(cell.cols(2 * row.depth())).flex_shrink_0());
+        if let ResultRow::Source { file, line, .. } = row {
+            return self.tui_source_row(base, row, &self.files[*file], *line, theme, cell);
+        }
+        let base = self.clickable(base, row, None);
         let mark = |text: &'static str, color| {
             div()
                 .w(px(cell.w))
@@ -1825,25 +1979,8 @@ impl ResultList<'_> {
             file, line, range, ..
         } = row
         {
+            let (number, _) = excerpt::line_number(&self.files[*file], *line);
             let line = &self.files[*file].lines[*line];
-            let trimmed_start = line.text.len() - line.text.trim_start().len();
-            let text: String = line.text[trimmed_start..].chars().take(300).collect();
-            let r = line.ranges.get(*range).cloned().unwrap_or(0..0);
-            let (start, end) = (
-                r.start.saturating_sub(trimmed_start),
-                r.end.saturating_sub(trimmed_start).min(text.len()),
-            );
-            let highlights = match_highlight(&text, start..end, theme);
-            let digits = self
-                .files
-                .iter()
-                .flat_map(|f| f.lines.iter().map(|l| l.row + 1))
-                .max()
-                .unwrap_or(1)
-                .to_string()
-                .len()
-                .max(2);
-            let number = format!("{:>digits$}", line.row + 1);
             return base
                 .child(skin::guides(
                     cell,
@@ -1861,10 +1998,16 @@ impl ResultList<'_> {
                 .child(skin::vrule(cell, 1, theme.border, *m))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .text_color(theme.list_text)
-                        .child(StyledText::new(text).with_highlights(highlights)),
+                        .child(match_label(
+                            line,
+                            *range,
+                            theme.search_match_text,
+                            theme.search_match_bg,
+                        )),
                 )
                 .into_any_element();
         }
@@ -1883,7 +2026,7 @@ impl ResultList<'_> {
                 let (glyph, color) = skin::file_glyph(&name, theme);
                 (glyph, color, name, dir, f.count())
             }
-            ResultRow::Match { .. } => unreachable!(),
+            ResultRow::Match { .. } | ResultRow::Source { .. } => unreachable!(),
         };
         base.child(mark(
             if collapsed { "▸" } else { "▾" },
@@ -1920,26 +2063,19 @@ impl ResultList<'_> {
     }
 }
 
-/// The match's fill in a row's text: `search.match.*`, when the range is
-/// a non-empty one on character boundaries.
-fn match_highlight(
-    text: &str,
-    range: Range<usize>,
-    theme: &Theme,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let ok = range.start < range.end
-        && text.is_char_boundary(range.start)
-        && text.is_char_boundary(range.end);
-    ok.then(|| {
-        (
-            range,
-            HighlightStyle {
-                color: Some(theme.search_match_text),
-                background_color: Some(theme.search_match_bg),
-                ..Default::default()
-            },
-        )
-    })
-    .into_iter()
-    .collect()
+fn match_label(
+    line: &weep_search::LineMatch,
+    index: usize,
+    color: gpui::Hsla,
+    background: gpui::Hsla,
+) -> crate::label::Fitted {
+    let (text, hit) = line.snippet(&line.ranges[index]);
+    let style = HighlightStyle {
+        color: Some(color),
+        background_color: Some(background),
+        ..Default::default()
+    };
+    crate::label::fitted(text.replace('\t', " "))
+        .reveal(hit.clone())
+        .highlights([(hit, style)])
 }

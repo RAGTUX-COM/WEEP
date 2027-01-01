@@ -16,23 +16,29 @@
 mod annotate; // M9: line-end notes, gutter marks, coverage stripes
 mod blame; // M10: the blame column in Fleet's form
 mod bookmarks; // M12: the toggle, the gutter mark
+mod column;
 pub(crate) mod corner; // `weep.editor.corner` "ide": the problem counters at the top right
 pub mod debug; // M8: quick evaluate (agent E)
 mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
+mod horizontal;
+pub(crate) use horizontal::scroll_x_to_show;
+mod big_file;
 mod inlay;
 mod link_fold; // a Markdown link's address drawn as a mark (`weep.markdown.foldLinks`)
 mod markers; // M10: a conflicted file's marker blocks and their chips
 mod md_select; // the toolbar over a selection in a Markdown file
 mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/...`)
-pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
-mod read_only; // M10: the read-only card and the big-file empty state
+pub mod problems;
+pub mod quick_fixes;
+mod read_only;
 pub mod rename;
-mod selection_shape; // a selection's outline over its rows, as Fleet's
+pub(crate) mod selection_shape;
 pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet;
 pub mod spell; // the spellchecker's autocorrect, rows and fixes
+mod status;
 mod text_drag; // selected text dragged with the mouse (`weep.editor.dragAndDrop`)
 mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
 mod wheel;
@@ -47,7 +53,7 @@ use crate::skin::{self, Cell, Skin};
 use crate::theme::{
     metrics::{
         CARET_BLINK_MS, EDITOR_SCROLL_MARGIN_BOTTOM_LINES, EDITOR_SCROLL_MARGIN_COLUMNS,
-        EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
+        EDITOR_SCROLL_MARGIN_TOP_LINES, GOTO_PREVIEW_ANCHOR, INLAY_HINT_MAX_CHARS,
     },
     Metrics, Theme,
 };
@@ -61,11 +67,12 @@ use gpui::{
     Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun,
     UTF16Selection, Window,
 };
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use weep_settings::{CaretShape, LineNumbers, Settings};
 use weep_syntax::{enclosing_heads, Fold, Language};
 use weep_text::analysis;
@@ -78,6 +85,7 @@ pub enum EditorEvent {
     Changed,
     Saved,
     Copied(String),
+    PreviewFile,
     /// A right click at this window position: the workspace opens the editor menu.
     ContextMenu(Point<Pixels>),
     /// M8: a right click on the breakpoint on `line` of `path` in the gutter:
@@ -94,9 +102,7 @@ pub enum EditorEvent {
         path: PathBuf,
         line: usize,
     },
-    /// The line-status popup's Diff button: the workspace opens the Changed
-    /// Files tab on this file.
-    ShowDiff,
+    ShowDiff(Range<usize>),
     /// A left click on a run icon: `config` is the configuration's index in
     /// run.json, or a source file's icon (`Document::run_icon`).
     /// With the click's Shift and Alt, the workspace opens the icon's menu
@@ -156,17 +162,11 @@ pub enum EditorEvent {
     Accepted {
         command: Option<weep_lsp::lsp_types::Command>,
     },
-    /// M10 (`editor/problems.rs`): the quick fixes popup asks for the
-    /// preview of one of its fixes, or applies one of the fixes at the caret
-    /// (a problem's own go through `ApplyProblemFix`); the problems widget's
-    /// sliders button asks for its "Sort by" menu at a window point.
     QuickFixPreview {
-        source: problems::FixSource,
+        source: quick_fixes::FixSource,
         item: usize,
     },
-    ApplyQuickFix {
-        item: usize,
-    },
+    ApplyQuickFix(Box<smart::Fix>),
     ProblemsSortMenu {
         at: Point<Pixels>,
     },
@@ -217,10 +217,6 @@ pub struct TextMetrics {
     pub line_status_hover_width: f32,
     pub line_status_active_width: f32,
     pub line_status_hit: f32,
-    pub line_status_popup_above: f32,
-    pub line_status_popup_left: f32,
-    pub line_status_popup_width: f32,
-    pub line_status_popup_height: f32,
     /// The blame column (`editor/blame.rs`): its width, where its dates
     /// end and its authors start, all laid out per frame from its text.
     pub blame_width: f32,
@@ -281,7 +277,6 @@ fn gutter_digits(line_count: usize, numbers: bool) -> usize {
     line_count.max(1).to_string().len().max(3)
 }
 
-/// `v` on a whole multiple of `pitch` (a row or a column).
 /// The run icons of a SQL text attached to a connection: the line each
 /// statement starts on with its index in `weep_db::script::split`, the
 /// first of a line's statements alone.
@@ -296,32 +291,7 @@ fn statement_rows(text: &str, driver: &weep_db::Driver) -> Vec<(usize, usize)> {
     rows
 }
 
-/// The sideways scroll that shows a caret `caret` px into its line in a
-/// text area `view` wide: `prev` while the caret is `margin` inside both
-/// edges, else moved only as far as that needs to the right, and to the
-/// left as far as that needs or, where the caret shows from there, to the
-/// line's start. A view too narrow for the margins gives them up.
-fn scroll_x_to_show(prev: f32, caret: f32, view: f32, margin: f32) -> f32 {
-    if view <= 0. {
-        return prev;
-    }
-    let margin = margin.min(view / 4.);
-    let mut x = prev;
-    if caret + margin > x + view {
-        x = caret + margin - view;
-    }
-    if caret - margin < x {
-        // Back at the line's start whenever the caret shows from there
-        // (Home on an indented line shows its indent too).
-        x = if caret + margin <= view {
-            0.
-        } else {
-            caret - margin
-        };
-    }
-    x.max(0.)
-}
-
+/// `v` on a whole multiple of `pitch` (a row or a column).
 fn snap_to(v: f32, pitch: f32) -> f32 {
     if pitch <= 0. {
         return v;
@@ -344,17 +314,11 @@ struct TuiBar {
 /// What the find marks' rows were placed for: the result and the layout.
 type SearchMarksKey = (u64, u64);
 
-/// What a find bar has found in this view's document, for painting: every
-/// match and the one the bar is on.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Search {
-    pub matches: Vec<Range<usize>>,
-    pub current: Option<usize>,
-}
+pub type SearchMatches = Rc<[Range<usize>]>;
 
 /// The `editor.*` settings the view paints by, read once per frame.
 #[derive(Clone, Debug, PartialEq)]
-struct ViewOptions {
+pub(crate) struct ViewOptions {
     active_line: bool,
     /// WEEP's own `weep.editor.currentLineHighlight` `row`: the wash on the
     /// caret's display row alone, not on every row of a soft-wrapped line.
@@ -448,6 +412,23 @@ fn wake_later(editor: &Entity<EditorView>, wake: Option<std::time::Duration>, cx
 }
 
 impl ViewOptions {
+    fn gliding_caret(
+        &self,
+        selections: &[(Selection, TextPoint)],
+        focused: bool,
+        reduce_motion: bool,
+    ) -> Option<TextPoint> {
+        let [(selection, head)] = selections else {
+            return None;
+        };
+        (self.smooth_caret
+            && focused
+            && !reduce_motion
+            && self.caret_shape != CaretShape::Block
+            && selection.is_empty())
+        .then_some(*head)
+    }
+
     /// `settings`, with the wrap a file of `language` always has.
     fn for_file(settings: &Settings, language: Option<Language>) -> ViewOptions {
         let mut options = ViewOptions::from(settings);
@@ -569,10 +550,6 @@ impl TextMetrics {
             line_status_hover_width: m.line_status_hover_width,
             line_status_active_width: m.line_status_active_width,
             line_status_hit: m.line_status_hit,
-            line_status_popup_above: m.line_status_popup_above,
-            line_status_popup_left: m.line_status_popup_left,
-            line_status_popup_width: m.line_status_popup_width,
-            line_status_popup_height: m.line_status_popup_height,
             blame_width: 0.,
             blame_date_width: 0.,
             blame_author_x: 0.,
@@ -625,6 +602,20 @@ impl TextMetrics {
         self.coverage_x += shift;
         self.gutter_width += shift;
         self
+    }
+
+    /// Keep a separate click target for folding when Run follows the line numbers.
+    fn with_run_column(mut self) -> Self {
+        self.run_icon_x = self.fold_chevron_x;
+        self.fold_chevron_x += self.icon_size;
+        self.coverage_x += self.icon_size;
+        self.gutter_width += self.icon_size;
+        self
+    }
+
+    fn in_run_column(&self, x: Pixels) -> bool {
+        let left = px(self.run_icon_x);
+        x >= left && x < left + px(self.icon_size)
     }
 
     /// The editor on the tui skin's grid: the line height is a cell's,
@@ -715,13 +706,14 @@ struct RowInfo {
     display_start: usize,
     /// The char column each segment starts at; `[0]` for an unwrapped row.
     /// Empty for a hidden row.
-    segments: Vec<usize>,
+    segments: Cow<'static, [usize]>,
     /// Display rows after the segments that show no text: an interline
     /// block (Fleet's inline usages) lies over them.
     block: usize,
     /// The row's own indent in columns, which its continuation rows keep
     /// under soft wrap (0 where it does not wrap).
     indent: usize,
+    columns: usize,
 }
 
 /// A tag name's underline: its thickness, and how far above a problem
@@ -766,6 +758,7 @@ fn wrap_indent_cols(line: &str, tab_width: usize, cols: usize) -> usize {
 /// [`DisplayMap::row_at`]; rows past the end (the overscroll) are `lh`.
 #[derive(Clone, Debug, Default)]
 struct DisplayMap {
+    leading: usize,
     version: Option<u64>,
     wrap_cols: Option<usize>,
     folds: Vec<Folded>,
@@ -782,7 +775,7 @@ struct DisplayMap {
     /// wraps were made with.
     hidden: link_fold::Hidden,
     wrapped_hidden: link_fold::Hidden,
-    rows: Vec<RowInfo>,
+    rows: Rc<Vec<RowInfo>>,
     /// Counts the rebuilds: what is kept per layout of the rows (the find
     /// matches' scrollbar marks) is kept per generation.
     generation: u64,
@@ -804,9 +797,7 @@ struct DisplayMap {
     no_wrap: Vec<usize>,
     /// The rows the last wraps left whole.
     wrapped_no_wrap: Vec<usize>,
-    /// With soft wrap: the widest row left whole, in columns, when it is
-    /// wider than the wrap width (the view then scrolls sideways to it);
-    /// else 0.
+    /// Widest unwrapped row. With soft wrap only tables can exceed the limit.
     wide_cols: usize,
 }
 
@@ -966,11 +957,12 @@ impl DisplayMap {
             None
         };
         let mut wide_cols = 0;
-        let mut old_rows = std::mem::take(&mut self.rows);
+        let mut changed = buffer.rope().lines_at(unchanged.map_or(0, |u| u.first));
+        let mut old_rows = Rc::unwrap_or_clone(std::mem::take(&mut self.rows));
         let old_hints = self.wrapped.take().map(|(_, _, _, hints)| hints);
         let old_hidden = std::mem::take(&mut self.wrapped_hidden);
         let mut rows = Vec::with_capacity(line_count);
-        let mut next = 0;
+        let mut next = self.leading;
         let mut fold_ix = 0;
         let mut hidden_until: Option<usize> = None;
         let folds = &self.folds;
@@ -984,14 +976,33 @@ impl DisplayMap {
             line_count
         };
         for row in 0..line_count {
+            let old = unchanged.and_then(|u| u.old_row(row));
+            let columns = if wrap_cols.is_some() {
+                0
+            } else if let Some(i) = old {
+                old_rows[i].columns
+            } else {
+                let line = changed.next().expect("changed row");
+                match line.as_str() {
+                    Some(text) => horizontal::columns([text], buffer.indent.width),
+                    None => horizontal::columns(line.chunks(), buffer.indent.width),
+                }
+            };
             if row >= shown_rows || hidden_until.is_some_and(|end| row <= end) {
                 rows.push(RowInfo {
                     display_start: next,
-                    segments: Vec::new(),
+                    segments: Cow::Borrowed(&[]),
                     block: 0,
                     indent: 0,
+                    columns,
                 });
                 continue;
+            }
+            if wrap_cols.is_none() {
+                let visible = self.hidden.row(row).iter().fold(columns, |n, (_, link)| {
+                    n.saturating_sub(link.len().saturating_sub(1))
+                });
+                wide_cols = wide_cols.max(visible);
             }
             hidden_until = None;
             while fold_ix < folds.len() && folds[fold_ix].start_row < row {
@@ -1001,7 +1012,7 @@ impl DisplayMap {
                 hidden_until = Some(folds[fold_ix].end_row);
             }
             let mut indent = 0;
-            let segments = match wrap_cols {
+            let segments: Cow<'static, [usize]> = match wrap_cols {
                 Some(cols) if self.no_wrap.binary_search(&row).is_ok() => {
                     let len = buffer.line_len(row);
                     let beside: usize = match self.hints.row(row) {
@@ -1011,31 +1022,25 @@ impl DisplayMap {
                     if len + beside > cols {
                         wide_cols = wide_cols.max(len + beside);
                     }
-                    vec![0]
+                    Cow::Borrowed(&[0])
                 }
                 Some(cols) if hidden_until.is_none() => {
                     // The old row's wrap when its text and hints are the same.
-                    let kept = unchanged
-                        .as_ref()
-                        .and_then(|u| u.old_row(row))
-                        .and_then(|old| {
-                            let info = old_rows.get_mut(old)?;
-                            if info.segments.is_empty() {
-                                return None;
-                            }
-                            let before = old_hints.as_ref().map_or(&[][..], |h| h.row(old));
-                            let now = self.hints.row(row);
-                            let same = (before.is_empty() && now.is_empty()) || {
-                                let len = buffer.line_len(row);
-                                inlay::cells_by_char(before, len) == inlay::cells_by_char(now, len)
-                            };
-                            let same = same
-                                && link_fold::same_columns(
-                                    old_hidden.row(old),
-                                    self.hidden.row(row),
-                                );
-                            same.then(|| (std::mem::take(&mut info.segments), info.indent))
-                        });
+                    let kept = old.and_then(|old| {
+                        let info = old_rows.get_mut(old)?;
+                        if info.segments.is_empty() {
+                            return None;
+                        }
+                        let before = old_hints.as_ref().map_or(&[][..], |h| h.row(old));
+                        let now = self.hints.row(row);
+                        let same = (before.is_empty() && now.is_empty()) || {
+                            let len = buffer.line_len(row);
+                            inlay::cells_by_char(before, len) == inlay::cells_by_char(now, len)
+                        };
+                        let same = same
+                            && link_fold::same_columns(old_hidden.row(old), self.hidden.row(row));
+                        same.then(|| (std::mem::take(&mut info.segments), info.indent))
+                    });
                     let (segments, kept_indent) = kept.unwrap_or_else(|| {
                         let line = buffer.line(row);
                         let hints = match self.hints.row(row) {
@@ -1044,21 +1049,21 @@ impl DisplayMap {
                         };
                         let indent = wrap_indent_cols(&line, buffer.indent.width, cols);
                         (
-                            wrap_points(
+                            Cow::Owned(wrap_points(
                                 &line,
                                 buffer.indent.width,
                                 cols,
                                 &hints,
                                 indent,
                                 self.hidden.row(row),
-                            ),
+                            )),
                             indent,
                         )
                     });
                     indent = kept_indent;
                     segments
                 }
-                _ => vec![0],
+                _ => Cow::Borrowed(&[0]),
             };
             let block = blocks
                 .iter()
@@ -1076,11 +1081,12 @@ impl DisplayMap {
                 block,
                 segments,
                 indent,
+                columns,
             });
             let info = rows.last().expect("pushed");
             next += info.segments.len() + info.block;
         }
-        self.rows = rows;
+        self.rows = Rc::new(rows);
         self.lens_rows = lens_rows;
         self.total = next;
         self.generation += 1;
@@ -1102,7 +1108,7 @@ impl DisplayMap {
     /// reaches back to them.
     fn unchanged_rows(&self, buffer: &Buffer, wrap_cols: Option<usize>) -> Option<UnchangedRows> {
         let (version, cols, tab, _) = self.wrapped.as_ref()?;
-        if *cols != wrap_cols || *tab != buffer.indent.width || wrap_cols.is_none() {
+        if *cols != wrap_cols || *tab != buffer.indent.width {
             return None;
         }
         let edits = buffer.edits_since(*version)?;
@@ -1115,7 +1121,8 @@ impl DisplayMap {
     }
 
     fn is_identity(&self) -> bool {
-        self.folds.is_empty()
+        self.leading == 0
+            && self.folds.is_empty()
             && self.wrap_cols.is_none()
             && self.blocks.is_empty()
             && self.lens_rows.is_empty()
@@ -1125,7 +1132,7 @@ impl DisplayMap {
     /// Whether display row `d` shows no text: one of an interline block's
     /// rows or a code vision row.
     fn is_gap(&self, d: usize) -> bool {
-        if self.is_lens(d) {
+        if d < self.leading || self.is_lens(d) {
             return true;
         }
         if self.blocks.is_empty() || d >= self.total {
@@ -1169,6 +1176,21 @@ impl DisplayMap {
         } else {
             self.lh
         })
+    }
+
+    fn visible_rows(
+        &self,
+        scroll: Pixels,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+    ) -> Range<usize> {
+        if !bounds.intersects(&clip) {
+            return 0..0;
+        }
+        let top = bounds.top().max(clip.top()) - bounds.top();
+        let bottom = bounds.bottom().min(clip.bottom()) - bounds.top();
+        self.row_at(scroll + top).min(self.total)
+            ..(self.row_at(scroll + bottom) + 1).min(self.total)
     }
 
     /// The display row under `y` (from the top of the first); rows past the
@@ -1338,6 +1360,7 @@ pub struct EditorView {
     scroll_x: Pixels,
     /// The bounds the text area last painted into, for page sizes and hit tests.
     last_bounds: Bounds<Pixels>,
+    page_height: Pixels,
     /// The sizes the last frame painted with (zoom and settings).
     tm: TextMetrics,
     /// The split's own zoom of the text (`zoom.rs`), 1 for none: the font
@@ -1345,12 +1368,12 @@ pub struct EditorView {
     text_zoom: f32,
     options: ViewOptions,
     focus_handle: FocusHandle,
-    dragging: bool,
+    dragging: Option<column::SelectionDrag>,
     /// A press on selected text and the drag it became (`editor/text_drag.rs`).
     text_drag: Option<text_drag::TextDrag>,
     marked: Option<Range<usize>>,
     /// The find bar's matches, when one is open on this view.
-    pub search: Option<Search>,
+    search: Option<SearchMatches>,
     /// Counts the find bar's results set here, and the display rows of
     /// their scrollbar marks for a result and a layout of the rows (a
     /// one-letter query has tens of thousands of matches in a long file:
@@ -1384,12 +1407,11 @@ pub struct EditorView {
     /// scroll), and the one under the pointer.
     lens_boxes: Vec<(usize, usize, Range<Pixels>)>,
     lens_hovered: Option<(usize, usize)>,
-    /// The rows with inlay hints as the last frame drew them.
-    hinted_rows: Vec<inlay::HintedRow>,
-    /// The git line-status bar under the pointer, and the one whose popup
-    /// (↓ ↑ Revert Diff ×) is open, as indices into the document's hunks.
+    hover_rows: inlay::HoverRows,
+    status_bars: Vec<status::Bar>,
+    status_overview: Option<status::Overview>,
     status_hovered: Option<usize>,
-    status_popup: Option<usize>,
+    status_popup: Option<status::Popup>,
     /// `git/toggle-blame`: one entry per line of the file on disk, shown in
     /// a column at the island's left while set.
     blame: Option<Vec<weep_git::BlameLine>>,
@@ -1406,12 +1428,15 @@ pub struct EditorView {
     /// M10: Fleet's read-only card is up, shown when the caret was here
     /// (`editor/read_only.rs`); it goes when the caret moves.
     read_only_hint: Option<usize>,
+    big_file: Option<big_file::FileActions>,
     /// Paints the caret's line in this colour instead of the current line's
     /// (the inline usages' preview washes the usage's line).
     pub line_wash: Option<Hsla>,
     /// No status badge and no scroll bar marks: a preview inside another
     /// surface (the inline usages').
     pub bare: bool,
+    /// Goto has a numbers-only gutter and places the target above centre.
+    goto_preview: bool,
     /// `toggle-soft-wrap`: this view's soft wrap over the settings' (Fleet's
     /// "in Current Editor"), until the view closes.
     soft_wrap_override: Option<bool>,
@@ -1421,6 +1446,7 @@ pub struct EditorView {
     /// The caret moved: the next frame scrolls sideways to show it (the
     /// caret's x is known only from a shaped line, so in prepaint).
     reveal_x: bool,
+    caret_in_view: bool,
     /// M6: the rows of run.json's configurations (row, index) for
     /// the gutter's run icons, per buffer version.
     run_rows: Option<(u64, Vec<(usize, usize)>)>,
@@ -1446,7 +1472,7 @@ pub struct EditorView {
     typo_hovered: Option<Range<usize>>,
     hover_position: Point<Pixels>,
     problem_tooltip_shown: bool,
-    hover_epoch: u64,
+    problem_card: crate::list::Anchor,
     hover_task: Option<Task<()>>,
     /// M7: Smart Mode's popups (completion, parameter info, documentation)
     /// and what the workspace told the view about its server.
@@ -1467,25 +1493,12 @@ pub struct EditorView {
     /// The pointer is over the view: a bar that follows it
     /// (`weep.scrollbar.thumb` `vscode`) is drawn again when this changes.
     pointer_over: bool,
-    /// The pointer is on a fold chevron: it is the hand there, as the
-    /// IDEs' is on what the gutter lets one click.
-    chevron_hovered: bool,
-    /// Where the bar's track starts below the view's top: under the "ide"
-    /// corner's row, which ends over the bar's column (`corner::track_top`),
-    /// else 0. Set as the corner renders, read by the bar's paint and pointer.
-    bar_top: Pixels,
-    /// The bar along the view's bottom, there while a line is longer than
-    /// the text area (never with soft wrap): its drag and fades, whether
-    /// the pointer is on it, and the longest line's chars at a buffer
-    /// version (counted once an edit).
+    gutter_action_hovered: bool,
     hbar: crate::scrollbar::BarState,
     hbar_hovered: bool,
-    longest: Option<(u64, usize)>,
+    text_width: Pixels,
     badge: (usize, usize, usize),
     blame_hovered: bool,
-    /// How far below the editor's top the status badge sits: under the find
-    /// bar's band while the bar is open (`FindBar`).
-    status_top: Pixels,
     /// A Markdown preview to the right of this editor, as wide as it, with
     /// this gap between: Fleet's status badge (and the problems widget it
     /// opens) sits at the preview's top right then (`workspace/markdown.rs`).
@@ -1540,7 +1553,7 @@ pub fn bind_keys(cx: &mut App) {
     // Fallbacks for the keys every editor has; the Fleet keymap in
     // `keymap.rs` binds the rest and may override these.
     use gpui::KeyBinding;
-    let ctx = Some("Editor");
+    let ctx = Some("Editor || DiffText");
     cx.bind_keys([
         KeyBinding::new("up", MoveUp, ctx),
         KeyBinding::new("down", MoveDown, ctx),
@@ -1558,17 +1571,28 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pagedown", PageDown, ctx),
         KeyBinding::new("shift-pageup", SelectPageUp, ctx),
         KeyBinding::new("shift-pagedown", SelectPageDown, ctx),
+        KeyBinding::new("escape", Cancel, ctx),
+    ]);
+    let ctx = Some("Editor");
+    cx.bind_keys([
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("shift-backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("enter", Newline, ctx),
         KeyBinding::new("tab", Tab, ctx),
         KeyBinding::new("shift-tab", Outdent, ctx),
-        KeyBinding::new("escape", Cancel, ctx),
     ]);
 }
 
 impl EditorView {
+    pub fn goto_preview(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new(document, cx);
+        view.read_only = true;
+        view.bare = true;
+        view.goto_preview = true;
+        view
+    }
+
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
         let cursor = Cursor::new(&document.read(cx).buffer);
         // A shown document parses off the main thread from the start, so
@@ -1576,7 +1600,13 @@ impl EditorView {
         // a long file on it.
         document.update(cx, |doc, cx| doc.schedule_parse(cx));
         // Any view's edit repaints this one, and tells the workspace.
-        cx.subscribe(&document, |_, _doc, event: &DocumentEvent, cx| {
+        cx.subscribe(&document, |this, _doc, event: &DocumentEvent, cx| {
+            if matches!(event, DocumentEvent::Changed | DocumentEvent::StatusChanged) {
+                this.status_hovered = None;
+                this.close_status(cx);
+                this.status_bars.clear();
+                this.status_overview = None;
+            }
             match event {
                 DocumentEvent::Changed => cx.emit(EditorEvent::Changed),
                 DocumentEvent::Saved => cx.emit(EditorEvent::Saved),
@@ -1603,11 +1633,12 @@ impl EditorView {
             scroll_y: px(0.),
             scroll_x: px(0.),
             last_bounds: Bounds::default(),
+            page_height: px(0.),
             tm: TextMetrics::current(cx),
             text_zoom: 1.,
             options,
             focus_handle: cx.focus_handle(),
-            dragging: false,
+            dragging: None,
             text_drag: None,
             marked: None,
             search: None,
@@ -1619,18 +1650,22 @@ impl EditorView {
             interline: None,
             line_wash: None,
             bare: false,
+            goto_preview: false,
             soft_wrap_override: None,
             center_pending: false,
             reveal_x: false,
+            caret_in_view: false,
             goals: inlay::Goals::default(),
             expand_history: Vec::new(),
             expand_last: None,
             gutter_hovered: false,
             breakpoint_menu_row: None,
             lens_boxes: Vec::new(),
-            hinted_rows: Vec::new(),
+            hover_rows: inlay::HoverRows::default(),
             lens_hovered: None,
             hovered_row: None,
+            status_bars: Vec::new(),
+            status_overview: None,
             status_hovered: None,
             status_popup: None,
             blame: None,
@@ -1641,6 +1676,7 @@ impl EditorView {
             space_px: px(0.),
             read_only: false,
             read_only_hint: None,
+            big_file: None,
             run_rows: None,
             sql_driver: None,
             problems_open: false,
@@ -1652,7 +1688,7 @@ impl EditorView {
             typo_hovered: None,
             hover_position: Point::default(),
             problem_tooltip_shown: false,
-            hover_epoch: 0,
+            problem_card: crate::list::Anchor::default(),
             hover_task: None,
             smart: smart::SmartState::default(),
             scroll_rest: Point::default(),
@@ -1662,13 +1698,11 @@ impl EditorView {
             bar: crate::scrollbar::BarState::default(),
             bar_hovered: false,
             pointer_over: false,
-            chevron_hovered: false,
-            bar_top: px(0.),
+            gutter_action_hovered: false,
             hbar: crate::scrollbar::BarState::default(),
             hbar_hovered: false,
-            longest: None,
+            text_width: px(0.),
             badge: (0, 0, 0),
-            status_top: px(0.),
             status_beside: std::cell::Cell::new(None),
             top_inset: px(0.),
             caret_glide: None,
@@ -1870,10 +1904,8 @@ impl EditorView {
         true
     }
 
-    /// The problem under the pointer, from the row and a monospace column
-    /// (an estimate on a wrapped row).
     fn problem_at(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
-        let offset = self.char_under_pointer(position, cx)?;
+        let offset = self.hover_offset(position, true, cx)?;
         self.document
             .read(cx)
             .cached_problems()
@@ -1881,34 +1913,31 @@ impl EditorView {
             .position(|p| p.range.start <= offset && offset < p.range.end.max(p.range.start + 1))
     }
 
-    /// The char under the pointer, as `problem_at` finds it.
-    fn char_under_pointer(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+    pub(crate) fn offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+        self.hover_offset(position, false, cx)
+    }
+
+    fn hover_offset(&self, position: Point<Pixels>, include_end: bool, cx: &App) -> Option<usize> {
         let bounds = self.last_bounds;
-        if !bounds.contains(&position) {
+        let left = bounds.left() + self.text_offset() + px(self.tm.gutter_width);
+        let top = bounds.top() + self.line_height() * self.sticky_rows.len() as f32;
+        if !bounds.contains(&position)
+            || position.x < left
+            || position.y < top
+            || self.map.version != Some(self.version(cx))
+        {
             return None;
         }
         let y = position.y - bounds.origin.y + self.scroll_y;
-        let d = self.map.row_at(y);
-        if self.map.is_gap(d) {
-            return None;
-        }
-        let (row, seg) = self.map.at(d);
-        if seg > 0 {
-            return None;
-        }
-        let x = position.x - bounds.origin.x - self.text_offset() - px(self.tm.gutter_width)
-            + self.scroll_x;
-        if x < px(0.) {
-            return None;
-        }
-        let col = self.column_under(row, x)?;
-        let doc = self.document.read(cx);
-        if row >= doc.buffer.line_count() {
-            return None;
-        }
-        let line_start = doc.buffer.line_to_char(row);
-        let line_len = doc.buffer.line(row).chars().count();
-        Some(line_start + col.min(line_len))
+        self.hover_rows
+            .offset(&self.map, y, position.x, include_end)
+    }
+
+    fn hide_problem_hover(&mut self) {
+        self.hover_task = None;
+        self.problem_hovered = None;
+        self.typo_hovered = None;
+        self.problem_tooltip_shown = false;
     }
 
     /// Tracks the problem under the pointer; its tooltip shows after
@@ -1923,7 +1952,7 @@ impl EditorView {
             None
         };
         let typo = match (hovered, self.options.problem_tooltip && !over_corner) {
-            (None, true) => self.char_under_pointer(position, cx).and_then(|offset| {
+            (None, true) => self.offset_at_point(position, cx).and_then(|offset| {
                 self.document
                     .update(cx, |d, cx| d.misspelling_at(offset, cx))
                     .map(|(r, _)| r)
@@ -1932,19 +1961,32 @@ impl EditorView {
             _ => None,
         };
         if hovered == self.problem_hovered && typo == self.typo_hovered {
+            if self.problem_tooltip_shown {
+                self.hover_task = None;
+            }
+            return;
+        }
+        if self.problem_tooltip_shown && hovered.is_none() && typo.is_none() {
+            if self.hover_task.is_none() {
+                self.hover_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(smart::HOVER_LINGER).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.hide_problem_hover();
+                        cx.notify();
+                    });
+                }));
+            }
             return;
         }
         self.problem_hovered = hovered;
-        self.typo_hovered = typo.clone();
+        self.typo_hovered = typo;
         self.hover_position = position;
         self.problem_tooltip_shown = false;
-        self.hover_epoch += 1;
         self.hover_task = None;
-        if hovered.is_none() && typo.is_none() {
+        if hovered.is_none() && self.typo_hovered.is_none() {
             cx.notify();
             return;
         }
-        let epoch = self.hover_epoch;
         let delay = cx
             .global::<AppSettings>()
             .settings
@@ -1954,14 +1996,16 @@ impl EditorView {
                 .timer(Duration::from_millis(delay))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.hover_epoch == epoch
-                    && (this.problem_hovered.is_some() || this.typo_hovered.is_some())
-                {
-                    this.problem_tooltip_shown = true;
-                    cx.notify();
-                }
+                this.hover_task = None;
+                this.problem_tooltip_shown = true;
+                cx.notify();
             });
         }));
+    }
+
+    pub(crate) fn overlay_gutter(&self, cx: &App) -> f32 {
+        let git = self.options.scrollbar_marks && !self.document.read(cx).hunks.is_empty();
+        overlay_gutter(cx.global::<Metrics>(), git)
     }
 
     /// The file status badge, the problems widget over the editor's top
@@ -1972,9 +2016,6 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
-        // The bar's track starts under the "ide" corner's row, set below
-        // while that row shows.
-        self.bar_top = px(0.);
         if !self.options.file_status {
             return out;
         }
@@ -1984,38 +2025,36 @@ impl EditorView {
         let count = problems.len();
         let next_chord = crate::keymap::hint_for(cx, "editor/go-to-next-problem");
         let prev_chord = crate::keymap::hint_for(cx, "editor/go-to-previous-problem");
-        let ui = |d: gpui::Div| {
-            d.font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
-                .text_color(theme.popup_text)
-        };
+        let ui = |d: gpui::Div| theme.ui_text(d).text_color(theme.popup_text);
         // The badge or the widget's header sits on an island-coloured margin
         // that cuts the current line's wash around it (batch 11).
         // M8 (agent E): under the floating debug panel when it covers this editor.
         // Over a Markdown preview to the right the find bar is not above it.
         let status_top = match self.status_beside.get() {
             Some(_) => px(0.),
-            None => self.status_top,
+            None => self.top_inset,
         }
         .max(crate::debug_panel::status_top_under_panel(cx.entity_id(), cx).unwrap_or(px(0.)));
         let shift = self
             .status_beside
             .get()
             .map_or(px(0.), |gap| self.last_bounds.size.width + gap);
-        // The box in the middle of the first line (`file_status_top`).
-        let box_top = file_status_top(m.file_status_size, self.tm.line_height);
-        // On a tall line (zoomed text) the margin stops its own width above
-        // the box, with round corners there too, the wash showing over it.
-        let (margin_top, margin_pad) = file_status_margin(box_top, m.file_status_margin);
+        let right = self.overlay_gutter(cx) + m.file_status_margin / 2.;
+        let badge_right = right + m.file_status_margin;
+        let (margin_top, margin_pad) =
+            file_status_margin(self.tm.line_height, status_top > px(0.), &m);
+        let box_top = margin_top + margin_pad;
         let cutout = |d: gpui::Div| {
             d.absolute()
                 .top(status_top + px(margin_top))
-                .right(px(m.file_status_right - m.file_status_margin) - shift)
+                .right(px(right) - shift)
                 .pt(px(margin_pad))
-                .when(margin_top > 0., |d| d.rounded_t(px(m.file_status_radius)))
+                .rounded(px(m.editor_overlay_radius))
                 .px(px(m.file_status_margin))
                 .pb(px(m.file_status_margin))
                 .bg(theme.island_background)
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .flex()
                 .items_center()
         };
@@ -2075,30 +2114,7 @@ impl EditorView {
             let popup = (self.corner_open || self.corner_menu.is_some()) && !counters.is_empty();
             let glyph = |kind: corner::Kind| corner::kind_icon(kind, &theme, &m);
             let hover = theme.problems_weak_tag_bg;
-            // The row runs to the view's edge, its last button over the
-            // scroll bar's column (RustRover's form); the bar's track starts
-            // under it.
-            let row_right = corner::row_right(
-                crate::scrollbar::zone(self.tm.scrollbar_thumb, &m),
-                m.file_status_size,
-            );
-            let row_bottom = status_top
-                + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
-            if self.status_beside.get().is_none() {
-                self.bar_top = px(corner::track_top(
-                    Some(f32::from(row_bottom)),
-                    f32::from(self.last_bounds.size.height),
-                ));
-            }
-            // A press on the row is the row's: it neither sets the caret in
-            // the text under it (Next went from line 1 again, no further than
-            // the first problem) nor reaches the bar.
             let row = cutout(ui(div()))
-                .right(px(row_right) - shift)
-                .pr(px(0.))
-                .occlude()
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .rounded_b(px(m.file_status_radius))
                 .gap(px(m.corner_gap))
                 .map(|d| {
                     if counters.is_empty() {
@@ -2155,9 +2171,7 @@ impl EditorView {
                                 this.corner_hover.0 = *over;
                                 if *over {
                                     this.corner_open = true;
-                                    this.problem_hovered = None;
-                                    this.typo_hovered = None;
-                                    this.problem_tooltip_shown = false;
+                                    this.hide_problem_hover();
                                 }
                                 this.corner_close_later(cx);
                                 cx.notify();
@@ -2187,9 +2201,9 @@ impl EditorView {
                 })
                 .into_any_element();
             out.push(row);
-            let top = row_bottom;
+            let top = status_top + px(box_top + m.file_status_size + m.file_status_margin);
             let right = px(corner::under_right(
-                row_right,
+                badge_right,
                 !compact && !counters.is_empty(),
                 m.file_status_size,
                 m.corner_gap,
@@ -2211,10 +2225,7 @@ impl EditorView {
             } else {
                 "Open Problems"
             };
-            // Its margin's lower corners are rounded as the badge's (M10 pass, `wrap`:
-            // the wash of a wrapped line shows round them).
             let badge = cutout(ui(div()))
-                .rounded_b(px(m.file_status_radius))
                 .child(
                     box_20(div().id("file-status"))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_problems(cx)))
@@ -2245,9 +2256,8 @@ impl EditorView {
                 .into_any_element();
             out.push(badge);
             out.extend(self.render_reload_projects(
-                status_top
-                    + px(margin_top + margin_pad + m.file_status_size + 2. * m.file_status_margin),
-                px(m.file_status_right) - shift,
+                status_top + px(box_top + m.file_status_size + 2. * m.file_status_margin),
+                px(badge_right) - shift,
                 &theme,
                 &m,
                 cx,
@@ -2478,13 +2488,12 @@ impl EditorView {
             out.push(
                 div()
                     .absolute()
-                    .top(px(card_top))
-                    .right(px(m.problems_card_right) - shift)
+                    .top(status_top + px(card_top))
+                    .right(px(right) - shift)
                     .flex()
                     .flex_col()
                     .items_end()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .text_color(theme.popup_text)
                     .child(card)
                     .child(hints)
@@ -2631,6 +2640,10 @@ impl EditorView {
         self.with_buffer(cx, |c, _| c.selection.range())
     }
 
+    pub fn selection_counts(&mut self, cx: &App) -> (usize, usize) {
+        self.with_buffer(cx, |c, _| c.selection_counts())
+    }
+
     pub fn selected_text(&mut self, cx: &App) -> String {
         self.with_buffer(cx, |c, b| c.selected_text(b))
     }
@@ -2732,15 +2745,12 @@ impl EditorView {
         f(&self.cursor, &doc.buffer)
     }
 
-    fn line_height(&self) -> Pixels {
+    pub(crate) fn line_height(&self) -> Pixels {
         px(self.tm.line_height)
     }
 
     fn rows_per_page(&self) -> usize {
-        page_rows(
-            f32::from(self.last_bounds.size.height),
-            f32::from(self.line_height()),
-        )
+        page_rows(self.page_height.into(), self.line_height().into())
     }
 
     // ---- folds and the map ----------------------------------------------------
@@ -2749,7 +2759,7 @@ impl EditorView {
     fn sync_map(&mut self, cx: &App) {
         // An interline block takes the whole display rows nearest its height,
         // so a zoom or a skin (the tui grid's rows) resizes it.
-        let blocks: Vec<(usize, usize)> = match &self.interline {
+        let mut blocks: Vec<(usize, usize)> = match &self.interline {
             Some((row, height, _)) => {
                 let lh = f32::from(self.line_height());
                 let want = height(cx.global::<Metrics>());
@@ -2762,11 +2772,13 @@ impl EditorView {
             }
             None => Vec::new(),
         };
+        let leading = self.reserve_status_space(&mut blocks, cx);
         let blocks = match &self.embed {
             Some(embed) => embed::with_fillers(blocks, &embed.fillers),
             None => blocks,
         };
-        if self.map.blocks != blocks {
+        if self.map.leading != leading || self.map.blocks != blocks {
+            self.map.leading = leading;
             self.map.blocks = blocks;
             self.map.version = None;
         }
@@ -2837,8 +2849,10 @@ impl EditorView {
                 (hints, Vec::new())
             };
             let hints = inlay::Hints::new(hints, buffer, wrap_cols, pads, color);
-            rewrap =
-                wrap_cols.is_some() && (self.map.hints != hints || self.map.no_wrap != no_wrap);
+            if self.map.hints != hints || self.map.no_wrap != no_wrap {
+                rewrap = wrap_cols.is_some();
+                self.text_width = px(0.);
+            }
             self.map.no_wrap = no_wrap;
             self.map.hints = hints;
             self.map.hints_for = hints_for;
@@ -2859,9 +2873,18 @@ impl EditorView {
         let hidden = link_fold::Hidden::new(hidden);
         if self.map.hidden != hidden {
             self.map.hidden = hidden;
-            rewrap |= wrap_cols.is_some();
+            rewrap = true;
         }
-        if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols || rewrap {
+        let tab_changed = self
+            .map
+            .wrapped
+            .as_ref()
+            .is_some_and(|(_, _, tab, _)| *tab != buffer.indent.width);
+        if self.map.version != Some(version)
+            || self.map.wrap_cols != wrap_cols
+            || tab_changed
+            || rewrap
+        {
             // The same text wrapped at another width (the window resized, a
             // panel dragged, soft wrap toggled): the text at the view's top
             // stays there, as the rows above it wrap into more or fewer.
@@ -2870,6 +2893,7 @@ impl EditorView {
                 && self.scroll_y > px(0.))
             .then(|| self.map.top_anchor(self.scroll_y));
             self.map.rebuild(buffer, wrap_cols);
+            self.text_width = px(0.);
             if let Some(anchor) = anchor {
                 self.scroll_y = self.map.scroll_to_anchor(&anchor);
             }
@@ -2889,7 +2913,7 @@ impl EditorView {
     /// Whether the view scrolls sideways: without soft wrap, or with it
     /// while a row left whole (a Markdown table's) is wider than the view.
     pub(super) fn scrolls_sideways(&self) -> bool {
-        !self.options.soft_wrap || self.map.wide_cols > 0
+        !self.options.soft_wrap || self.map.wide_cols > 0 || self.status_columns() > 0
     }
 
     /// `editor.softWrapEnabled`: the columns a row wraps at, from the view's
@@ -3094,10 +3118,9 @@ impl EditorView {
         // Only the sticky headers above the caret's line can stick over it (the
         // last frame's may belong to a scope the caret has left: Page Up from the
         // end of `main.rs` to line 5 keeps Fleet's one row of margin, M10).
-        let sticky = lh * self.sticky_rows.iter().filter(|r| **r < point.row).count() as f32;
-        let (above, below) = if height
+        let covered = self.covered_top(point.row);
+        let (above, below) = if height - covered
             >= lh * (EDITOR_SCROLL_MARGIN_TOP_LINES + EDITOR_SCROLL_MARGIN_BOTTOM_LINES + 1.)
-                + sticky
         {
             (
                 lh * EDITOR_SCROLL_MARGIN_TOP_LINES,
@@ -3106,8 +3129,7 @@ impl EditorView {
         } else {
             (px(0.), px(0.))
         };
-        // The find bar's band covers the view's top as sticky lines do.
-        let covered = sticky + self.top_inset;
+        let top = top.max(bottom - (height - covered).max(lh));
         if top < self.scroll_y + covered + above {
             self.scroll_y = (top - covered - above).max(self.min_scroll_y());
         } else if bottom + below > self.scroll_y + height {
@@ -3116,32 +3138,14 @@ impl EditorView {
         }
     }
 
-    /// Sideways, without soft wrap: scrolls just enough for the caret to be
-    /// in the text area with `EDITOR_SCROLL_MARGIN_COLUMNS` beside it, so
-    /// what is typed at a long line's end stays in view.
-    fn reveal_caret_x(&mut self, window: &mut Window, cx: &App) {
-        let at = self.cursor_position(cx);
-        let doc = self.document.read(cx);
-        let theme = cx.global::<Theme>();
-        let (line, column) = self.map.display_line_at(&doc.buffer, at);
-        let shaped =
-            shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let x = shaped.x_for_index(line.display_byte_for_char(column)) + self.wrap_x_at(at);
-        let view = self.last_bounds.size.width
-            - self.text_offset()
-            - px(self.tm.gutter_width)
-            - px(self.tm.wrap_reserve);
-        let margin = self.space_width() * EDITOR_SCROLL_MARGIN_COLUMNS;
-        self.scroll_x = px(scroll_x_to_show(
-            f32::from(self.scroll_x),
-            f32::from(x),
-            f32::from(view),
-            f32::from(margin),
-        ));
+    fn covered_top(&self, row: usize) -> Pixels {
+        let lh = self.line_height();
+        let pinned = self.sticky_rows.iter().filter(|r| **r < row).count();
+        let count = header_limit(self.last_bounds.size.height, lh, pinned);
+        self.top_inset.max(lh * count as f32)
     }
 
-    /// Scrolls the caret's row to the middle of the view (a jump: goto, find).
-    /// Scrolls the caret's row to the middle of the view, visible or not.
+    /// Positions a jump even when its destination is already visible.
     fn center_cursor_always(&mut self, cx: &App) {
         self.sync_map(cx);
         self.reveal_x = true;
@@ -3154,7 +3158,13 @@ impl EditorView {
         let point = self.cursor_position(cx);
         let row = self.map.display_row(point.row, point.column);
         let max = self.max_scroll_y(cx);
-        self.scroll_y = (self.map.top(row) - (height - lh) / 2.).clamp(self.min_scroll_y(), max);
+        let above = self.top_inset
+            + jump_offset(
+                height - self.top_inset,
+                lh,
+                self.goto_preview && self.tm.cell.is_none(),
+            );
+        self.scroll_y = (self.map.top(row) - above).clamp(self.min_scroll_y(), max);
     }
 
     fn center_cursor(&mut self, cx: &App) {
@@ -3173,9 +3183,10 @@ impl EditorView {
         let top = self.map.top(row);
         // A row under the find bar's band is out of view (Fleet scrolls a
         // match there into the band's room, M10 editor forms).
-        if top < self.scroll_y + self.top_inset || top + lh > self.scroll_y + height {
+        if top < self.scroll_y + self.covered_top(point.row) || top + lh > self.scroll_y + height {
             let max = self.max_scroll_y(cx);
-            self.scroll_y = (top - height / 2.).clamp(self.min_scroll_y(), max);
+            let above = self.top_inset + jump_offset(height - self.top_inset, lh, false);
+            self.scroll_y = (top - above).clamp(self.min_scroll_y(), max);
         }
     }
 
@@ -3198,6 +3209,7 @@ impl EditorView {
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
+        self.caret_glide = None;
         self.expand_last = None;
         self.reveal_carets(cx);
         self.scroll_to_cursor(cx);
@@ -3207,6 +3219,7 @@ impl EditorView {
     }
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
+        self.close_status(cx);
         // Fleet hides the hovered row's breakpoint hint once the caret moves,
         // until the pointer moves again (M10 editor forms, `fold`, `folded-caret`).
         self.hovered_row = None;
@@ -3720,6 +3733,9 @@ impl EditorView {
             cx.notify();
             return;
         }
+        if self.selecting_columns() {
+            self.dragging = None;
+        }
         self.go(cx, |c, b| {
             let head = c.selection.head;
             c.clear_extra();
@@ -3957,24 +3973,16 @@ impl EditorView {
 
     /// How far below the top the status badge sits (the find bar's band).
     pub fn status_top(&self) -> Pixels {
-        self.status_top
+        self.top_inset
     }
 
-    /// Fleet keeps the status badge under the find bar (seventeenth pass).
-    pub fn set_status_top(&mut self, top: Pixels, cx: &mut Context<Self>) {
-        if self.status_top != top {
-            self.status_top = top;
-            cx.notify();
-        }
-    }
-
-    /// The find bar's band (`top_inset`): opening it leaves the view where it
-    /// was and adds the band to the scroll range above the text, as Fleet's
-    /// thumb shows (M10 editor forms, `find`); closing it takes the band away.
-    pub fn set_top_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+    pub fn set_find_inset(&mut self, inset: Pixels, reveal: bool, cx: &mut Context<Self>) {
         if self.top_inset != inset {
             self.top_inset = inset;
             self.scroll_y = self.scroll_y.max(-inset);
+            if reveal {
+                self.center_cursor(cx);
+            }
             cx.notify();
         }
     }
@@ -3984,7 +3992,7 @@ impl EditorView {
         -self.top_inset
     }
 
-    pub fn set_search(&mut self, search: Option<Search>, cx: &mut Context<Self>) {
+    pub fn set_search(&mut self, search: Option<SearchMatches>, cx: &mut Context<Self>) {
         if self.search != search {
             self.search = search;
             self.search_generation += 1;
@@ -4005,7 +4013,6 @@ impl EditorView {
         }
         let buffer = &self.document.read(cx).buffer;
         let mut rows: Vec<usize> = search
-            .matches
             .iter()
             .map(|m| {
                 let p = buffer.offset_to_point(m.start);
@@ -4088,7 +4095,11 @@ impl EditorView {
     pub fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.select(b, range.start, range.end));
         self.reveal_carets(cx);
-        self.center_cursor(cx);
+        if self.embed.is_some() {
+            self.scroll_to_cursor(cx);
+        } else {
+            self.center_cursor(cx);
+        }
         self.restart_blink(cx);
         cx.notify();
     }
@@ -4124,6 +4135,9 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         let row = at.as_ref().map(|(row, _, _)| *row);
+        if at.is_some() {
+            self.close_status(cx);
+        }
         self.interline = at;
         // Fleet scrolls the block into view with two rows of text under it.
         self.sync_map(cx);
@@ -4202,44 +4216,11 @@ impl EditorView {
     /// The selection, or the whole current line when there is none (what
     /// Fleet copies on a bare Ctrl+C). Several carets copy their selections
     /// joined by newlines.
-    fn selected_or_line(&mut self, cx: &App) -> String {
-        self.with_buffer(cx, |c, b| {
-            let selections = c.selections();
-            if selections.len() > 1 {
-                return selections
-                    .iter()
-                    .map(|s| {
-                        if s.is_empty() {
-                            b.line(b.offset_to_point(s.head).row)
-                        } else {
-                            b.slice(s.range())
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-            }
-            if c.selection.is_empty() {
-                let row = c.cursor_point(b).row;
-                let mut line = b.line(row);
-                line.push('\n');
-                line
-            } else {
-                c.selected_text(b)
-            }
-        })
+    pub(crate) fn selected_or_line(&mut self, cx: &App) -> String {
+        self.with_buffer(cx, |c, b| c.selected_or_line(b))
     }
 
     // ---- mouse ----------------------------------------------------------
-
-    /// The run icon's box's left edge, from the gutter's left. The tui
-    /// gutter keeps the run icon in its own first cell.
-    fn run_icon_left(&self) -> Pixels {
-        if self.options.run_after_numbers && self.tm.cell.is_none() {
-            px(self.tm.gutter_number_right + 4.)
-        } else {
-            px(self.tm.run_icon_x)
-        }
-    }
 
     /// Where the menu of the run icon clicked at `position` goes, in window
     /// coordinates: its top-left corner `run_icon_menu_dx` left of the
@@ -4253,7 +4234,7 @@ impl EditorView {
             .map
             .row_at(position.y - bounds.origin.y + self.scroll_y);
         let row_top = bounds.origin.y + self.map.top(d) - self.scroll_y;
-        let left = bounds.origin.x + self.text_offset() + self.run_icon_left();
+        let left = bounds.origin.x + self.text_offset() + px(self.tm.run_icon_x);
         if self.tm.cell.is_some() {
             return point(left, row_top + lh);
         }
@@ -4273,6 +4254,9 @@ impl EditorView {
         let bounds = self.last_bounds;
         let lh = self.line_height();
         let y_in = position.y - bounds.origin.y;
+        if let Some(ix) = self.status_at(position) {
+            return Hit::LineStatus(ix);
+        }
         if y_in >= px(0.) {
             let sticky = (y_in / lh).floor() as usize;
             if sticky < self.sticky_rows.len() {
@@ -4287,12 +4271,10 @@ impl EditorView {
                 None => Hit::Gap,
             };
         }
-        let (row, seg) = self.map.at(d);
-        if position.x - bounds.origin.x < px(self.tm.line_status_hit) {
-            if let Some(ix) = self.hunk_at(row, cx) {
-                return Hit::LineStatus(ix);
-            }
+        if self.map.is_gap(d) {
+            return Hit::Gap;
         }
+        let (row, seg) = self.map.at(d);
         let x_in = position.x - bounds.origin.x - self.text_offset();
         if self.in_status_cell(x_in) && seg == 0 {
             if let Some(ix) = self.tui_hunk_at(row, cx) {
@@ -4305,22 +4287,13 @@ impl EditorView {
         if on_spot && self.breakpoint_rows(cx).contains(&row) {
             return Hit::Breakpoint(row);
         }
-        let run_left = self.run_icon_left();
-        if self.options.run_in_gutter
-            && seg == 0
-            && x_in >= run_left
-            && x_in < run_left + px(self.tm.icon_size)
-        {
+        let on_icon = seg == 0 && self.tm.in_run_column(x_in);
+        if on_icon && self.options.run_in_gutter {
             if let Some((_, ix)) = self.run_rows(cx).iter().find(|(r, _)| *r == row) {
                 return Hit::RunIcon(*ix);
             }
         }
-        // M9: a gutter mark, in the run icon's place.
-        if self.options.gutter_marks
-            && seg == 0
-            && x_in >= run_left
-            && x_in < run_left + px(self.tm.icon_size)
-        {
+        if on_icon && self.options.gutter_marks {
             if let Some(ix) = self.gutter_marks.iter().position(|(r, _)| *r == row) {
                 return Hit::GutterMark(ix);
             }
@@ -4375,11 +4348,11 @@ impl EditorView {
                     &self.options,
                     window,
                 );
-                let disp = tail.closest_index_for_x(x - mark_right);
+                let disp = crate::text_rows::closest_byte(&tail, x - mark_right);
                 let col = tail_col + tail_line.char_for_display_byte(disp);
                 return Hit::Text(buffer.point_to_offset(TextPoint::new(fold.end_row, col)));
             }
-            let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
+            let disp_byte = crate::text_rows::closest_byte(&shaped, x.max(px(0.)));
             let column = line.char_for_display_byte(disp_byte);
             return Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)));
         }
@@ -4392,7 +4365,7 @@ impl EditorView {
             .iter()
             .find(|m| x >= shaped.x_for_index(m.start) && x < shaped.x_for_index(m.end))
             .map(|m| range.start + line.char_for_display_byte(m.start));
-        let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
+        let disp_byte = crate::text_rows::closest_byte(&shaped, x.max(px(0.)));
         let continues = self.map.continues(row, seg);
         let column = line.clicked_column(disp_byte, &range, continues);
         let on_mark = on_mark.map(|c| buffer.point_to_offset(TextPoint::new(row, c)));
@@ -4414,7 +4387,7 @@ impl EditorView {
             f32::from(self.scroll_y + self.top_inset),
             f32::from(self.content_height(cx) + self.top_inset),
             view,
-            view - f32::from(self.bar_top),
+            view,
             self.tm.scrollbar_thumb_min,
         )
     }
@@ -4427,42 +4400,16 @@ impl EditorView {
         (left, width.max(px(0.)))
     }
 
-    /// How wide the text is taken to be: the longest line's chars at one
-    /// space each with the caret's margin after them (an estimate: a tab or
-    /// a wide char is more than a space), and never less than what the view
-    /// is scrolled to, so the bar's thumb always has a place.
-    fn content_width(&mut self, cx: &App) -> Pixels {
-        let buffer = &self.document.read(cx).buffer;
-        let version = buffer.version();
-        let chars = match self.longest {
-            // Soft-wrapped: only a row left whole is wider than the view.
-            _ if self.options.soft_wrap => self.map.wide_cols,
-            Some((v, chars)) if v == version => chars,
-            _ => {
-                let chars = buffer.longest_line();
-                self.longest = Some((version, chars));
-                chars
-            }
-        };
-        let text = self.space_width() * (chars as f32 + EDITOR_SCROLL_MARGIN_COLUMNS);
-        text.max(self.scroll_x + self.text_area().1)
-    }
-
     /// The bar along the bottom: its thumb along the text area's width,
-    /// None when every line fits, with soft wrap, or where the view has no
-    /// bar (the tui skin, a hosted view).
-    fn hbar_thumb(&mut self, cx: &App) -> Option<crate::scrollbar::Thumb> {
-        if self.tm.cell.is_some()
-            || self.tm.scrollbar_thumb <= 0.
-            || self.embed.is_some()
-            || !self.scrolls_sideways()
-        {
+    /// None when every line fits or the view has no bar (the tui skin, a merge result).
+    fn hbar_thumb(&self) -> Option<crate::scrollbar::Thumb> {
+        if self.tm.cell.is_some() || self.tm.scrollbar_thumb <= 0. || !self.scrolls_sideways() {
             return None;
         }
         let view = f32::from(self.text_area().1);
         crate::scrollbar::thumb(
             f32::from(self.scroll_x),
-            f32::from(self.content_width(cx)),
+            f32::from(self.max_scroll_x()) + view,
             view,
             view,
             self.tm.scrollbar_thumb_min,
@@ -4482,7 +4429,7 @@ impl EditorView {
             && along >= px(0.)
             && along < width
             && !self.on_bar(position, cx)
-            && self.hbar_thumb(cx).is_some()
+            && self.hbar_thumb().is_some()
     }
 
     /// A press on the bottom bar holds its thumb, or brings it under the
@@ -4491,7 +4438,7 @@ impl EditorView {
         if !self.on_hbar(event.position, cx) {
             return false;
         }
-        let Some(thumb) = self.hbar_thumb(cx) else {
+        let Some(thumb) = self.hbar_thumb() else {
             return false;
         };
         let at = f32::from(event.position.x - self.last_bounds.origin.x - self.text_area().0);
@@ -4510,7 +4457,6 @@ impl EditorView {
         let zone = crate::scrollbar::zone(self.tm.scrollbar_thumb, cx.global::<Metrics>());
         let across = f32::from(bounds.origin.x + bounds.size.width - position.x);
         bounds.contains(&position)
-            && position.y >= bounds.origin.y + self.bar_top
             && crate::scrollbar::in_zone(across, zone)
             && self.bar_thumb(cx).is_some()
     }
@@ -4534,7 +4480,7 @@ impl EditorView {
         let Some(thumb) = self.bar_thumb(cx) else {
             return false;
         };
-        let at = f32::from(event.position.y - self.last_bounds.origin.y - self.bar_top);
+        let at = f32::from(event.position.y - self.last_bounds.origin.y);
         let (grab, jump) = thumb.press(at);
         self.bar.drag = Some(grab);
         if let Some(scroll) = jump {
@@ -4546,6 +4492,7 @@ impl EditorView {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.helix_flush(cx);
+        self.close_quick_fixes(cx);
         self.focus_handle.focus(window, cx);
         if self.press_bar(event, cx) || self.press_hbar(event, cx) {
             return;
@@ -4556,17 +4503,16 @@ impl EditorView {
         let shift = event.modifiers.shift;
         let alt = event.modifiers.alt;
         let clicks = event.click_count;
-        if !matches!(hit, Hit::LineStatus(_)) && self.status_popup.take().is_some() {
-            cx.notify();
+        if !matches!(hit, Hit::LineStatus(_)) {
+            self.close_status(cx);
         }
         match hit {
             Hit::LineStatus(ix) => {
-                self.status_popup = if self.status_popup == Some(ix) {
-                    None
+                if self.status_index() == Some(ix) {
+                    self.close_status(cx);
                 } else {
-                    Some(ix)
-                };
-                cx.notify();
+                    self.show_status(ix, cx);
+                }
             }
             Hit::Chevron(row) => {
                 if self.map.fold_at_head(row).is_some() {
@@ -4697,7 +4643,7 @@ impl EditorView {
                     }
                 });
                 if clicks < 2 {
-                    self.dragging = true;
+                    self.dragging = Some(column::SelectionDrag::Linear);
                 }
                 self.expand_last = None;
                 self.restart_blink(cx);
@@ -4715,14 +4661,14 @@ impl EditorView {
             // Where the release finds the pointer is where the bar's look goes back to.
             self.bar_hovered = self.on_bar(event.position, cx);
             if let Some(thumb) = self.bar_thumb(cx) {
-                let at = f32::from(event.position.y - self.last_bounds.origin.y - self.bar_top);
+                let at = f32::from(event.position.y - self.last_bounds.origin.y);
                 self.bar_scroll_to(thumb.drag(at, grab), cx);
             }
             return;
         }
         if let Some(grab) = self.hbar.drag {
             self.hbar_hovered = self.on_hbar(event.position, cx);
-            if let Some(thumb) = self.hbar_thumb(cx) {
+            if let Some(thumb) = self.hbar_thumb() {
                 let at =
                     f32::from(event.position.x - self.last_bounds.origin.x - self.text_area().0);
                 self.scroll_x = px(thumb.drag(at, grab)).max(px(0.));
@@ -4738,7 +4684,7 @@ impl EditorView {
             self.drag_selection(event.position, over, cx);
             return;
         }
-        if !self.dragging {
+        if !matches!(self.dragging, Some(column::SelectionDrag::Linear)) {
             return;
         }
         if let Hit::Text(offset) = self.hit(event.position, window, cx) {
@@ -4755,7 +4701,7 @@ impl EditorView {
         self.smart.hover_selecting = false;
         self.bar.drag = None;
         self.hbar.drag = None;
-        self.dragging = false;
+        self.dragging = None;
         // A Markdown selection's toolbar waits for the button's release.
         self.md_select_mouse_up();
         // Selected text let go: moved, or copied with Ctrl (Option on macOS).
@@ -4787,10 +4733,10 @@ impl EditorView {
         }
         let x_in = position.x - bounds.origin.x - self.text_offset();
         let in_gutter = bounds.contains(&position) && x_in < px(self.tm.gutter_width);
+        let y = position.y - bounds.top() + self.scroll_y;
         let mut lens = None;
         let menu_row = self.breakpoint_menu_row;
         let row = if bounds.contains(&position) {
-            let y = position.y - bounds.origin.y + self.scroll_y;
             let d = self.map.row_at(y);
             match self.map.lens_at(d) {
                 // A code vision row is no line's: no breakpoint hint on it.
@@ -4798,6 +4744,7 @@ impl EditorView {
                     lens = self.lens_hit(row, position).map(|ix| (row, ix));
                     None
                 }
+                None if y < px(0.) || d >= self.map.total || self.map.is_gap(d) => None,
                 None => Some(self.map.at(d).0),
             }
         } else {
@@ -4813,32 +4760,33 @@ impl EditorView {
             && x_in >= chevron_left
             && x_in < chevron_left + px(self.tm.icon_size)
             && row.is_some_and(|row| {
-                let y = position.y - bounds.origin.y + self.scroll_y;
                 self.map.at(self.map.row_at(y)).1 == 0
                     && (self.map.fold_at_head(row).is_some() || self.document.update_folds(cx, row))
             });
-        if on_chevron != self.chevron_hovered {
-            self.chevron_hovered = on_chevron;
-            cx.notify();
-        }
+        let on_icon = in_gutter
+            && self.tm.cell.is_none()
+            && self.tm.in_run_column(x_in)
+            && position.y >= bounds.top() + self.line_height() * self.sticky_rows.len() as f32
+            && self.hover_rows.has_gutter_action(&self.map, y);
+        let on_action = on_chevron || on_icon;
         let status = match row {
             Some(r) if self.in_status_cell(x_in) => self.tui_hunk_at(r, cx),
-            Some(r) if position.x - bounds.origin.x < px(self.tm.line_status_hit) => {
-                self.hunk_at(r, cx)
-            }
-            _ => None,
+            _ => self.status_at(position),
         };
+        let row = row.filter(|_| !on_action && (status.is_none() || self.tm.cell.is_some()));
         let blame_hovered = self.tm.cell.is_some()
             && self.blame.is_some()
             && bounds.contains(&position)
             && x_in < px(0.)
             && x_in >= -px(self.tm.blame_width);
         if in_gutter != self.gutter_hovered
+            || on_action != self.gutter_action_hovered
             || row != self.hovered_row
             || status != self.status_hovered
             || blame_hovered != self.blame_hovered
         {
             self.gutter_hovered = in_gutter;
+            self.gutter_action_hovered = on_action;
             self.hovered_row = row;
             self.status_hovered = status;
             self.blame_hovered = blame_hovered;
@@ -4850,8 +4798,12 @@ impl EditorView {
             self.breakpoint_menu_row = None;
             cx.notify();
         }
-        self.hover_problem(position, cx);
-        self.smart_track_pointer(position, cx);
+        if self.problem_tooltip_shown && self.problem_card.bounds().contains(&position) {
+            self.hover_task = None;
+        } else if !self.quick_fixes_open() && !crate::tooltip::menu_shown(cx) {
+            self.hover_problem(position, cx);
+            self.smart_track_pointer(position, cx);
+        }
     }
 
     /// The code vision entry above buffer row `row` under a window point,
@@ -4866,145 +4818,23 @@ impl EditorView {
             .map(|(_, ix, _)| *ix)
     }
 
-    /// The hunk whose rows hold `row` (a deletion sits on its row).
-    fn hunk_at(&self, row: usize, cx: &App) -> Option<usize> {
-        self.document
-            .read(cx)
-            .hunks
-            .iter()
-            .position(|h| hunk_covers(h, row))
-    }
-
-    /// The line-status popup: ↓ and ↑ step through the hunks, Revert puts
-    /// HEAD's lines back, Diff opens the Changed Files tab (M4, later), ×
-    /// closes (ninth pass: a 198 × 35.33 popup-coloured pill 39.33 above the
-    /// hunk, 6 inside the island).
-    fn render_status_popup(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let ix = self.status_popup?;
-        let (row, count) = {
-            let doc = self.document.read(cx);
-            (doc.hunks.get(ix)?.row, doc.hunks.len())
-        };
-        let theme = cx.global::<Theme>().clone();
-        let tm = self.tm;
-        let d = self.map.display_row(row, 0);
-        let top = self.map.top(d) - self.scroll_y - px(tm.line_status_popup_above);
-        let m = *cx.global::<Metrics>();
-        let button = |id: &'static str, label: &'static str, enabled: bool| {
-            div()
-                .id(id)
-                .h_full()
-                .px(px(m.popup_row_pad_x))
-                .flex()
-                .items_center()
-                .rounded(px(m.popup_row_radius))
-                .text_color(if enabled {
-                    theme.popup_text
-                } else {
-                    theme.text_secondary
-                })
-                .when(enabled, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(theme.list_bg_hovered))
-                })
-                .child(label)
-        };
-        let separator = || {
-            div()
-                .w(px(1.))
-                .h(px(m.find_bar_separator_height))
-                .mx(px(m.find_bar_separator_gap_left))
-                .bg(theme.separator)
-        };
-        Some(
-            deferred(
-                div()
-                    .id("line-status-popup")
-                    .occlude()
-                    .absolute()
-                    .top(top)
-                    .left(px(tm.line_status_popup_left))
-                    .w(px(tm.line_status_popup_width))
-                    .h(px(tm.line_status_popup_height))
-                    .px(px(m.popup_pad))
-                    .flex()
-                    .items_center()
-                    .rounded(px(m.popup_radius))
-                    .border_1()
-                    .border_color(theme.popup_border)
-                    .bg(theme.popup_bg)
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
-                    .shadow(vec![BoxShadow {
-                        color: theme.shadow_medium,
-                        offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                        blur_radius: px(m.popup_shadow_blur),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .child(
-                        button("status-next", "↓", ix + 1 < count).on_click(
-                            cx.listener(move |this, _, _, cx| this.step_status_popup(1, cx)),
-                        ),
-                    )
-                    .child(button("status-prev", "↑", ix > 0).on_click(
-                        cx.listener(move |this, _, _, cx| this.step_status_popup(-1, cx)),
-                    ))
-                    .child(separator())
-                    .child(
-                        button("status-revert", "Revert", true).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.document.update(cx, |d, cx| d.revert_hunk(ix, cx));
-                                this.status_popup = None;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        button("status-diff", "Diff", true)
-                            .tooltip(crate::tooltip::Tooltip::text("Show Diff"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.status_popup = None;
-                                cx.emit(EditorEvent::ShowDiff);
-                                cx.notify();
-                            })),
-                    )
-                    .child(separator())
-                    .child(button("status-close", "×", true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.status_popup = None;
-                            cx.notify();
-                        },
-                    ))),
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn step_status_popup(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(ix) = self.status_popup else {
-            return;
-        };
-        let next = ix as isize + by;
-        let (row, count) = {
-            let doc = self.document.read(cx);
-            let Some(h) = doc.hunks.get(next.max(0) as usize) else {
-                return;
+    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.hide_problem_hover();
+        if self.embed.is_some() && self.read_only && self.tm.cell.is_none() {
+            let step = if cfg!(target_os = "windows") {
+                px(crate::theme::metrics::GIT_WHEEL_LINE)
+            } else {
+                self.line_height()
             };
-            (h.row, doc.hunks.len())
-        };
-        if next < 0 || next as usize >= count {
+            let dx = event.delta.pixel_delta(step).x;
+            if dx != px(0.) {
+                self.scroll_x = (self.scroll_x - dx).clamp(px(0.), self.max_scroll_x());
+                cx.notify();
+            }
             return;
         }
-        self.status_popup = Some(next as usize);
-        let offset = self.document.read(cx).buffer.line_to_char(row);
-        self.reveal(offset, cx);
-        cx.notify();
-    }
-
-    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let mut delta = crate::wheel::pixels(event, self.line_height(), cx);
         if self.embed.is_some() {
-            // The host scrolls a hosted view up and down.
             delta.y = px(0.);
         }
         if let Some(cell) = self.tm.cell {
@@ -5020,12 +4850,8 @@ impl EditorView {
             let max_rows = (max / px(cell.h)).ceil();
             let row = (self.scroll_y / px(cell.h)).round();
             self.scroll_y = px(cell.h) * (row - rows).clamp(0., max_rows.max(0.));
-            if !self.scrolls_sideways() {
-                self.scroll_x = px(0.);
-            } else {
-                let col = (self.scroll_x / px(cell.w)).round();
-                self.scroll_x = px(cell.w) * (col - cols).max(0.);
-            }
+            let col = (self.scroll_x / px(cell.w)).round();
+            self.scroll_x = (px(cell.w) * (col - cols)).clamp(px(0.), self.max_scroll_x());
             cx.notify();
             return;
         }
@@ -5361,8 +5187,8 @@ impl EditorView {
                                 ))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.list_bg_hovered))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(EditorEvent::ApplyProblemFix { problem: ix, fix });
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.apply_problem_fix(ix, fix, cx);
                                 }))
                                 .into_any_element(),
                         );
@@ -5536,7 +5362,7 @@ impl EditorView {
         cell: Cell,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let ix = self.status_popup?;
+        let ix = self.status_index()?;
         let (row, count) = {
             let doc = self.document.read(cx);
             (doc.hunks.get(ix)?.row, doc.hunks.len())
@@ -5577,26 +5403,17 @@ impl EditorView {
             )
             .child(gap(1))
             .child(
-                button("status-revert", " Revert ", true).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.document.update(cx, |d, cx| d.revert_hunk(ix, cx));
-                        this.status_popup = None;
-                        cx.notify();
-                    },
-                )),
+                button("status-revert", " Revert ", self.can_revert_status(ix, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.revert_status(ix, cx))),
             )
             .child(
-                button("status-diff", " Diff ", true).on_click(cx.listener(|this, _, _, cx| {
-                    this.status_popup = None;
-                    cx.emit(EditorEvent::ShowDiff);
-                    cx.notify();
-                })),
+                button("status-diff", " Diff ", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.diff_status(cx))),
             )
             .child(gap(1))
             .child(
                 button("status-close", " × ", true).on_click(cx.listener(|this, _, _, cx| {
-                    this.status_popup = None;
-                    cx.notify();
+                    this.close_status(cx);
                 })),
             )
             .into_any_element();
@@ -6088,69 +5905,48 @@ fn paint_breakpoint(
     window.paint_quad(quad.corner_radii(Corners::all(d / 2.)));
 }
 
-/// A line's wash on the Fleet skin (the current line, the execution
-/// point): from `current_line_left` in from the island's edge `left` to
-/// `right`, its left corners rounded (batch 13).
-/// How long the caret glides (`editor.caretSmoothAnimation`): Fleet's Outline
-/// caret was 97.6 % of its way 44 ms after its first moved frame and home
-/// 44 ms later (M10 editor forms, frames 44 ms apart); an estimate.
-const CARET_GLIDE_MS: f32 = 60.;
+const CARET_GLIDE: Duration = Duration::from_millis(90);
 
-/// A caret's glide: where it left from, where it goes, since when.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 struct Glide {
-    from: (f32, f32),
-    to: (f32, f32),
-    start: std::time::Instant,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    start: Instant,
 }
 
-/// Fleet's ease out: fast at first, settling at the end.
-fn ease_out(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    1. - (1. - t).powi(3)
-}
-
-/// Where the caret shows at `now` on its way to `target`, and the glide to
-/// keep: a new target starts a glide from where the caret shows; the first
-/// target (no glide yet) and an arrival show it in place.
 fn glide_step(
-    glide: Option<Glide>,
-    target: (f32, f32),
-    now: std::time::Instant,
-) -> (Option<Glide>, (f32, f32)) {
-    let at = |g: &Glide| {
-        let t = now.saturating_duration_since(g.start).as_secs_f32() * 1000. / CARET_GLIDE_MS;
-        let k = ease_out(t);
-        (
-            g.from.0 + (g.to.0 - g.from.0) * k,
-            g.from.1 + (g.to.1 - g.from.1) * k,
-        )
+    state: &mut Option<Glide>,
+    target: Option<Point<Pixels>>,
+    viewport: Bounds<Pixels>,
+    now: Instant,
+) -> Point<Pixels> {
+    let Some(to) = target.filter(|p| viewport.contains(p)) else {
+        *state = None;
+        return Point::default();
     };
-    match glide {
-        None => (
-            Some(Glide {
-                from: target,
-                to: target,
-                start: now,
-            }),
-            target,
-        ),
-        Some(g) if g.to == target => {
-            let shown = at(&g);
-            (Some(g), shown)
-        }
+    let from = match *state {
         Some(g) => {
-            let from = at(&g);
-            (
-                Some(Glide {
-                    from,
-                    to: target,
-                    start: now,
-                }),
-                from,
-            )
+            let elapsed = now.saturating_duration_since(g.start);
+            let remaining = CARET_GLIDE
+                .saturating_sub(elapsed)
+                .div_duration_f32(CARET_GLIDE);
+            let shown = g.to + (g.from - g.to) * remaining.powi(2);
+            if !viewport.contains(&shown) {
+                to
+            } else if g.to == to {
+                return shown - to;
+            } else {
+                shown
+            }
         }
-    }
+        None => to,
+    };
+    *state = Some(Glide {
+        from,
+        to,
+        start: now,
+    });
+    from - to
 }
 
 /// The rows Page Up and Page Down move the caret: the view's rows, a part
@@ -6162,25 +5958,52 @@ fn page_rows(height: f32, line_height: f32) -> usize {
     ((height / line_height - 0.01).ceil() as usize).max(1)
 }
 
-/// The file status badge's box under the editor's top: in the middle of the
-/// first line, so the current line's wash shows as much of the box's margin
-/// above it as below (WEEP's own; Fleet's box is 6 under the top, off the
-/// line's middle). A line lower than the box has it at the top.
-fn file_status_top(size: f32, line_height: f32) -> f32 {
-    ((line_height - size) / 2.).max(0.)
+/// Distance from the editor's right edge to the Git stripe's right edge.
+fn overview_edge(m: &Metrics) -> f32 {
+    let zone = crate::scrollbar::zone(m.scrollbar_thumb, m);
+    (m.scrollbar_mark_width + m.scrollbar_mark_height).max(zone)
 }
 
-/// The island-coloured margin round the status badge's box, whose top is
-/// `box_top` under the editor's: how far under the editor's top the margin
-/// starts and how much of it lies above the box. It reaches the top while the
-/// box is within `margin` of it, and is `margin` deep above the box past that
-/// (a line much taller than the box: the margin was a pillar up to the top).
-fn file_status_margin(box_top: f32, margin: f32) -> (f32, f32) {
-    if box_top > margin {
-        (box_top - margin, margin)
+/// Keep both Find and diagnostics clear of the full hover target and
+/// any Git marks, even while the scrollbar is thin.
+pub(crate) fn overlay_gutter(m: &Metrics, git: bool) -> f32 {
+    if git {
+        overview_edge(m) + m.scrollbar_mark_height
     } else {
-        (0., box_top)
+        m.scrollbar_mark_width
+            .max(crate::scrollbar::zone(m.scrollbar_thumb, m))
     }
+}
+
+/// Offset and top padding for the badge. Centre it on the first line at
+/// the top of the editor, but keep the full padding below a floating bar.
+fn file_status_margin(line_height: f32, below_bar: bool, m: &Metrics) -> (f32, f32) {
+    let centered = ((line_height - m.file_status_size) / 2.).max(0.);
+    let margin = m.file_status_margin;
+    let padding = if below_bar {
+        margin
+    } else {
+        centered.min(margin)
+    };
+    ((centered - margin).max(0.), padding)
+}
+
+fn header_limit(height: Pixels, line: Pixels, limit: usize) -> usize {
+    let above_caret = jump_offset(height, line, false);
+    limit.min((above_caret / line).floor() as usize)
+}
+
+fn jump_offset(height: Pixels, line: Pixels, preview: bool) -> Pixels {
+    let anchor = if preview { GOTO_PREVIEW_ANCHOR } else { 0.5 };
+    (height * anchor - line / 2.).max(px(0.))
+}
+
+/// Keep the target clear of pinned headers in a short preview.
+fn preview_headers(target: Pixels, line: Pixels, limit: usize) -> usize {
+    if target <= -line {
+        return limit;
+    }
+    limit.min((target / line).floor() as usize)
 }
 
 fn line_wash(
@@ -6238,7 +6061,7 @@ impl EditorView {
                 self.render_problems_tui(cell, window, cx),
             ),
             None => (
-                self.render_status_popup(cx),
+                self.render_status_popup(window, cx),
                 self.render_problems(window, cx),
             ),
         };
@@ -6367,7 +6190,7 @@ impl EditorView {
 /// bytes both ways. Inlay hints are in the text too (see `inlay`); every
 /// map is plain without them.
 #[derive(Clone)]
-struct DisplayLine {
+pub(crate) struct DisplayLine {
     text: String,
     /// Display byte offset of each source char, plus one past the end
     /// (after the hints there).
@@ -6384,7 +6207,7 @@ struct DisplayLine {
 }
 
 impl DisplayLine {
-    fn new(source: &str) -> Self {
+    pub(crate) fn new(source: &str) -> Self {
         DisplayLine::with_start_column(source, 0, weep_text::TAB_WIDTH)
     }
 
@@ -6468,15 +6291,26 @@ impl DisplayLine {
         }
     }
 
+    fn spaces(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut tabs = self.tabs.iter().peekable();
+        self.text.match_indices(' ').filter_map(move |(byte, _)| {
+            while tabs.peek().is_some_and(|tab| tab.end <= byte) {
+                tabs.next();
+            }
+            (tabs.peek().is_none_or(|tab| byte < tab.start) && self.hint_at(byte).is_none())
+                .then_some(byte)
+        })
+    }
+
     /// Where the caret before a char is (with hints there, `inlay`).
-    fn display_byte_for_char(&self, column: usize) -> usize {
+    pub(crate) fn display_byte_for_char(&self, column: usize) -> usize {
         let column = column.min(self.char_to_display.len() - 1);
         self.caret_by_hints(column)
             .unwrap_or(self.char_to_display[column])
     }
 
     /// The char at a display byte; a hint, its ends too, is the one it is at.
-    fn char_for_display_byte(&self, byte: usize) -> usize {
+    pub(crate) fn char_for_display_byte(&self, byte: usize) -> usize {
         if let Some(column) = self.column_by_hints(byte) {
             return column;
         }
@@ -6514,6 +6348,48 @@ fn editor_font(weight: FontWeight, italic: bool, theme: &Theme, options: &ViewOp
     }
 }
 
+pub(crate) fn expand_tabs<'a>(
+    source: &str,
+    tab_width: usize,
+    ranges: impl Iterator<Item = &'a mut Range<usize>>,
+) -> String {
+    if !source.contains('\t') {
+        return source.to_owned();
+    }
+    let line = DisplayLine::with_start_column(source, 0, tab_width);
+    for r in ranges {
+        *r = line.display_byte_for_source_byte(r.start)..line.display_byte_for_source_byte(r.end);
+    }
+    line.text
+}
+
+pub(crate) fn expand_ranges<'a>(source: &str, ranges: impl Iterator<Item = &'a mut Range<usize>>) {
+    if source.contains('\t') {
+        expand_tabs(source, weep_text::TAB_WIDTH, ranges);
+    }
+}
+
+pub(crate) fn expanded_text(source: &str) -> String {
+    expand_tabs(source, weep_text::TAB_WIDTH, std::iter::empty())
+}
+
+impl ViewOptions {
+    pub(crate) fn current(cx: &App) -> Self {
+        Self::from(&cx.global::<AppSettings>().settings)
+    }
+
+    pub(crate) fn styled_line(
+        &self,
+        source: &str,
+        spans: &[(Range<usize>, &'static str)],
+        theme: &Theme,
+    ) -> (String, Vec<TextRun>) {
+        let line = DisplayLine::new(source);
+        let runs = line_runs(&line, spans, theme, self);
+        (line.text, runs)
+    }
+}
+
 /// A source line as a view outside the editor element draws it (the Changed
 /// Files tab): tabs expanded, with the highlight runs for `spans` (in source
 /// bytes relative to the line's start).
@@ -6523,10 +6399,7 @@ pub fn styled_line(
     theme: &Theme,
     cx: &App,
 ) -> (String, Vec<TextRun>) {
-    let options = ViewOptions::from(&cx.global::<AppSettings>().settings);
-    let line = DisplayLine::new(source);
-    let runs = line_runs(&line, spans, theme, &options);
-    (line.text, runs)
+    ViewOptions::current(cx).styled_line(source, spans, theme)
 }
 
 /// Shapes one display line. `spans` are the highlight spans that overlap
@@ -6898,26 +6771,29 @@ struct IndentGuide {
     dashed: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+enum GutterIcon {
+    Run,
+    Mark(crate::annotations::MarkKind),
+}
+
 struct LaidOutRow {
     row: usize,
+    byte_start: usize,
     /// The display row it is painted on (an interline block's rows have none).
     display: usize,
     /// The chars of the row this display row shows.
     cols: Range<usize>,
     line: DisplayLine,
     shaped: ShapedLine,
+    byte_positions: Vec<Pixels>,
     number: Option<ShapedLine>,
     boxes: Vec<(Range<usize>, BoxKind)>,
     /// The row's indent guides.
     guides: Vec<IndentGuide>,
     /// A fold chevron: open, or folded.
     chevron: Option<bool>,
-    /// The row carries a run icon (`run_rows`).
-    run_icon: bool,
-    /// M9: the row's gutter mark (none beside a run icon), the notes after
-    /// its last glyph with their x from the row's text start, and its
-    /// coverage stripe (`editor/annotate.rs`).
-    mark: Option<crate::annotations::MarkKind>,
+    gutter_icon: Option<GutterIcon>,
     /// M12: the row carries a bookmark (first segment only).
     bookmark: bool,
     /// The bookmark's mnemonic, drawn in the icon's place.
@@ -6940,6 +6816,15 @@ struct LaidOutRow {
     /// The blame column's bar colour for this row and, on a chunk's first
     /// row, its label.
     blame: Option<BlameLayout>,
+}
+
+impl LaidOutRow {
+    fn x_for_index(&self, byte: usize) -> Pixels {
+        self.byte_positions
+            .get(byte)
+            .copied()
+            .unwrap_or_else(|| self.shaped.x_for_index(byte))
+    }
 }
 
 struct BlameLayout {
@@ -6999,6 +6884,86 @@ pub struct Prepaint {
 }
 
 impl Prepaint {
+    fn caret_on(&self, laid: &LaidOutRow, p: TextPoint) -> bool {
+        p.row == laid.row
+            && (laid.cols.contains(&p.column)
+                || (p.column == laid.cols.end && !next_segment_owns(self, laid, p.column)))
+    }
+
+    fn caret_x(&self, laid: &LaidOutRow, p: TextPoint) -> Option<Pixels> {
+        self.caret_on(laid, p).then(|| {
+            let byte = laid.line.display_byte_for_char(p.column - laid.cols.start);
+            laid.x_for_index(byte)
+        })
+    }
+
+    fn caret_position(&self, p: TextPoint) -> Option<Point<Pixels>> {
+        self.rows.iter().find_map(|laid| {
+            let x = self.caret_x(laid, p)? + px(laid.wrap_x);
+            Some(point(x, self.map.top(laid.display)))
+        })
+    }
+
+    fn paint_carets(
+        &self,
+        editor: &Entity<EditorView>,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let primary = self.caret_position(self.cursor);
+        let position = |p| {
+            if p == self.cursor {
+                primary
+            } else {
+                self.caret_position(p)
+            }
+        };
+        let target = self
+            .options
+            .gliding_caret(&self.selections, self.focused, cx.reduce_motion())
+            .and_then(position);
+        let viewport = window.content_mask().bounds - origin;
+        let offset = editor.update(cx, |e, _| {
+            e.caret_in_view = primary.is_some_and(|p| viewport.contains(&p));
+            glide_step(&mut e.caret_glide, target, viewport, Instant::now())
+        });
+        if offset != Point::default() {
+            window.request_animation_frame();
+        }
+        if !self.focused || !self.caret_visible {
+            return;
+        }
+
+        let color = cx.global::<Theme>().editor_caret;
+        let lh = px(self.tm.line_height);
+        let width = px(self.tm.caret_width);
+        for (_, head) in &self.selections {
+            let Some(pos) = position(*head) else {
+                continue;
+            };
+            let at = origin + pos + offset;
+            let quad = match self.options.caret_shape {
+                CaretShape::Line => fill(Bounds::new(at, size(width, lh)), color),
+                CaretShape::Thin => {
+                    let stroke = crate::theme::device_line(window, 1.);
+                    fill(Bounds::new(at, size(stroke, lh)), color)
+                }
+                CaretShape::Underline => {
+                    let bottom = point(at.x, at.y + lh - width);
+                    fill(Bounds::new(bottom, size(self.space_width, width)), color)
+                }
+                CaretShape::Outline => {
+                    let cell = Bounds::new(at, size(self.space_width, lh));
+                    gpui::outline(cell, color, gpui::BorderStyle::Solid)
+                        .border_widths(crate::theme::device_line(window, 1.))
+                }
+                CaretShape::Block => return,
+            };
+            window.paint_quad(quad);
+        }
+    }
+
     /// The breakpoint on a row's first segment.
     fn breakpoint_on(&self, laid: &LaidOutRow) -> Option<Look> {
         if laid.continuation {
@@ -7084,6 +7049,11 @@ impl Element for EditorElement {
             options.coverage = false;
         }
         let embed = self.editor.read(cx).embed.clone();
+        let viewport = if embed.is_some() {
+            window.content_mask().bounds
+        } else {
+            bounds
+        };
         if embed.is_some() {
             embed::embed_options(&mut options);
         }
@@ -7116,12 +7086,29 @@ impl Element for EditorElement {
                 .width
             }
         };
+        let goto_preview = self.editor.read(cx).goto_preview && tm.cell.is_none();
         if tm.cell.is_none() {
             // Fleet's gutter holds the line count's digits in the editor font.
             tm = tm.with_number_column(gutter_digits(lines, true), f32::from(space_width));
+            if options.run_after_numbers
+                && (options.run_in_gutter || options.gutter_marks)
+                && !goto_preview
+                && !self.editor.read(cx).bare
+            {
+                tm = tm.with_run_column();
+            }
+            if goto_preview {
+                options.foldings = false;
+                options.bookmarks = false;
+                options.show_breakpoints = false;
+                let m = cx.global::<Metrics>();
+                tm.gutter_width = tm.gutter_number_right + m.goto_preview_number_gap;
+                tm.occurrence_radius = tm.current_line_radius;
+                tm.occurrence_inset = 0.;
+            }
         }
         if let Some(embed) = &embed {
-            tm = embed::embed_metrics(tm, embed);
+            tm = embed::embed_metrics(tm, embed, self.editor.read(cx).read_only);
         }
         // The marks at a soft wrap: a column before a continuation row's
         // text (in the wrap indent, so every mapping follows) and what the
@@ -7135,6 +7122,7 @@ impl Element for EditorElement {
             // only of its thumb.
             if tm.scrollbar_thumb > 0. {
                 crate::scrollbar::zone(tm.scrollbar_thumb, cx.global::<Metrics>())
+                    .max(tm.scrollbar_mark_width)
             } else {
                 0.
             },
@@ -7146,7 +7134,6 @@ impl Element for EditorElement {
         // the view reads its text offset.
         let blame_now = blame::now();
         let blame_column = self.editor.read(cx).blame.clone().map(|lines| {
-            let ui = cx.global::<Metrics>();
             let setting = match tm.cell {
                 Some(cell) => blame::Setting {
                     font: editor_font(FontWeight(options.font_weight), false, &theme, &options),
@@ -7158,14 +7145,8 @@ impl Element for EditorElement {
                     text_end: 0.,
                 },
                 None => blame::Setting {
-                    font: Font {
-                        family: theme.ui_font.clone(),
-                        features: FontFeatures::default(),
-                        fallbacks: None,
-                        weight: FontWeight::NORMAL,
-                        style: FontStyle::Normal,
-                    },
-                    size: px(ui.ui_font_size),
+                    font: theme.ui_font.clone(),
+                    size: window.rem_size(),
                     color: theme.text_tertiary,
                     cell_w: None,
                     text_x: tm.blame_text_x,
@@ -7205,7 +7186,7 @@ impl Element for EditorElement {
             scroll_y,
             scroll_x,
             occurrences,
-            search,
+            mut search,
             search_marks,
             folds,
             caret_visible,
@@ -7213,6 +7194,9 @@ impl Element for EditorElement {
             hovered,
             gutter_hovered,
         ) = self.editor.update(cx, |editor, cx| {
+            let previous_width = editor.text_area().1;
+            let font_changed =
+                editor.space_px != space_width || editor.tm.font_size != tm.font_size;
             // A zoom or font change keeps the same first line in view.
             if editor.tm != tm {
                 // A new view's map has no rows' height yet (and the gutter
@@ -7227,6 +7211,7 @@ impl Element for EditorElement {
                     0.
                 };
                 editor.tm = tm;
+                editor.caret_glide = None;
                 // What the view's own render reads from the metrics (the
                 // status badge's place on the first line, the "ide"
                 // corner's row and with it the scroll bar's top) was laid
@@ -7251,7 +7236,9 @@ impl Element for EditorElement {
                     editor.restart_blink(cx);
                 }
             }
+            let popup_view = (editor.last_bounds.size, editor.scroll_x, editor.scroll_y);
             editor.last_bounds = bounds;
+            editor.page_height = bounds.size.height.min(viewport.size.height);
             if editor.center_pending && bounds.size.height > px(0.) {
                 editor.center_pending = false;
                 editor.center_cursor_always(cx);
@@ -7260,21 +7247,29 @@ impl Element for EditorElement {
                 .document
                 .update(cx, |doc, _| doc.refresh_indent(&settings));
             editor.sync_map(cx);
+            if font_changed {
+                editor.text_width = px(0.);
+            }
             let max = editor.max_scroll_y(cx);
             // A wheel notch's glide moves on by this frame's time, and asks
             // for the next while it is under way.
-            if editor.wheel_advance(max, cx) {
+            let gliding = editor.wheel_advance(max, cx);
+            if gliding {
                 window.request_animation_frame();
             }
             if editor.scroll_y > max {
                 editor.scroll_y = max;
             }
-            let reveal_x = std::mem::take(&mut editor.reveal_x);
+            let width = editor.text_area().1;
+            let resized = previous_width != width || font_changed;
+            let reveal_x = editor.reveal_x || (resized && editor.caret_in_view);
+            editor.reveal_x = reveal_x && width <= px(0.);
             if !editor.scrolls_sideways() {
                 editor.scroll_x = px(0.);
-            } else if reveal_x && bounds.size.width > px(0.) {
+            } else if reveal_x && width > px(0.) {
                 editor.reveal_caret_x(window, cx);
             }
+            editor.advance_column_drag(max, window, cx);
             if let Some(cell) = tm.cell {
                 // The tui grid scrolls by whole rows and columns, whatever
                 // moved it (the caret, a jump, a page).
@@ -7282,6 +7277,12 @@ impl Element for EditorElement {
                 let row = (editor.scroll_y / px(cell.h)).round().min(max_rows);
                 editor.scroll_y = px(cell.h) * row.max(0.);
                 editor.scroll_x = px(snap_to(f32::from(editor.scroll_x), cell.w));
+            }
+            if !gliding
+                && editor.smart.any_popup()
+                && popup_view != (bounds.size, editor.scroll_x, editor.scroll_y)
+            {
+                crate::skin::redraw(window);
             }
             let (cursor, selections) = editor.with_buffer(cx, |c, b| {
                 (
@@ -7317,6 +7318,7 @@ impl Element for EditorElement {
             // A rename shows the server's occurrences, not the text's.
             let occurrences = match editor.rename_entries(cx) {
                 Some(entries) => (entries, BoxKind::RenameEntry),
+                None if embed.is_some() && !focused => (Vec::new(), BoxKind::Occurrence),
                 None => (editor.occurrences(cx), BoxKind::Occurrence),
             };
             (
@@ -7350,10 +7352,9 @@ impl Element for EditorElement {
         let snippet_boxes = self.editor.update(cx, |e, cx| e.snippet_boxes(cx));
         // M10: the marker lines' chips stand where a line-end note would.
         let chip_rows: Vec<usize> = self.editor.update(cx, |e, cx| {
-            e.marker_blocks(cx)
-                .iter()
-                .flat_map(|b| [b.start, b.end])
-                .collect()
+            let blocks = e.marker_blocks(cx);
+            e.layout_status_bars(&markers::block_rows(&blocks), window, cx);
+            blocks.iter().flat_map(|b| [b.start, b.end]).collect()
         });
         // M10: the name being renamed, framed, and the pill after its line.
         let rename_name = self
@@ -7376,8 +7377,8 @@ impl Element for EditorElement {
         let lens_hovered = self.editor.read(cx).lens_hovered;
         let mut lenses: Vec<LensLayout> = Vec::new();
         let mut lens_boxes: Vec<(usize, usize, Range<Pixels>)> = Vec::new();
-        let mut hinted_rows: Vec<inlay::HintedRow> = Vec::new();
         let map = folds;
+        let visible = map.visible_rows(scroll_y, bounds, viewport);
         let mut rows = Vec::new();
         let mut mark_rows = Vec::new();
         let mut problem_mark_rows = Vec::new();
@@ -7389,13 +7390,6 @@ impl Element for EditorElement {
             .as_ref()
             .map(|_| document.read(cx).hunks.clone())
             .unwrap_or_default();
-        let ui_font = Font {
-            family: theme.ui_font.clone(),
-            features: FontFeatures::default(),
-            fallbacks: None,
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
-        };
         let number_font = editor_font(FontWeight(options.font_weight), false, &theme, &options);
         let shape_number = |text: String, color: Hsla, window: &mut Window| {
             let text = SharedString::from(text);
@@ -7424,7 +7418,7 @@ impl Element for EditorElement {
                     px(tm.code_vision_font),
                     &[TextRun {
                         len: text.len(),
-                        font: ui_font.clone(),
+                        font: theme.ui_font.clone(),
                         color,
                         background_color: None,
                         underline: None,
@@ -7462,8 +7456,8 @@ impl Element for EditorElement {
             // A parse of a changed (or new) text starts off the main thread.
             doc.schedule_parse(cx);
             let line_count = doc.buffer.line_count();
-            let first_display = map.row_at(scroll_y);
-            let last_display = (map.row_at(scroll_y + bounds.size.height) + 1).min(total_rows);
+            let first_display = visible.start;
+            let last_display = visible.end;
             let (first_row, _) = map.at(first_display);
             let doc_folds: Vec<Fold> = doc.folds().to_vec();
             // Spans are sorted by start; walk them once for the visible window.
@@ -7508,6 +7502,11 @@ impl Element for EditorElement {
                     let range = doc.buffer.byte_to_char(span.range.start)
                         ..doc.buffer.byte_to_char(span.range.end);
                     boxes.push((range, BoxKind::Tag));
+                }
+            }
+            if goto_preview {
+                if let Some(matches) = search.take() {
+                    boxes.extend(matches.iter().map(|m| (m.clone(), BoxKind::SearchMatch)));
                 }
             }
             boxes.extend(
@@ -7567,7 +7566,7 @@ impl Element for EditorElement {
                 first..last.max(first)
             };
             if let Some(search) = &search {
-                for m in &search.matches[in_view(&search.matches)] {
+                for m in &search[in_view(search)] {
                     boxes.push((m.clone(), BoxKind::SearchMatch));
                 }
             }
@@ -7818,20 +7817,19 @@ impl Element for EditorElement {
                         tail,
                     }
                 });
-                let run_index = if seg == 0 && options.run_in_gutter {
-                    run_rows.iter().find(|(r, _)| *r == row).map(|(_, i)| *i)
-                } else {
+                let gutter_icon = if seg != 0 {
                     None
+                } else if options.run_in_gutter && run_rows.iter().any(|(r, _)| *r == row) {
+                    Some(GutterIcon::Run)
+                } else {
+                    gutter_marks
+                        .iter()
+                        .find(|(r, _)| *r == row)
+                        .map(|(_, m)| GutterIcon::Mark(m.kind))
                 };
-                let mark = (seg == 0)
-                    .then(|| gutter_marks.iter().find(|(r, _)| *r == row))
-                    .flatten()
-                    .map(|(_, m)| m.kind);
                 let show_number = seg == 0
                     && options.line_numbers != LineNumbers::Off
-                    && ((run_index.is_none() && mark.is_none())
-                        || options.run_after_numbers
-                        || tm.cell.is_some());
+                    && (gutter_icon.is_none() || options.run_after_numbers || tm.cell.is_some());
                 // The notes go after the row's last glyph (the folded
                 // block's tail on a folded head), cut at the view's right edge.
                 let end_note = notes
@@ -7879,7 +7877,7 @@ impl Element for EditorElement {
                     .ok()
                     .map(|ix| coverage[ix].covered);
                 let number = show_number.then(|| {
-                    let color = if row == cursor.row {
+                    let color = if row == cursor.row && (embed.is_none() || focused) {
                         theme.line_number_current
                     } else {
                         theme.line_number
@@ -7931,7 +7929,7 @@ impl Element for EditorElement {
                 let char_end = char_start + seg_cols.end;
                 let seg_char_start = char_start + seg_cols.start;
                 let last_seg = seg_cols.end == cols.end && fold.is_none();
-                let row_boxes = boxes
+                let row_boxes: Vec<_> = boxes
                     .iter()
                     .filter(|(r, kind)| {
                         let at_end =
@@ -8033,12 +8031,7 @@ impl Element for EditorElement {
                     )
                 };
                 let spaces = if options.whitespace || !selected.is_empty() {
-                    line.text
-                        .char_indices()
-                        .filter(|(b, c)| *c == ' ' && !line.tabs.iter().any(|t| t.contains(b)))
-                        .filter(|(b, _)| line.hint_at(*b).is_none() && shows(*b))
-                        .map(|(b, _)| b)
-                        .collect()
+                    line.spaces().filter(|&b| shows(b)).collect()
                 } else {
                     Vec::new()
                 };
@@ -8048,25 +8041,24 @@ impl Element for EditorElement {
                     .map(|t| t.start)
                     .filter(|b| shows(*b))
                     .collect();
-                if seg == 0 && !line.hints.is_empty() {
-                    hinted_rows.push(inlay::HintedRow {
-                        row,
-                        line: line.clone(),
-                        shaped: shaped.clone(),
-                    });
-                }
+                let byte_positions = if row_boxes.len() + spaces.len() + tab_marks.len() > 1 {
+                    crate::text_rows::byte_positions(&shaped)
+                } else {
+                    Vec::new()
+                };
                 rows.push(LaidOutRow {
+                    byte_start: seg_byte_start,
                     display: d,
                     row,
                     cols: seg_cols,
                     line,
                     shaped,
+                    byte_positions,
                     number,
                     boxes: row_boxes,
                     guides,
                     chevron,
-                    run_icon: run_index.is_some(),
-                    mark,
+                    gutter_icon,
                     bookmark: seg == 0
                         && bookmark_marks.binary_search_by_key(&row, |m| m.0).is_ok(),
                     mnemonic: bookmark_marks
@@ -8151,16 +8143,28 @@ impl Element for EditorElement {
             }
             // Sticky lines: the heads of the blocks enclosing the first visible row.
             if options.sticky_lines && first_display > 0 {
-                let heads = enclosing_heads(&doc_folds, first_row);
+                let (head_row, limit) = if goto_preview {
+                    let target = map.top(map.display_row(cursor.row, cursor.column)) - scroll_y;
+                    (
+                        map.at(first_display + 1).0,
+                        preview_headers(target, lh, options.sticky_max),
+                    )
+                } else {
+                    (
+                        first_row,
+                        header_limit(bounds.size.height, lh, options.sticky_max),
+                    )
+                };
+                let heads = enclosing_heads(&doc_folds, head_row);
                 let heads: Vec<usize> = heads
                     .into_iter()
-                    .filter(|h| !map.is_hidden(*h))
+                    .filter(|h| *h < first_row && !map.is_hidden(*h))
                     // A YAML document's `---` folds and is no head (Fleet's).
                     .filter(|h| {
                         doc.language != Some(Language::Yaml)
                             || !weep_syntax::yaml::is_document_start(&doc.buffer.line(*h))
                     })
-                    .take(options.sticky_max)
+                    .take(limit)
                     .collect();
                 for head in heads {
                     let source = doc.buffer.line(head);
@@ -8212,10 +8216,10 @@ impl Element for EditorElement {
             let mark = crate::vim::effects::END_OF_BUFFER.to_string();
             shape_number(mark, theme.line_number, window)
         });
-        self.editor.update(cx, |editor, _| {
+        let scroll_x = self.editor.update(cx, |editor, _| {
+            editor.measure_width(&rows, visible == (0..map.total), window);
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
-            editor.hinted_rows = hinted_rows;
             editor.gutter_marks = gutter_marks;
             if tm.cell.is_some() {
                 // What the tui frame's right edge paints: the bar in rows and
@@ -8246,6 +8250,7 @@ impl Element for EditorElement {
                     marks,
                 };
             }
+            editor.scroll_x
         });
         Prepaint {
             hitbox,
@@ -8293,6 +8298,7 @@ impl Element for EditorElement {
     ) {
         let theme = cx.global::<Theme>().clone();
         let tm = prepaint.tm;
+        let goto_preview = self.editor.read(cx).goto_preview && tm.cell.is_none();
         let options = prepaint.options.clone();
         let lh = px(tm.line_height);
         let focus_handle = self.editor.read(cx).focus_handle.clone();
@@ -8311,7 +8317,13 @@ impl Element for EditorElement {
             } else {
                 CursorStyle::ClosedHand
             }
-        } else if self.editor.read(cx).chevron_hovered {
+        } else if self.editor.read(cx).gutter_action_hovered
+            || self
+                .editor
+                .read(cx)
+                .status_at(window.mouse_position())
+                .is_some()
+        {
             CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
@@ -8321,6 +8333,7 @@ impl Element for EditorElement {
         let origin_x = bounds.origin.x + prepaint.text_offset;
         let text_x = origin_x + px(tm.gutter_width) - prepaint.scroll_x;
         let number_right = origin_x + px(tm.gutter_number_right);
+        let run_left = origin_x + px(tm.run_icon_x);
         let right = bounds.origin.x + bounds.size.width;
         // The current line's wash starts past the blame column's bar while
         // the column is shown (M10 git pass), at the island's edge else.
@@ -8352,61 +8365,12 @@ impl Element for EditorElement {
         } else {
             Vec::new()
         };
-        // `editor.caretSmoothAnimation`: one caret glides to its new place (the
-        // block caret, which Fleet moves at once, does not).
-        let glide_offset = {
-            let target = (options.smooth_caret
-                && tm.cell.is_none()
-                && options.caret_shape != CaretShape::Block
-                && prepaint.selections.len() == 1)
-                .then(|| {
-                    let (_, p) = &prepaint.selections[0];
-                    prepaint.rows.iter().find_map(|laid| {
-                        let on_row = p.row == laid.row
-                            && (laid.cols.contains(&p.column)
-                                || (p.column == laid.cols.end
-                                    && !next_segment_owns(prepaint, laid, p.column)));
-                        on_row.then(|| {
-                            let x = laid.shaped.x_for_index(
-                                laid.line.display_byte_for_char(p.column - laid.cols.start),
-                            );
-                            let indent = laid.wrap_x;
-                            (
-                                f32::from(x) + indent,
-                                f32::from(prepaint.map.top(laid.display)),
-                            )
-                        })
-                    })
-                })
-                .flatten();
-            let now = std::time::Instant::now();
-            let shown = self.editor.update(cx, |e, _| match target {
-                Some(target) => {
-                    let glide = e.caret_glide.take();
-                    let (glide, shown) = glide_step(glide, target, now);
-                    e.caret_glide = glide;
-                    shown
-                }
-                None => {
-                    e.caret_glide = None;
-                    (0., 0.)
-                }
-            });
-            match target {
-                Some(target) if shown != target => {
-                    window.request_animation_frame();
-                    point(px(shown.0 - target.0), px(shown.1 - target.1))
-                }
-                _ => point(px(0.), px(0.)),
-            }
-        };
         let device_px = px(1. / window.scale_factor());
         let sticky_count = prepaint.sticky.len();
         // M10: an unmerged file's marker blocks (`editor/markers.rs`).
-        let (marker_rows, marker_block_rows) = self.editor.update(cx, |e, cx| {
-            let blocks = e.marker_blocks(cx);
-            (markers::washed_rows(&blocks), markers::block_rows(&blocks))
-        });
+        let marker_rows = self
+            .editor
+            .update(cx, |e, cx| markers::washed_rows(&e.marker_blocks(cx)));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             if let Some(cell) = tm.cell {
                 paint_tui(
@@ -8446,14 +8410,8 @@ impl Element for EditorElement {
                     }
                 });
             }
-            let (hunks, status_popup, status_hovered) = {
-                let e = self.editor.read(cx);
-                (
-                    e.document.read(cx).hunks.clone(),
-                    e.status_popup,
-                    e.status_hovered,
-                )
-            };
+            self.editor.read(cx).paint_status_bars(window, &theme);
+            let preview = status::paint_preview(&self.editor, prepaint, bounds, &theme, window, cx);
             let end_x = origin_x + px(tm.gutter_number_left);
             paint_end_marks(prepaint, bounds, end_x, lh, window, cx);
             for (ix, laid) in prepaint.rows.iter().enumerate() {
@@ -8481,6 +8439,9 @@ impl Element for EditorElement {
                 // wash (`line_wash`) stays the whole line's.
                 let row_only = options.active_row && prepaint.line_wash.is_none();
                 if (options.active_line || prepaint.line_wash.is_some())
+                    && !preview
+                        .as_ref()
+                        .is_some_and(|rows| rows.contains(&laid.row))
                     && caret_rows.contains(&laid.row)
                     && (!row_only || caret_on_display_row(prepaint, laid))
                 {
@@ -8498,22 +8459,23 @@ impl Element for EditorElement {
                     // Soft-wrapped, Fleet washes the line as one box over its display
                     // rows, clear of the scrollbar and rounded at both ends (M10 pass,
                     // `wrap`: 382-1266 x 98-164 for a line of three rows).
-                    if options.soft_wrap && row_only {
-                        // One row: a box of its own, clear of the scrollbar.
+                    if goto_preview || options.soft_wrap {
                         wash.size.width = (wash.size.width - px(tm.scrollbar_thumb)).max(px(0.));
-                    } else if options.soft_wrap {
+                    }
+                    if options.soft_wrap && !row_only {
                         let continued = prepaint
                             .rows
                             .get(ix + 1)
                             .is_some_and(|next| next.row == laid.row && next.continuation);
                         let r = px(tm.current_line_radius);
-                        wash.size.width = (wash.size.width - px(tm.scrollbar_thumb)).max(px(0.));
                         corners = Corners {
                             top_left: if laid.continuation { px(0.) } else { r },
                             top_right: if laid.continuation { px(0.) } else { r },
                             bottom_right: if continued { px(0.) } else { r },
                             bottom_left: if continued { px(0.) } else { r },
                         };
+                    } else if goto_preview {
+                        corners = Corners::all(px(tm.current_line_radius));
                     }
                     window.paint_quad(fill(wash, color).corner_radii(corners));
                 }
@@ -8524,55 +8486,6 @@ impl Element for EditorElement {
                     let (wash, corners) = line_wash(wash_left(laid), bounds.right(), y, lh, &tm);
                     window
                         .paint_quad(fill(wash, execution_wash(&theme, top)).corner_radii(corners));
-                }
-                // The git line status (ninth pass): a bar on the island's edge for
-                // each changed run, wider under the pointer and with its popup
-                // open; the open hunk's rows wash across the text.
-                for (ix, hunk) in hunks.iter().enumerate() {
-                    // A marker block's rows show its own bar instead (merge-20).
-                    if !hunk_covers(hunk, laid.row)
-                        || marker_block_rows.binary_search(&laid.row).is_ok()
-                    {
-                        continue;
-                    }
-                    if status_popup == Some(ix) {
-                        let left =
-                            bounds.origin.x + px(tm.line_status_x + tm.line_status_active_width);
-                        window.paint_quad(fill(
-                            Bounds::new(point(left, y), size(right - left, lh)),
-                            theme.git_hunk_wash,
-                        ));
-                    }
-                    // With the blame column shown the line status is its
-                    // bar's colour on uncommitted rows (M10 git pass).
-                    if laid.blame.is_some() {
-                        continue;
-                    }
-                    let width = if status_popup == Some(ix) {
-                        tm.line_status_active_width
-                    } else if status_hovered == Some(ix) {
-                        tm.line_status_hover_width
-                    } else {
-                        tm.line_status_width
-                    };
-                    let color = match hunk.kind {
-                        weep_git::HunkKind::Added => theme.git_added_bg,
-                        weep_git::HunkKind::Modified => theme.git_modified_bg,
-                        weep_git::HunkKind::Deleted => theme.git_deleted_bg,
-                    };
-                    // A deletion has no rows: a short mark on the boundary (estimate).
-                    let (top, height) = if hunk.rows == 0 {
-                        (y - px(1.33), px(2.67))
-                    } else {
-                        (y, lh)
-                    };
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(bounds.origin.x + px(tm.line_status_x), top),
-                            size(px(width), height),
-                        ),
-                        color,
-                    ));
                 }
                 // M9: the coverage stripe at the gutter's right edge.
                 if let Some(covered) = laid.coverage {
@@ -8587,13 +8500,13 @@ impl Element for EditorElement {
                 window.with_content_mask(Some(text_mask), |window| {
                     // Occurrences, the bracket pair and the find matches.
                     for (range, kind) in &laid.boxes {
-                        let x0 = laid.shaped.x_for_index(range.start);
-                        let x1 = laid.shaped.x_for_index(range.end);
                         // The lines under the text are drawn over the
                         // selections, below.
-                        if kind.is_underline() {
+                        if kind.is_underline() || *kind == BoxKind::Rename {
                             continue;
                         }
+                        let x0 = laid.x_for_index(range.start);
+                        let x1 = laid.x_for_index(range.end);
                         // M10: a tabstop's frame as Fleet draws it (the
                         // forms probe, `snippets-rust-test-expanded.png`): a
                         // 1 px line with square corners, the line's full
@@ -8601,9 +8514,6 @@ impl Element for EditorElement {
                         // end of the last; an empty tabstop or `$0` one cell
                         // wide. `snippet.selected` for the active one,
                         // `snippet` for the others.
-                        if *kind == BoxKind::Rename {
-                            continue;
-                        }
                         if let BoxKind::Snippet(current) = kind {
                             let zoom = cx.global::<Metrics>().zoom;
                             let line = crate::theme::device_line(
@@ -8659,6 +8569,9 @@ impl Element for EditorElement {
                                 px(tm.occurrence_radius),
                             ),
                             BoxKind::Bracket => (theme.brace_match_bg, px(0.), px(0.)),
+                            BoxKind::SearchMatch if goto_preview => {
+                                (theme.search_result_bg, px(0.), px(tm.occurrence_radius))
+                            }
                             BoxKind::SearchMatch => (theme.search_result_bg, px(0.), px(0.)),
                             BoxKind::Problem(_)
                             | BoxKind::Related(_)
@@ -8694,8 +8607,8 @@ impl Element for EditorElement {
                     // The lines under the text, over the selections so they
                     // show on selected text.
                     for (range, kind) in laid.boxes.iter().filter(|(_, k)| k.is_underline()) {
-                        let x0 = laid.shaped.x_for_index(range.start);
-                        let x1 = laid.shaped.x_for_index(range.end);
+                        let x0 = laid.x_for_index(range.start);
+                        let x1 = laid.x_for_index(range.end);
                         if let BoxKind::Proof(proof) = kind {
                             paint_proof_line(
                                 *proof,
@@ -8821,14 +8734,7 @@ impl Element for EditorElement {
                         && options.caret_shape == CaretShape::Block
                     {
                         for (_, p) in &prepaint.selections {
-                            let on_row = p.row == laid.row
-                                && (laid.cols.contains(&p.column)
-                                    || (p.column == laid.cols.end
-                                        && !next_segment_owns(prepaint, laid, p.column)));
-                            if on_row {
-                                let x = laid.shaped.x_for_index(
-                                    laid.line.display_byte_for_char(p.column - laid.cols.start),
-                                );
+                            if let Some(x) = prepaint.caret_x(laid, *p) {
                                 window.paint_quad(fill(
                                     Bounds::new(
                                         point(row_text_x + x, y),
@@ -8866,13 +8772,12 @@ impl Element for EditorElement {
                 // number out there (fifteenth pass, the `fold` scene).
                 // M8: a breakpoint takes the number's place the same way
                 // (batch 13). Fleet draws no execution arrow.
-                // M9: not over a gutter mark, which takes the click there.
-                // Once a line: a wrapped line's later rows show no hint.
+                let icon_over_number = laid.gutter_icon.is_some() && !options.run_after_numbers;
                 let hinted = !laid.continuation
                     && options.show_breakpoints
                     && prepaint.gutter_hovered
                     && prepaint.hovered_row == Some(laid.row)
-                    && laid.mark.is_none();
+                    && !icon_over_number;
                 let breakpoint = prepaint.breakpoint_on(laid);
                 let marked = breakpoint.is_some();
                 // M12: the bookmark, in the fold column or over the number.
@@ -8880,11 +8785,8 @@ impl Element for EditorElement {
                     .bookmark
                     .then(|| {
                         bookmarks::spot(
-                            laid.chevron.is_some() || (laid.run_icon && options.run_after_numbers),
-                            marked
-                                || hinted
-                                || laid.mark.is_some()
-                                || (laid.run_icon && !options.run_after_numbers),
+                            laid.chevron.is_some(),
+                            marked || hinted || icon_over_number,
                         )
                     })
                     .flatten();
@@ -8903,40 +8805,17 @@ impl Element for EditorElement {
                         cx,
                     );
                 }
-                // The run icon (M6, batch 11): `icon.background.green` in a 16 px
-                // box in place of the number, or after it (`ff.runIconsAfterLineNumbers`).
-                // A breakpoint in the same place hides it (M8).
-                if laid.run_icon && (options.run_after_numbers || !marked) {
-                    let x = if options.run_after_numbers {
-                        number_right + px(4.)
-                    } else {
-                        origin_x + px(tm.run_icon_x)
+                if let Some(icon) = laid.gutter_icon.filter(|_| !marked || !icon_over_number) {
+                    let (path, color) = match icon {
+                        GutterIcon::Run => ("icons/weep/run-gutter.svg", theme.icon_green),
+                        GutterIcon::Mark(kind) => {
+                            let (path, _, color) = annotate::mark_look(kind, &theme);
+                            (path, color)
+                        }
                     };
-                    let icon_bounds = Bounds::new(
-                        point(x, y + (lh - px(tm.icon_size)) / 2.),
-                        size(px(tm.icon_size), px(tm.icon_size)),
-                    );
-                    let _ = window.paint_svg(
-                        icon_bounds,
-                        "icons/weep/run-gutter.svg".into(),
-                        None,
-                        gpui::TransformationMatrix::unit(),
-                        theme.icon_green,
-                        cx,
-                    );
-                }
-                // M9: the gutter mark in the run icon's place (a row with a
-                // run icon has none; a breakpoint hides it).
-                if let Some(kind) = laid.mark.filter(|_| !marked) {
-                    let x = if options.run_after_numbers {
-                        number_right + px(4.)
-                    } else {
-                        origin_x + px(tm.run_icon_x)
-                    };
-                    let (path, _, color) = annotate::mark_look(kind, &theme);
                     let _ = window.paint_svg(
                         Bounds::new(
-                            point(x, y + (lh - px(tm.icon_size)) / 2.),
+                            point(run_left, y + (lh - px(tm.icon_size)) / 2.),
                             size(px(tm.icon_size), px(tm.icon_size)),
                         ),
                         path.into(),
@@ -8967,7 +8846,7 @@ impl Element for EditorElement {
                 if let Some(spot) = bookmark_spot {
                     let x = match spot {
                         bookmarks::Spot::Fold => origin_x + px(tm.fold_chevron_x),
-                        bookmarks::Spot::Icon => origin_x + px(tm.run_icon_x),
+                        bookmarks::Spot::Icon => origin_x + px(cx.global::<Metrics>().run_icon_x),
                     };
                     if let Some(mnemonic) = laid.mnemonic {
                         // WEEP's chip: the character on the bookmark's yellow
@@ -9040,8 +8919,8 @@ impl Element for EditorElement {
                     if prepaint.space_glyph.is_some() {
                         let d = px(tm.whitespace_dot);
                         for b in &laid.spaces {
-                            let x0 = laid.shaped.x_for_index(*b);
-                            let x1 = laid.shaped.x_for_index(*b + 1);
+                            let x0 = laid.x_for_index(*b);
+                            let x1 = laid.x_for_index(*b + 1);
                             let centre = point(row_text_x + (x0 + x1) / 2., y + lh / 2.);
                             window.paint_quad(
                                 fill(
@@ -9054,7 +8933,7 @@ impl Element for EditorElement {
                     }
                     if let Some(arrow) = &prepaint.tab_glyph {
                         for t in &laid.tab_marks {
-                            let x = laid.shaped.x_for_index(*t);
+                            let x = laid.x_for_index(*t);
                             let _ = arrow.paint(
                                 point(row_text_x + x, y),
                                 lh,
@@ -9075,7 +8954,7 @@ impl Element for EditorElement {
                     );
                     // The folded mark and the block's last row after it.
                     if let Some(folded) = &laid.folded {
-                        let x = row_text_x + laid.shaped.x_for_index(folded.at);
+                        let x = row_text_x + laid.x_for_index(folded.at);
                         let w = prepaint.space_width * tm.folded_mark_cells;
                         window.paint_quad(
                             fill(Bounds::new(point(x, y), size(w, lh)), theme.folded_mark_bg)
@@ -9126,65 +9005,12 @@ impl Element for EditorElement {
                             cx,
                         );
                     }
-                    // The carets.
-                    if prepaint.focused && prepaint.caret_visible {
-                        for (_, p) in &prepaint.selections {
-                            let on_row = p.row == laid.row
-                                && (laid.cols.contains(&p.column)
-                                    || (p.column == laid.cols.end
-                                        && !next_segment_owns(prepaint, laid, p.column)));
-                            if !on_row {
-                                continue;
-                            }
-                            let x = laid.shaped.x_for_index(
-                                laid.line.display_byte_for_char(p.column - laid.cols.start),
-                            ) + glide_offset.x;
-                            let y = y + glide_offset.y;
-                            match options.caret_shape {
-                                CaretShape::Line => window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(row_text_x + x, y),
-                                        size(px(tm.caret_width), lh),
-                                    ),
-                                    theme.editor_caret,
-                                )),
-                                CaretShape::Underline => window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(row_text_x + x, y + lh - px(tm.caret_width)),
-                                        size(prepaint.space_width, px(tm.caret_width)),
-                                    ),
-                                    theme.editor_caret,
-                                )),
-                                // 1 px on whole device pixels: 2 at 200 % (M10 pass).
-                                CaretShape::Thin => window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(row_text_x + x, y),
-                                        size(crate::theme::device_line(window, 1.), lh),
-                                    ),
-                                    theme.editor_caret,
-                                )),
-                                // A frame round the cell, the full line tall (M10 pass:
-                                // 461.5-469.5 x 120-142 on line 3, 2 device px strokes).
-                                CaretShape::Outline => {
-                                    let stroke = crate::theme::device_line(window, 1.);
-                                    window.paint_quad(
-                                        gpui::outline(
-                                            Bounds::new(
-                                                point(row_text_x + x, y),
-                                                size(prepaint.space_width, lh),
-                                            ),
-                                            theme.editor_caret,
-                                            gpui::BorderStyle::Solid,
-                                        )
-                                        .border_widths(stroke),
-                                    );
-                                }
-                                CaretShape::Block => {}
-                            }
-                        }
-                    }
                 });
             }
+            window.with_content_mask(Some(text_mask), |window| {
+                let origin = point(text_x, bounds.origin.y - prepaint.scroll_y);
+                prepaint.paint_carets(&self.editor, origin, window, cx);
+            });
             // M10: the rename's frame and pill, over the rows.
             rename::paint_rename(
                 &self.editor,
@@ -9290,27 +9116,19 @@ impl Element for EditorElement {
             // the content it measures includes the overscroll past the last line.
             // While the find bar is open its band is part of the range (Fleet's thumb
             // for `main.rs` shrinks from 522.5 to 495 and starts at 113, M10).
-            let (inset, bar_top) = {
-                let e = self.editor.read(cx);
-                (e.top_inset, e.bar_top.min(bounds.size.height))
-            };
+            let inset = self.editor.read(cx).top_inset;
             let total = prepaint.map.top(prepaint.total_rows) + prepaint.overscroll + inset;
-            // The track starts under the "ide" corner's row (`bar_top`).
-            let bar_bounds = Bounds::new(
-                point(bounds.origin.x, bounds.origin.y + bar_top),
-                size(bounds.size.width, bounds.size.height - bar_top),
-            );
-            let track_h = bar_bounds.size.height;
+            let track_h = bounds.size.height;
             // Under the pointer, or held, the thumb is wider on a track, the colours
             // fading in (`scrollbar.rs`); the track goes under the marks.
             let bar = crate::scrollbar::thumb(
                 f32::from(prepaint.scroll_y + inset),
                 f32::from(total),
-                f32::from(bounds.size.height),
+                f32::from(track_h),
                 f32::from(track_h),
                 tm.scrollbar_thumb_min,
             )
-            .filter(|_| tm.scrollbar_thumb > 0.);
+            .filter(|_| tm.scrollbar_thumb > 0. && self.editor.read(cx).embed.is_none());
             let bar = bar.map(|thumb| {
                 let now = std::time::Instant::now();
                 let over = prepaint.hitbox.is_hovered(window);
@@ -9331,7 +9149,7 @@ impl Element for EditorElement {
                 let shape = crate::scrollbar::Shape::of(tm.scrollbar_thumb, m);
                 crate::scrollbar::paint_track(
                     window,
-                    bar_bounds,
+                    bounds,
                     gpui::Axis::Vertical,
                     &look,
                     &shape,
@@ -9342,9 +9160,12 @@ impl Element for EditorElement {
             // Marks on the scrollbar: a row's place is its top scaled by track over
             // content (batch 5: line 7 at 178 in a 696 px track over 41 + 4 lines).
             if options.scrollbar_marks {
+                if let Some(overview) = &self.editor.read(cx).status_overview {
+                    overview.paint(window, &theme);
+                }
                 let mark = |window: &mut Window, row: usize, color: Hsla| {
                     let scale = if total > track_h { track_h / total } else { 1. };
-                    let y = bar_bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
+                    let y = bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
                     window.paint_quad(fill(
                         Bounds::new(
                             point(right - px(tm.scrollbar_mark_width), y),
@@ -9374,7 +9195,7 @@ impl Element for EditorElement {
             if let Some((thumb, look, shape)) = bar {
                 crate::scrollbar::paint_thumb(
                     window,
-                    bar_bounds,
+                    bounds,
                     gpui::Axis::Vertical,
                     &thumb,
                     &look,
@@ -9385,7 +9206,7 @@ impl Element for EditorElement {
             // The bar along the bottom, while a line is longer than the text
             // area: the same thumb and track, along the text area's width.
             let level = self.editor.update(cx, |e, cx| {
-                let thumb = e.hbar_thumb(cx)?;
+                let thumb = e.hbar_thumb()?;
                 let now = std::time::Instant::now();
                 let over = prepaint.hitbox.is_hovered(window);
                 let hovered = e.hbar_hovered && over;
@@ -9436,36 +9257,50 @@ impl Element for EditorElement {
             }
         });
 
+        self.editor.update(cx, |editor, _| {
+            editor
+                .hover_rows
+                .take_painted_rows(prepaint, buffer_rows, text_x);
+        });
         let _ = prepaint.cursor;
         let hitbox = prepaint.hitbox.clone();
         let editor = self.editor.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble
-                && hitbox.is_hovered(window)
-                && event.button == MouseButton::Left
-            {
-                editor.update(cx, |editor, cx| editor.mouse_down(event, window, cx));
-            } else if phase == DispatchPhase::Bubble
-                && hitbox.is_hovered(window)
-                && event.button == MouseButton::Right
-            {
-                editor.update(cx, |editor, cx| editor.right_click(event, window, cx));
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                editor.update(cx, |editor, cx| match event.button {
+                    MouseButton::Left => editor.mouse_down(event, window, cx),
+                    MouseButton::Middle => editor.start_columns(event.position, window, cx),
+                    MouseButton::Right => editor.right_click(event, window, cx),
+                    _ => {}
+                });
             }
         });
         let editor = self.editor.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble {
-                return;
-            }
-            if event.pressed_button == Some(MouseButton::Left) {
-                editor.update(cx, |editor, cx| editor.mouse_drag(event, window, cx));
-            } else {
-                editor.update(cx, |editor, cx| editor.mouse_hover(event.position, cx));
+            if editor.read(cx).selecting_columns() {
+                if phase.capture() {
+                    editor.update(cx, |editor, cx| editor.queue_column_drag(event, cx));
+                }
+            } else if phase.bubble() {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    editor.update(cx, |editor, cx| editor.mouse_drag(event, window, cx));
+                } else {
+                    editor.update(cx, |editor, cx| editor.mouse_hover(event.position, cx));
+                }
             }
         });
         let editor = self.editor.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
-            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase.capture()
+                && event.button == MouseButton::Middle
+                && editor.read(cx).selecting_columns()
+            {
+                editor.update(cx, |editor, cx| {
+                    editor.select_columns(event.position, window, cx);
+                    editor.close_status(cx);
+                    editor.mouse_up(event, cx);
+                });
+            } else if phase.bubble() && event.button == MouseButton::Left {
                 editor.update(cx, |editor, cx| editor.mouse_up(event, cx));
             }
         });
@@ -9620,7 +9455,7 @@ fn paint_tui(
             .collect();
         (
             e.document.read(cx).hunks.clone(),
-            e.status_popup,
+            e.status_index(),
             e.status_hovered,
             commit_rows,
         )
@@ -9717,8 +9552,8 @@ fn paint_tui(
                     | BoxKind::Typo
                     | BoxKind::Proof(_) => continue,
                 };
-                let x0 = laid.shaped.x_for_index(range.start);
-                let x1 = laid.shaped.x_for_index(range.end);
+                let x0 = laid.x_for_index(range.start);
+                let x1 = laid.x_for_index(range.end);
                 fill_cells(window, row_text_x + x0, row_text_x + x1, y, lh, color);
             }
             // M10: a snippet's tabstops, a stroke along the bottom of their
@@ -9728,8 +9563,8 @@ fn paint_tui(
                 let BoxKind::Snippet(current) = kind else {
                     continue;
                 };
-                let x0 = laid.shaped.x_for_index(range.start);
-                let x1 = laid.shaped.x_for_index(range.end);
+                let x0 = laid.x_for_index(range.start);
+                let x1 = laid.x_for_index(range.end);
                 let x1 = if x1 <= x0 { x0 + w } else { x1 };
                 let color = if *current {
                     theme.snippet_selected_border
@@ -9748,8 +9583,8 @@ fn paint_tui(
                     continue;
                 };
                 let bytes = laid.line.selected_bytes(&sel);
-                let x0 = laid.shaped.x_for_index(bytes.start);
-                let mut x1 = laid.shaped.x_for_index(bytes.end);
+                let x0 = laid.x_for_index(bytes.start);
+                let mut x1 = laid.x_for_index(bytes.end);
                 if sel.after && laid.folded.is_none() {
                     x1 += w;
                 }
@@ -9812,7 +9647,7 @@ fn paint_tui(
             .then(|| {
                 bookmarks::spot(
                     laid.chevron.is_some(),
-                    first.is_some() || laid.run_icon || laid.mark.is_some(),
+                    first.is_some() || laid.gutter_icon.is_some(),
                 )
             })
             .flatten();
@@ -9825,7 +9660,7 @@ fn paint_tui(
                 window,
                 cx,
             );
-        } else if laid.run_icon {
+        } else if let Some(GutterIcon::Run) = laid.gutter_icon {
             let _ = run_glyph.paint(
                 point(in_cell(&run_glyph, origin_x), y),
                 lh,
@@ -9834,7 +9669,7 @@ fn paint_tui(
                 window,
                 cx,
             );
-        } else if let Some(kind) = laid.mark {
+        } else if let Some(GutterIcon::Mark(kind)) = laid.gutter_icon {
             // M9: the gutter mark, `↓`, `↑` or `∞`.
             let (_, text, color) = annotate::mark_look(kind, &theme);
             let g = glyph(text, color, window);
@@ -9944,7 +9779,7 @@ fn paint_tui(
         window.with_content_mask(Some(text_mask), |window| {
             if let Some(dot) = &prepaint.space_glyph {
                 for b in &laid.spaces {
-                    let x = laid.shaped.x_for_index(*b);
+                    let x = laid.x_for_index(*b);
                     let _ = dot.paint(
                         point(row_text_x + x, y),
                         lh,
@@ -9957,7 +9792,7 @@ fn paint_tui(
             }
             if let Some(arrow) = &prepaint.tab_glyph {
                 for tab in &laid.tab_marks {
-                    let x = laid.shaped.x_for_index(*tab);
+                    let x = laid.x_for_index(*tab);
                     let _ = arrow.paint(
                         point(row_text_x + x, y),
                         lh,
@@ -9973,7 +9808,7 @@ fn paint_tui(
                 .paint(point(row_text_x, y), lh, TextAlign::Left, None, window, cx);
             // The folded block: `⋯` in one filled cell, then the block's tail.
             if let Some(folded) = &laid.folded {
-                let x = row_text_x + laid.shaped.x_for_index(folded.at);
+                let x = row_text_x + laid.x_for_index(folded.at);
                 fill_cells(window, x, x + w, y, lh, theme.folded_mark_bg);
                 let _ = folded.mark.paint(
                     point(in_cell(&folded.mark, x), y),
@@ -10023,8 +9858,8 @@ fn paint_tui(
                 let BoxKind::Colour(rgba) = kind else {
                     continue;
                 };
-                let x0 = laid.shaped.x_for_index(range.start);
-                let x1 = laid.shaped.x_for_index(range.end);
+                let x0 = laid.x_for_index(range.start);
+                let x1 = laid.x_for_index(range.end);
                 let line_y = sn(window, y + lh) - t;
                 paint_underline(
                     window,
@@ -10049,8 +9884,8 @@ fn paint_tui(
                     BoxKind::Proof(_) => (&Severity::Info, false),
                     _ => continue,
                 };
-                let x0 = laid.shaped.x_for_index(range.start);
-                let x1 = laid.shaped.x_for_index(range.end);
+                let x0 = laid.x_for_index(range.start);
+                let x1 = laid.x_for_index(range.end);
                 let x1 = if x1 <= x0 { x0 + w } else { x1 };
                 let color = match severity {
                     Severity::Error => theme.problem_error_underline,
@@ -10081,7 +9916,7 @@ fn paint_tui(
                     continue;
                 }
                 let byte = laid.line.display_byte_for_char(p.column - laid.cols.start);
-                let x = row_text_x + laid.shaped.x_for_index(byte);
+                let x = row_text_x + laid.x_for_index(byte);
                 match options.caret_shape {
                     CaretShape::Line | CaretShape::Thin => {
                         let x = sn(window, x);
@@ -10211,8 +10046,8 @@ fn selection_pieces(
             .map(|(laid, &(line_start, line_end))| {
                 let row = inlay::selection_on_row(&range, &(line_start..line_end), laid.continues)?;
                 let bytes = laid.line.selected_bytes(&row);
-                let x0 = laid.shaped.x_for_index(bytes.start);
-                let mut x1 = laid.shaped.x_for_index(bytes.end);
+                let x0 = laid.x_for_index(bytes.start);
+                let mut x1 = laid.x_for_index(bytes.end);
                 if row.after && laid.folded.is_none() {
                     // The selection runs past the line break: one character
                     // cell more, or a short stub on an empty row.
@@ -10264,8 +10099,6 @@ fn selection_pieces(
     out
 }
 
-/// One row's piece of a selection, from `y` for `lh`: a single path, so the
-/// row's rectangle and the fillets beside it leave no seam between them.
 /// The dashes of a dashed guide inside one row's band, as (top, height) from
 /// the row's top: `dash` on and `gap` off, counted from the block's top
 /// `from_top` above the row, a dash cut where the band ends.
@@ -10288,7 +10121,7 @@ fn guide_dashes(from_top: Pixels, row: Pixels, dash: Pixels, gap: Pixels) -> Vec
     out
 }
 
-fn paint_selection_piece(
+pub(crate) fn paint_selection_piece(
     piece: &selection_shape::Piece,
     y: Pixels,
     lh: Pixels,
@@ -10328,9 +10161,7 @@ fn paint_selection_piece(
 /// on a folded head the mark and the block's tail after it.
 fn laid_text_width(laid: &LaidOutRow, space_width: Pixels, tm: &TextMetrics) -> Pixels {
     match &laid.folded {
-        Some(f) => {
-            laid.shaped.x_for_index(f.at) + space_width * tm.folded_mark_cells + f.tail.width
-        }
+        Some(f) => laid.x_for_index(f.at) + space_width * tm.folded_mark_cells + f.tail.width,
         None => laid.shaped.width,
     }
 }
@@ -10338,11 +10169,10 @@ fn laid_text_width(laid: &LaidOutRow, space_width: Pixels, tm: &TextMetrics) -> 
 /// Whether a caret is on this display row of its line (the row's own
 /// segment of a soft-wrapped line; a line's only row when it has a caret).
 fn caret_on_display_row(prepaint: &Prepaint, laid: &LaidOutRow) -> bool {
-    prepaint.selections.iter().any(|(_, p)| {
-        p.row == laid.row
-            && (laid.cols.contains(&p.column)
-                || (p.column == laid.cols.end && !next_segment_owns(prepaint, laid, p.column)))
-    })
+    prepaint
+        .selections
+        .iter()
+        .any(|(_, p)| prepaint.caret_on(laid, *p))
 }
 
 /// A caret at the boundary between two wrapped segments belongs to the
@@ -10381,36 +10211,22 @@ mod tests {
 
     #[test]
     fn the_status_badge_sits_in_the_middle_of_the_first_line() {
-        assert_eq!(file_status_top(20., 22.), 1.);
-        assert_eq!(file_status_top(20., 30.), 5.);
-        // A line lower than the box: at the top.
-        assert_eq!(file_status_top(20., 16.), 0.);
+        let m = Metrics::at(1.);
+        assert_eq!(file_status_margin(16., false, &m), (0., 0.));
+        assert_eq!(file_status_margin(22., false, &m), (0., 1.));
+        assert_eq!(file_status_margin(30., false, &m), (0., 5.));
+        assert_eq!(file_status_margin(32., false, &m), (0., 6.));
+        assert_eq!(file_status_margin(64., false, &m), (16., 6.));
     }
 
     #[test]
-    fn the_status_badge_margin_leaves_the_top_on_a_tall_line() {
-        // Within the margin of the top: from the top, as ever.
-        assert_eq!(file_status_margin(1., 6.), (0., 1.));
-        assert_eq!(file_status_margin(6., 6.), (0., 6.));
-        // A zoomed line of 64: the box 22 down, the margin 6 above it.
-        assert_eq!(file_status_margin(22., 6.), (16., 6.));
-    }
-
-    #[test]
-    fn the_view_scrolls_sideways_only_as_far_as_the_caret_needs() {
-        // In view with its margins: nothing moves.
-        assert_eq!(scroll_x_to_show(0., 100., 400., 30.), 0.);
-        assert_eq!(scroll_x_to_show(50., 200., 400., 30.), 50.);
-        // Typed past the right edge: the caret keeps the margin there.
-        assert_eq!(scroll_x_to_show(0., 390., 400., 30.), 20.);
-        assert_eq!(scroll_x_to_show(0., 1000., 400., 30.), 630.);
-        // Back to the left: the margin on that side, the line's start at most.
-        assert_eq!(scroll_x_to_show(630., 500., 400., 30.), 470.);
-        assert_eq!(scroll_x_to_show(630., 10., 400., 30.), 0.);
-        assert_eq!(scroll_x_to_show(630., 200., 400., 30.), 0.);
-        // A view narrower than its margins still shows the caret.
-        assert_eq!(scroll_x_to_show(0., 100., 40., 30.), 70.);
-        assert_eq!(scroll_x_to_show(0., 100., 0., 30.), 0.);
+    fn the_status_badge_has_a_full_margin_below_find() {
+        for zoom in [0.8, 1., 1.25, 1.5, 2.] {
+            let m = Metrics::at(zoom);
+            assert_eq!(file_status_margin(22. * zoom, true, &m), (0., 6. * zoom));
+            let (top, pad) = file_status_margin(64. * zoom, true, &m);
+            assert!((top + pad - 22. * zoom).abs() < 0.001);
+        }
     }
 
     #[test]
@@ -10487,6 +10303,74 @@ mod tests {
         map.rebuild(&buffer, Some(15));
         let at = map.scroll_to_anchor(&anchor);
         assert_eq!(map.row_at(at), map.display_row(3, 10));
+    }
+
+    #[test]
+    fn leading_space_belongs_to_the_preview_even_with_code_vision() {
+        let mut map = DisplayMap {
+            lh: 24.,
+            lens_h: 16.,
+            lenses: vec![0],
+            leading: 3,
+            ..Default::default()
+        };
+        map.rebuild(&Buffer::new("one\ntwo"), None);
+        assert_eq!(map.display_row(0, 0), 4);
+        assert_eq!(map.lens_at(3), Some(0));
+        assert!((0..4).all(|d| map.is_gap(d)));
+        assert_eq!(map.top(4), px(88.));
+        assert_eq!(map.at(map.row_at(px(112.))), (1, 0));
+        map.lenses.clear();
+        map.rebuild(&Buffer::new("one\ntwo"), None);
+        assert!(!map.is_identity());
+        assert_eq!(map.at(3), (0, 0));
+    }
+
+    #[test]
+    fn unwrapped_width_tracks_tab_stops_edits_and_folds() {
+        let mut buffer = Buffer::new("one\n\tα\tz\nend\n");
+        buffer.indent.width = 4;
+        let mut map = DisplayMap::default();
+        let mut cursor = Cursor::new(&buffer);
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 9);
+        cursor.insert(&mut buffer, "x\n");
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 9);
+        map.folds.push(Folded {
+            start_row: 1,
+            end_row: 2,
+            inner: buffer.line_to_char(1) + 2..buffer.line_to_char(3) - 1,
+        });
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 3);
+        map.folds.clear();
+        buffer.indent.width = 2;
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 5);
+        cursor.select(&buffer, buffer.line_to_char(2), buffer.line_to_char(3));
+        cursor.insert(&mut buffer, "");
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 3);
+        cursor.undo(&mut buffer);
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 5);
+        map.rebuild(&buffer, Some(4));
+        assert_eq!(map.wide_cols, 0);
+    }
+
+    #[test]
+    fn a_collapsed_markdown_address_takes_one_column() {
+        let buffer = Buffer::new("one\n[L](https://example.com)\n");
+        let mut map = DisplayMap {
+            hidden: link_fold::Hidden::new(vec![(1, 4..23)]),
+            ..Default::default()
+        };
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 6);
+        map.hidden = link_fold::Hidden::default();
+        map.rebuild(&buffer, None);
+        assert_eq!(map.wide_cols, 24);
     }
 
     #[test]
@@ -10650,27 +10534,86 @@ mod tests {
     }
 
     #[test]
-    fn the_caret_glides_and_arrives() {
-        let t0 = std::time::Instant::now();
-        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
-        // The first place: no glide.
-        let (g, shown) = glide_step(None, (10., 0.), t0);
-        assert_eq!(shown, (10., 0.));
-        // A move starts from where the caret shows.
-        let (g, shown) = glide_step(g, (110., 22.), ms(5));
-        assert_eq!(shown, (10., 0.));
-        // Half the time is well over half the way (ease out).
-        let (g, shown) = glide_step(g, (110., 22.), ms(35));
-        assert!(shown.0 > 80. && shown.0 < 110.);
-        // At the end it is home.
-        let (g, shown) = glide_step(g, (110., 22.), ms(70));
-        assert_eq!(shown, (110., 22.));
-        // A new target mid-way starts from the place it shows.
-        let (g, _) = glide_step(g, (0., 0.), ms(80));
-        let (_, shown) = glide_step(g, (0., 0.), ms(80));
-        assert_eq!(shown, (110., 22.));
-        assert_eq!(ease_out(0.), 0.);
-        assert_eq!(ease_out(1.), 1.);
+    fn a_glide_stops_exactly_on_a_fractional_column() {
+        let start = Instant::now();
+        let viewport = Bounds::new(Point::default(), size(px(80.), px(22.)));
+        let mut state = None;
+        let mut step = |x, time| glide_step(&mut state, Some(point(px(x), px(0.))), viewport, time);
+        assert_eq!(step(31.2, start), Point::default());
+        assert!(step(7.8, start).x > px(0.));
+        assert_eq!(step(7.8, start + CARET_GLIDE), Point::default());
+        assert_eq!(step(7.8, start + Duration::from_secs(1)), Point::default());
+    }
+
+    #[test]
+    fn a_glide_can_turn_midway_without_a_jump() {
+        let start = Instant::now();
+        let viewport = Bounds::new(Point::default(), size(px(800.), px(600.)));
+        let mut state = None;
+        let mut shown = |target, ms| {
+            let time = start + Duration::from_millis(ms);
+            target + glide_step(&mut state, Some(target), viewport, time)
+        };
+        let a = point(px(0.), px(0.));
+        let b = point(px(8.), px(22.));
+        assert_eq!(shown(a, 0), a);
+        assert_eq!(shown(b, 5), a);
+        let first = shown(b, 38);
+        let next = shown(b, 71);
+        assert!(first.x.round() > a.x && first.x.round() < next.x.round());
+        assert!(next.x.round() < b.x && first.y < next.y && next.y < b.y);
+        assert_eq!(shown(a, 71), next);
+        assert_eq!(shown(a, 171), a);
+    }
+
+    #[test]
+    fn a_glide_never_starts_outside_the_visible_text() {
+        let now = Instant::now();
+        let area = size(px(800.), px(600.));
+        let mut state = None;
+        for pos in [
+            Point::default(),
+            point(px(0.), px(22000.)),
+            point(px(1200.), px(22000.)),
+        ] {
+            let visible = Bounds::new(pos, area);
+            assert_eq!(
+                glide_step(&mut state, Some(pos), visible, now),
+                Point::default()
+            );
+        }
+    }
+
+    #[test]
+    fn a_paused_glide_does_not_resume_from_an_old_position() {
+        let now = Instant::now();
+        let visible = Bounds::new(Point::default(), size(px(800.), px(600.)));
+        let mut state = None;
+        let mut step = |target| glide_step(&mut state, target, visible, now);
+        step(Some(Point::default()));
+        assert_ne!(step(Some(point(px(42.), px(22.)))), Point::default());
+        assert_eq!(step(None), Point::default());
+        assert_eq!(step(Some(point(px(60.), px(44.)))), Point::default());
+    }
+
+    #[test]
+    fn only_a_single_focused_caret_can_glide() {
+        let options = ViewOptions::from(&Settings::default());
+        let pos = TextPoint::new(0, 3);
+        let caret = (Selection::caret(3), pos);
+        let selection = (Selection { anchor: 0, head: 3 }, pos);
+        assert_eq!(options.gliding_caret(&[caret], true, false), Some(pos));
+        assert_eq!(options.gliding_caret(&[selection], true, false), None);
+        assert_eq!(options.gliding_caret(&[caret, caret], true, false), None);
+        assert_eq!(options.gliding_caret(&[caret], false, false), None);
+        assert_eq!(options.gliding_caret(&[caret], true, true), None);
+        for config in [
+            r#"{"editor.caretSmoothAnimation":false}"#,
+            r#"{"editor.caretShape":"Block"}"#,
+        ] {
+            let options = ViewOptions::from(&Settings::parse(config).unwrap());
+            assert_eq!(options.gliding_caret(&[caret], true, false), None);
+        }
     }
 
     #[test]
@@ -10679,6 +10622,37 @@ mod tests {
         assert_eq!(page_rows(660., 22.), 30);
         assert_eq!(page_rows(10., 22.), 1);
         assert_eq!(page_rows(100., 0.), 1);
+    }
+
+    #[test]
+    fn pinned_headers_leave_the_middle_row_visible_in_short_panes() {
+        let line = px(40.);
+        for (height, expected) in [
+            (25., 0),
+            (89., 0),
+            (120., 1),
+            (156., 1),
+            (200., 2),
+            (509., 3),
+        ] {
+            assert_eq!(header_limit(px(height), line, 3), expected);
+        }
+    }
+
+    #[test]
+    fn preview_jumps_keep_room_below_the_target_and_headers_above_it() {
+        let line = px(28.);
+        for (height, top) in [(115., 30.), (185., 56.), (246., 80.), (259., 85.)] {
+            let offset = jump_offset(px(height), line, true);
+            assert!((offset - px(top)).abs() < px(1.));
+            let pinned = preview_headers(offset, line, 5);
+            assert!(line * pinned as f32 <= offset);
+        }
+        assert_eq!(preview_headers(px(10.), line, 3), 0);
+        assert_eq!(preview_headers(px(-8.), line, 3), 0);
+        assert_eq!(preview_headers(px(-28.), line, 3), 3);
+        assert_eq!(preview_headers(px(98.), line, 1), 1);
+        assert_eq!(jump_offset(px(246.), line, false), px(109.));
     }
 
     #[test]
@@ -10721,6 +10695,26 @@ mod tests {
         close(at(16., 4), (50.4, 76.4, 54.4));
         close(at(20., 3), (48., 74., 52.));
         close(at(24., 4), (69.6, 95.6, 73.6));
+    }
+
+    #[test]
+    fn run_after_numbers_keeps_the_fold_and_breakpoint_targets_separate() {
+        for zoom in [0.8, 1., 1.1, 1.2, 1.55, 2.] {
+            for digits in [3, 5] {
+                let tm = TextMetrics::fleet(&Metrics::at(zoom), 15. * zoom, 26. * zoom)
+                    .with_number_column(digits, 9. * zoom);
+                let after = tm.with_run_column();
+                let (left, width) = breakpoint_spot(&after);
+                assert!(after.run_icon_x >= after.gutter_number_right);
+                assert!(px(after.run_icon_x) >= left + width);
+                assert!(after.in_run_column(px(after.run_icon_x)));
+                assert!(!after.in_run_column(px(after.fold_chevron_x)));
+                assert!(after.fold_chevron_x + after.icon_size <= after.coverage_x);
+                assert!(after.coverage_x + after.coverage_width <= after.gutter_width);
+                assert_eq!(after.gutter_width, tm.gutter_width + tm.icon_size);
+                assert_eq!(after.gutter_number_right, tm.gutter_number_right);
+            }
+        }
     }
 
     #[test]
@@ -10794,9 +10788,10 @@ mod tests {
         let segments = |m: &DisplayMap| -> Vec<(usize, Vec<usize>)> {
             m.rows
                 .iter()
-                .map(|r| (r.display_start, r.segments.clone()))
+                .map(|r| (r.display_start, r.segments.to_vec()))
                 .collect()
         };
+        let mut unwrapped = DisplayMap::default();
         for step in 0..300 {
             let len = buffer.len_chars();
             match next(8) {
@@ -10828,6 +10823,14 @@ mod tests {
                 ..DisplayMap::default()
             };
             whole.rebuild(&buffer, Some(12));
+            unwrapped.rebuild(&buffer, None);
+            let widest = buffer
+                .text()
+                .split('\n')
+                .map(|s| horizontal::columns([s], buffer.indent.width))
+                .max()
+                .unwrap();
+            assert_eq!(unwrapped.wide_cols, widest, "step {step}");
             assert_eq!(segments(&map), segments(&whole), "step {step}");
             assert_eq!(map.total, whole.total, "step {step}");
         }

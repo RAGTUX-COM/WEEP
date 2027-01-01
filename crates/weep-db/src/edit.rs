@@ -28,8 +28,9 @@
 //!   the changes stay pending.
 
 use crate::catalog::{Catalog, Schema, Table, TableKind};
+use crate::complete::{self, Lex, Stmt};
 use crate::connections::{Driver, Transactions};
-use crate::script::{self, Kind, Tok};
+use crate::script::{self, Kind};
 use crate::session::{Ended, Session, TransactionState};
 use crate::value::{Error, Outcome, ResultSet, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,29 +100,50 @@ struct Place {
     table: String,
 }
 
-/// The words of a statement, upper case, with each quoted name's text
-/// (unquoted) beside them, past comments and strings.
-fn names(sql: &str, driver: &Driver) -> (Vec<String>, Vec<String>) {
-    let chars: Vec<char> = sql.chars().collect();
-    let mut words = Vec::new();
-    let mut quoted = Vec::new();
-    for (range, tok) in script::lex(&chars, driver) {
-        let text: String = chars[range].iter().collect();
-        match tok {
-            Tok::Word => words.push(text.to_uppercase()),
-            Tok::Other => {
-                let unquoted = match text.chars().next() {
-                    Some('"') => text.trim_matches('"').replace("\"\"", "\""),
-                    Some('`') => text.trim_matches('`').to_string(),
-                    Some('[') => text.trim_start_matches('[').trim_end_matches(']').into(),
-                    _ => continue,
-                };
-                quoted.push(unquoted);
-            }
-            _ => {}
+const JOINED: &str = "the query joins more than one table or alias";
+const GROUPED: &str = "select individual rows to edit a grouped result";
+
+// Column origins omit joined tables whose columns were not selected.
+// Follow the row source, leaving scalar subqueries and filters alone.
+fn check_source(stmt: &Stmt<'_>) -> Result<(), String> {
+    let tokens = &stmt.ts;
+    let mut group = None;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let level = stmt.level(group);
+        if level
+            .windows(2)
+            .any(|p| tokens[p[0]].is("GROUP") && tokens[p[1]].is("BY"))
+            || level.iter().any(|&i| tokens[i].is("HAVING"))
+        {
+            return Err(GROUPED.into());
         }
+        let sources = stmt.sources_in(&level, 0..level.len());
+        if sources.len() > 1
+            || level
+                .iter()
+                .any(|&i| tokens[i].is("JOIN") || tokens[i].is("STRAIGHT_JOIN"))
+        {
+            return Err(JOINED.into());
+        }
+        let Some(source) = sources.first() else {
+            return Ok(());
+        };
+        let next = source.derived.or_else(|| {
+            let [name] = source.parts.as_slice() else {
+                return None;
+            };
+            stmt.ctes_at(tokens[source.at].range.start)
+                .into_iter()
+                .find(|cte| name.names(&cte.name.folded(stmt.driver), stmt.driver))
+                .and_then(|cte| cte.body)
+        });
+        let Some(open) = next else { return Ok(()) };
+        if !seen.insert(open) {
+            return Err("recursive rows are read-only".into());
+        }
+        group = Some(open);
     }
-    (words, quoted)
 }
 
 /// Whether a result can be edited: the table it is and how its rows are
@@ -136,14 +158,20 @@ pub fn target(
     if script::kind(sql) != Kind::Reads {
         return Err("these rows come from a statement that writes: run a SELECT to edit".into());
     }
-    let (words, quoted) = names(sql, driver);
-    if let Some(word) = words
+    let mut tokens = complete::tokens(&sql.chars().collect::<Vec<_>>(), driver);
+    tokens.retain(|t| t.lex != Lex::Comment);
+    if let Some(word) = tokens
         .iter()
-        .find(|w| matches!(w.as_str(), "UNION" | "INTERSECT" | "EXCEPT"))
+        .find(|t| t.is("UNION") || t.is("INTERSECT") || t.is("EXCEPT"))
     {
         return Err(format!(
-            "the rows of a {word} are read-only: they are not one table's"
+            "the rows of a {} are read-only: they are not one table's",
+            word.up
         ));
+    }
+    let stmt = Stmt::new(tokens, driver);
+    if *driver != Driver::Duckdb {
+        check_source(&stmt)?;
     }
     if result.columns.is_empty() {
         return Err("the result has no columns".into());
@@ -174,12 +202,7 @@ pub fn target(
             return Err("no column of the result is a table's column: they are all computed".into())
         }
         [one] => (*one).clone(),
-        _ => {
-            return Err(
-                "the rows come from more than one table (a join): WEEP edits one table's rows"
-                    .into(),
-            )
-        }
+        _ => return Err(JOINED.into()),
     };
     let Some(catalog) = catalog else {
         return Err("the database's catalog is not read yet".into());
@@ -203,8 +226,11 @@ pub fn target(
     // SQLite gives a view's columns the origin of the table under it.
     let through_view = schema.tables.iter().find(|t| {
         t.kind != TableKind::Table
-            && (words.iter().any(|w| w.eq_ignore_ascii_case(&t.name))
-                || quoted.iter().any(|q| q == &t.name))
+            && stmt
+                .ts
+                .iter()
+                .filter_map(|token| token.ident.as_ref())
+                .any(|name| name.names(&t.name, driver))
     });
     if let Some(view) = through_view {
         return Err(format!(
@@ -523,7 +549,7 @@ pub mod duck {
             return read_only("a WITH");
         }
         if !empty(node, "group_expressions") || !empty(node, "having") || !empty(node, "qualify") {
-            return Err("grouped rows are read-only".into());
+            return Err(super::GROUPED.into());
         }
         let from = &node["from_table"];
         match text(from, "type") {
@@ -533,12 +559,7 @@ pub mod duck {
                     "no column of the result is a table's column: they are all computed".into(),
                 )
             }
-            "JOIN" => {
-                return Err(
-                    "the rows come from more than one table (a join): WEEP edits one table's rows"
-                        .into(),
-                )
-            }
+            "JOIN" => return Err(super::JOINED.into()),
             _ => return read_only("rows not read from a table"),
         }
         let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());

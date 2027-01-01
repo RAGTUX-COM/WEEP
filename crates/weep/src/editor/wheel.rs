@@ -43,7 +43,7 @@ impl EditorView {
                 if smooth_scroll::stepped(l.x, l.y, crate::wheel::lines_are_wheels())
         );
         let (dx, dy) = (-f32::from(delta.x), -f32::from(delta.y));
-        let wrapped = !self.scrolls_sideways();
+        let max_x = f32::from(self.max_scroll_x());
         if settings.smooth && stepped {
             let w = self.wheel.get_or_insert_with(|| WheelGlide {
                 x: Glide::at(f32::from(here.0)),
@@ -52,24 +52,16 @@ impl EditorView {
                 shown: here,
             });
             w.y.push(dy, min_y, max_y);
-            if !wrapped {
-                w.x.push(dx, 0., f32::INFINITY);
-            }
+            w.x.push(dx, 0., max_x);
         } else if let Some(w) = &mut self.wheel {
             w.y.shift(dy, min_y, max_y);
-            if !wrapped {
-                w.x.shift(dx, 0., f32::INFINITY);
-            }
+            w.x.shift(dx, 0., max_x);
             self.scroll_x = px(w.x.pos());
             self.scroll_y = px(w.y.pos());
             w.shown = (self.scroll_x, self.scroll_y);
         } else {
             self.scroll_y = (self.scroll_y - delta.y).clamp(self.min_scroll_y(), max);
-            if wrapped {
-                self.scroll_x = px(0.);
-            } else {
-                self.scroll_x = (self.scroll_x - delta.x).max(px(0.));
-            }
+            self.scroll_x = (self.scroll_x - delta.x).clamp(px(0.), px(max_x));
         }
     }
 
@@ -85,6 +77,7 @@ impl EditorView {
         let settings = WheelSettings::read(cx);
         let (min_y, max_y) = (f32::from(self.min_scroll_y()), f32::from(max));
         // The text may have got shorter under the glide.
+        w.x.shift(0., 0., self.max_scroll_x().into());
         w.y.push(0., min_y, max_y);
         let now = Instant::now();
         let dt = now.saturating_duration_since(w.last).as_secs_f32();

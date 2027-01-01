@@ -22,16 +22,17 @@ use crate::tls::{Tls, Try};
 use crate::value::{
     only_reads, Column, Error, ErrorKind, Notice, Origin, Outcome, ResultSet, Value,
 };
-use futures::TryStreamExt;
+use futures::{FutureExt, TryStreamExt};
 use rustls::ClientConfig;
 use std::collections::HashMap;
 use std::error::Error as _;
+use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::runtime::{Builder, Runtime};
 use tokio_postgres::config::{SslMode as PgSslMode, SslNegotiation};
 use tokio_postgres::error::ErrorPosition;
@@ -69,7 +70,7 @@ async fn negotiate(
     tls: &Tls,
     config: Arc<ClientConfig>,
 ) -> Result<Negotiated, Error> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let io =
         |e: std::io::Error| Error::new(format!("error asking for an encrypted connection: {e}"));
     // Its length, then the code 1234 5679.
@@ -182,19 +183,49 @@ impl Place {
 
     /// Asks the server to stop what the connection of `token` runs, over
     /// an encrypted socket where the session is encrypted.
-    async fn cancel(&self, token: &CancelToken) {
+    async fn cancel(&self, token: &CancelToken) -> io::Result<()> {
         let Ok(socket) = self.dial_in_time().await else {
-            return;
+            return Ok(());
         };
-        let socket = match &self.tls {
+        let mut socket = match &self.tls {
             None => socket,
             Some((tls, config)) => match negotiate(socket, tls, config.clone()).await {
                 Ok(Negotiated::Encrypted(stream, _, _)) => stream,
-                Ok(Negotiated::Refused(socket)) => socket,
-                Err(_) => return,
+                _ => return Ok(()),
             },
         };
-        let _ = token.cancel_query_raw(socket, Bound(None)).await;
+        token
+            .cancel_query_raw(&mut socket, Bound(None))
+            .await
+            .map_err(io::Error::other)?;
+        // PostgreSQL closes this socket once it has processed the cancel.
+        match socket.read(&mut [0]).await {
+            Ok(0) => Ok(()),
+            // Windows can report EOF on a TCP cancel as WSAECONNRESET (libpq, PQcancelPoll).
+            #[cfg(windows)]
+            Err(e) if self.tls.is_none() && e.kind() == io::ErrorKind::ConnectionReset => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected reply to PostgreSQL cancel",
+            )),
+        }
+    }
+
+    fn canceller(self, token: CancelToken, wire: Arc<Wire>, runtime: &Runtime) -> Canceller {
+        let handle = runtime.handle().clone();
+        Canceller(Arc::new(move || {
+            let Ok(mut pending) = wire.cancelling.lock() else {
+                return;
+            };
+            if !wire.busy() || pending.is_some() {
+                return;
+            }
+            let (place, token) = (self.clone(), token.clone());
+            *pending = Some(handle.spawn(async move {
+                tokio::time::timeout(CONNECT_TIMEOUT, place.cancel(&token)).await?
+            }));
+        }))
     }
 }
 
@@ -261,20 +292,15 @@ impl Frames {
                     let startup = !self.started;
                     let tag = if self.started { self.header[0] } else { 0 };
                     self.started = true;
-                    self.ready = tag == b'Z';
-                    let cycle = match self.backend {
-                        true => tag == b'Z',
-                        // The startup is answered by one too, after the
-                        // authentication.
-                        false => startup || matches!(tag, b'Q' | b'S'),
-                    };
-                    if cycle {
+                    self.ready = self.backend && tag == b'Z';
+                    if !self.backend && (startup || matches!(tag, b'Q' | b'S')) {
                         seen.cycles += 1;
                     }
                     self.have = 0;
                 }
             } else {
                 if self.ready {
+                    seen.cycles += 1;
                     seen.status = Some(bytes[at]);
                     self.ready = false;
                 }
@@ -287,6 +313,8 @@ impl Frames {
     }
 }
 
+type CancelRequest = tokio::task::JoinHandle<io::Result<()>>;
+
 /// What the sniffed socket has seen, shared with the session.
 #[derive(Debug, Default)]
 struct Wire {
@@ -296,6 +324,13 @@ struct Wire {
     asked: AtomicU64,
     /// ReadyForQuery messages received.
     answered: AtomicU64,
+    cancelling: Mutex<Option<CancelRequest>>,
+}
+
+impl Wire {
+    fn busy(&self) -> bool {
+        self.asked.load(Ordering::SeqCst) > self.answered.load(Ordering::SeqCst)
+    }
 }
 
 /// The socket, both ways through [`Frames`].
@@ -333,6 +368,16 @@ impl AsyncWrite for Sniff {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let this = self.get_mut();
+        let mut pending = this
+            .wire
+            .cancelling
+            .lock()
+            .map_err(|_| io::Error::other("could not check for a pending cancel"))?;
+        if let Some(job) = pending.as_mut() {
+            let outcome = ready!(job.poll_unpin(cx));
+            *pending = None;
+            outcome.map_err(io::Error::other)??;
+        }
         let poll = Pin::new(&mut this.inner).poll_write(cx, buf);
         if let Poll::Ready(Ok(written)) = &poll {
             let seen = this.written.feed(&buf[..*written]);
@@ -368,7 +413,7 @@ pub struct Cursor {
 pub struct Postgres {
     runtime: Runtime,
     client: Client,
-    place: Place,
+    canceller: Canceller,
     wire: Arc<Wire>,
     /// A table's OID and a column's number to their names (`None`: not a
     /// table's own column), until a statement that may have changed them.
@@ -787,9 +832,9 @@ impl Postgres {
             }
         });
         let mut session = Postgres {
+            canceller: place.canceller(client.cancel_token(), wire.clone(), &runtime),
             runtime,
             client,
-            place,
             wire,
             origins: HashMap::new(),
             notices,
@@ -880,19 +925,8 @@ impl Postgres {
         })))
     }
 
-    /// PostgreSQL cancels through a second connection carrying the first's
-    /// key, so the request gets a thread and a runtime of its own.
     pub fn canceller(&self) -> Canceller {
-        let token = self.client.cancel_token();
-        let place = self.place.clone();
-        Canceller(Arc::new(move || {
-            let (token, place) = (token.clone(), place.clone());
-            std::thread::spawn(move || {
-                if let Ok(runtime) = runtime() {
-                    runtime.block_on(place.cancel(&token));
-                }
-            });
-        }))
+        self.canceller.clone()
     }
 
     /// The transaction status the server gave with its last answer. An
@@ -903,10 +937,7 @@ impl Postgres {
     pub fn status(&mut self) -> Status {
         let wire = self.wire.clone();
         let client = &self.client;
-        let behind = || {
-            !client.is_closed()
-                && wire.asked.load(Ordering::SeqCst) > wire.answered.load(Ordering::SeqCst)
-        };
+        let behind = || !client.is_closed() && wire.busy();
         if behind() {
             self.runtime.block_on(async {
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -1387,7 +1418,6 @@ impl Postgres {
         let described = self.describe(sql)?;
 
         let client = &self.client;
-        let place = &self.place;
         let cut_reads = reads && self.cut_reads;
         let (rows, more, changed) = self.runtime.block_on(async {
             let stream = client.simple_query_raw(sql).await.map_err(error)?;
@@ -1412,7 +1442,7 @@ impl Postgres {
                             // further rows dropped as they come.
                             if cut_reads {
                                 cut = true;
-                                place.cancel(&client.cancel_token()).await;
+                                self.canceller.cancel();
                             }
                         }
                     }
@@ -1452,6 +1482,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_query_cannot_pass_an_unconfirmed_cancel() {
+        use tokio::io::AsyncWriteExt;
+        runtime().unwrap().block_on(async {
+            let (inner, mut server) = tokio::io::duplex(16);
+            let mut socket = Sniff {
+                inner: Box::new(inner),
+                read: Frames::backend(),
+                written: Frames::frontend(),
+                wire: Arc::new(Wire::default()),
+            };
+            let (send, receive) = futures::channel::oneshot::channel();
+            *socket.wire.cancelling.lock().unwrap() =
+                Some(tokio::spawn(async move { receive.await.unwrap() }));
+            assert!(socket.write_all(b"query").now_or_never().is_none());
+            send.send(Err(io::ErrorKind::TimedOut.into())).unwrap();
+            let error = socket.write_all(b"query").await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            drop(socket);
+            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+        });
+    }
+
+    #[test]
     fn frames_find_each_ready_for_query_and_what_asks_for_one() {
         // ReadyForQuery `T`, cut anywhere between reads.
         let mut backend = Vec::new();
@@ -1465,6 +1518,8 @@ mod tests {
             let mut frames = Frames::backend();
             let first = frames.feed(&backend[..cut]);
             let second = frames.feed(&backend[cut..]);
+            assert_eq!(first.cycles > 0, first.status.is_some(), "{cut}");
+            assert_eq!(second.cycles > 0, second.status.is_some(), "{cut}");
             assert_eq!(first.cycles + second.cycles, 2, "{cut}");
             assert_eq!(second.status.or(first.status), Some(b'E'), "{cut}");
         }

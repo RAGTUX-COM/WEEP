@@ -16,7 +16,7 @@ pub struct SearchOptions {
 }
 
 /// A compiled query: a regex either way, so one matcher serves every mode.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Query {
     re: regex::Regex,
     pub options: SearchOptions,
@@ -135,18 +135,79 @@ impl Query {
     /// itself, or with regex on, `replacement` with `$1`, `${name}` and `$0`
     /// expanded from the match's groups.
     pub fn replacement_for(&self, text: &str, range: Range<usize>, replacement: &str) -> String {
-        if !self.options.regex {
+        if !self.options.regex || !replacement.contains('$') {
+            return replacement.to_owned();
+        }
+        let bytes = char_to_byte(text, range.start)..char_to_byte(text, range.end);
+        self.replacement_for_bytes(text, bytes, replacement)
+    }
+
+    /// The range is relative to `text` so anchors and word boundaries see
+    /// the same neighbours they had when the match was found.
+    pub fn replacement_for_bytes(
+        &self,
+        text: &str,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> String {
+        if !self.options.regex || !replacement.contains('$') {
             return replacement.to_string();
         }
-        let start = char_to_byte(text, range.start);
-        let end = char_to_byte(text, range.end);
-        let Some(caps) = self.re.captures(&text[start..end]) else {
-            return replacement.to_string();
+        // A whole word's match starts at the neighbour before it, and the
+        // word is its first group: the pattern's own come after.
+        let (from, shift) = if self.options.whole_word {
+            let before = text[..range.start].char_indices().next_back();
+            (before.map_or(0, |(at, _)| at), 1)
+        } else {
+            (range.start, 0)
         };
-        let mut out = String::new();
-        caps.expand(replacement, &mut out);
-        out
+        let caps = self.re.captures_at(text, from);
+        match caps.filter(|c| c.get(shift).is_some_and(|m| m.range() == range)) {
+            Some(caps) => {
+                let mut out = String::new();
+                caps.expand(&number_groups(replacement, shift), &mut out);
+                out
+            }
+            None => replacement.to_string(),
+        }
     }
+}
+
+/// `$1y` → `${1}y`: the regex crate reads `$1y` as a group named `1y`, while
+/// Fleet's replacement field means group 1 followed by a `y`. Each number
+/// (`${1}` too) goes up by `shift`; `$$` stays (it is a `$`).
+fn number_groups(replacement: &str, shift: usize) -> String {
+    let mut out = String::with_capacity(replacement.len() + 4);
+    let mut rest = replacement;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if let Some(next) = after.strip_prefix('$') {
+            out.push_str("$$");
+            rest = next;
+            continue;
+        }
+        let braced = after.strip_prefix('{');
+        let name = braced.unwrap_or(after);
+        let digits = name.len() - name.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (number, next) = name.split_at(digits);
+        let next = match braced {
+            Some(_) => next.strip_prefix('}'),
+            None => Some(next),
+        };
+        match (number.parse::<usize>(), next) {
+            (Ok(number), Some(next)) => {
+                out.push_str(&format!("${{{}}}", number.saturating_add(shift)));
+                rest = next;
+            }
+            _ => {
+                out.push('$');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn char_to_byte(text: &str, ch: usize) -> usize {
@@ -265,6 +326,28 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_keeps_the_match_context_and_group_numbers() {
+        for (pattern, whole_word, text, template, expected) in [
+            (r"(f)(o+)", true, "é foo!", "$2$1y", "oofy"),
+            (r"(?P<who>п)(р)", true, "🎈пр!", "${who}$2$0$$", "прпр$"),
+            (r"\B(o+)\b", false, "foo", "<$1>", "<oo>"),
+            (r"^(a)|(a)", false, "aa", "$1-$2", "-a"),
+        ] {
+            let q = Query::new(
+                pattern,
+                SearchOptions {
+                    regex: true,
+                    whole_word,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let range = q.find_all(text).pop().unwrap();
+            assert_eq!(q.replacement_for(text, range, template), expected, "{text}");
+        }
+    }
+
+    #[test]
     fn char_offsets_not_bytes() {
         let t = "ééé x";
         assert_eq!(find(t, "x", SearchOptions::default()), vec![4..5]);
@@ -334,7 +417,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(find("x a)|(b y", "a)|(b", options), vec![2..7]);
-        // The user's own groups come after the word's.
         assert_eq!(find_words("b a", "(a)|(b)"), vec![0..1, 2..3]);
     }
 

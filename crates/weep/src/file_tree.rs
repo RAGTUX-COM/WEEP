@@ -32,6 +32,7 @@ use crate::scrollbar::scrollbar;
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
+use crate::workspace::FileClipboard;
 use gpui::Entity;
 use gpui::{
     div, prelude::*, px, uniform_list, App, Context, ElementId, EventEmitter, FocusHandle,
@@ -45,6 +46,9 @@ use weep_git::Status;
 use weep_search::watch::DirStamp;
 use weep_settings::{ClickMode, KeyboardNavigation};
 
+mod selection;
+use selection::{Folded, Selection};
+
 #[derive(Clone, Debug)]
 pub enum FileTreeEvent {
     /// Show this file: in a preview tab when `preview` (a single click with
@@ -52,13 +56,17 @@ pub enum FileTreeEvent {
     Open { path: PathBuf, preview: bool },
     /// A right click on a row (or `show-context-menu` with the tree focused).
     ContextMenu {
-        is_dir: bool,
-        position: Point<Pixels>,
+        clicked: FileTarget,
+        selected: Vec<FileTarget>,
+        position: crate::menu::Origin,
     },
-    /// A row was dropped on a folder and moved on disk.
-    Moved { from: PathBuf, to: PathBuf },
-    /// The inline rename (`files/rename`) finished on disk.
-    Renamed { from: PathBuf, to: PathBuf },
+    /// Ask the workspace to check open documents before moving anything.
+    Move {
+        paths: Vec<PathBuf>,
+        folder: PathBuf,
+    },
+    /// The field stays open until the workspace accepts the name.
+    Rename { path: PathBuf, name: String },
 }
 
 /// A row being renamed in place (Fleet turns the row into a text field with
@@ -69,14 +77,13 @@ struct Renaming {
     /// whose one name is renamed.
     row: PathBuf,
     input: Entity<TextInput>,
+    error: Option<SharedString>,
     _subscription: Subscription,
 }
 
-/// What a dragged row carries: every selected path.
-#[derive(Clone, Debug)]
-pub struct DraggedPaths {
-    pub paths: Vec<PathBuf>,
-}
+/// The paths at drag start, even if the tree refreshes before the drop.
+#[derive(Default)]
+struct DraggedPaths(std::cell::Cell<Vec<PathBuf>>);
 
 /// The ghost under the pointer while rows are dragged: the first name, and
 /// how many more.
@@ -86,9 +93,9 @@ struct DragGhost {
 }
 
 impl Render for DragGhost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_file_tree(window, cx);
         if Skin::current(cx) == Skin::Tui {
             let (glyph, color) = if self.icon == "expui/nodes/folder" {
                 ("▸", theme.icon_secondary)
@@ -98,7 +105,7 @@ impl Render for DragGhost {
             return crate::workspace::tui_ghost(glyph, color, &self.title, false, &theme, &m, cx);
         }
         div()
-            .h(px(m.tree_row_height - 2. * m.tree_row_inset))
+            .h(px(m.tree_row_wash))
             .px(px(m.popup_row_pad_x))
             .flex()
             .items_center()
@@ -107,8 +114,7 @@ impl Render for DragGhost {
             .border_1()
             .border_color(theme.drag_border)
             .bg(theme.popup_bg)
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.list_text)
             .child(icon(self.icon, m.icon_size, theme.icon_secondary))
             .child(self.title.clone())
@@ -268,6 +274,28 @@ fn read_dir_sorted(dir: &Path, options: &Options) -> (Vec<Node>, Option<DirStamp
     (nodes, Some(stamp))
 }
 
+/// A row as it was when the menu opened. A refresh can reuse its index.
+#[derive(Clone, Debug)]
+pub struct FileTarget {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+impl From<&Row> for FileTarget {
+    fn from(row: &Row) -> Self {
+        Self {
+            path: row.path.clone(),
+            is_dir: row.is_dir,
+        }
+    }
+}
+
+impl FileTarget {
+    pub fn contains(&self, path: &Path) -> bool {
+        path == self.path || (self.is_dir && path.starts_with(&self.path))
+    }
+}
+
 /// One visible row, flattened from the tree for the list.
 #[derive(Clone, Debug)]
 struct Row {
@@ -287,24 +315,16 @@ struct Row {
 pub struct FileTree {
     root: Node,
     rows: Vec<Row>,
-    /// The lead selection (the row the arrows move), and every selected row.
-    selected: Option<usize>,
-    selection: Vec<usize>,
-    /// Where a Shift+click range starts.
-    anchor: Option<usize>,
-    /// `files.keyboardNavigation` highlight: the cursor row when it is not
-    /// the selection.
-    highlight: Option<usize>,
+    selection: Selection,
+    folded: Option<Folded>,
     options: Options,
     renaming: Option<Renaming>,
-    /// The press being dispatched began on a folder's arrow (`folder_arrow`);
-    /// the row's own handler, which runs next, takes it.
-    arrow_pressed: bool,
     /// Git status by path (M4): names coloured and badged as Fleet's.
     /// Shared, so the refresh compares and frees a map off the main
     /// thread (`Workspace::refresh_git`).
     statuses: Arc<HashMap<PathBuf, Status>>,
     focus_handle: FocusHandle,
+    was_focused: bool,
     scroll: UniformListScrollHandle,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: (usize, usize),
@@ -476,12 +496,11 @@ fn click_toggles_folder(mode: ClickMode, count: usize, on_arrow: bool) -> bool {
         }
 }
 
-/// Makes `arrow` a folder's arrow. It only notes the press: the event goes on
-/// to the row, which takes the focus, selects, toggles and starts drags.
-fn folder_arrow(arrow: gpui::Div, entity: &Entity<FileTree>) -> gpui::Div {
+fn folder_arrow(arrow: gpui::Div, ix: usize, entity: &Entity<FileTree>) -> gpui::Div {
     let entity = entity.clone();
-    arrow.on_mouse_down(MouseButton::Left, move |_, _, cx| {
-        entity.update(cx, |this, _| this.arrow_pressed = true);
+    arrow.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        cx.stop_propagation();
+        entity.update(cx, |this, cx| this.click(ix, event, true, window, cx));
     })
 }
 
@@ -492,27 +511,34 @@ impl Focusable for FileTree {
 }
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(tree_keys());
+}
+
+fn tree_keys() -> impl IntoIterator<Item = gpui::KeyBinding> {
     use gpui::KeyBinding;
-    cx.bind_keys([
-        KeyBinding::new("up", TreeUp, Some("FileTree")),
-        KeyBinding::new("down", TreeDown, Some("FileTree")),
-        KeyBinding::new("shift-up", TreeExtendUp, Some("FileTree")),
-        KeyBinding::new("shift-down", TreeExtendDown, Some("FileTree")),
-        KeyBinding::new("left", TreeLeft, Some("FileTree")),
-        KeyBinding::new("right", TreeRight, Some("FileTree")),
-        KeyBinding::new("enter", TreeOpen, Some("FileTree")),
-        KeyBinding::new("space", TreeSelect, Some("FileTree")),
-        KeyBinding::new("home", TreeHome, Some("FileTree")),
-        KeyBinding::new("end", TreeEnd, Some("FileTree")),
-        KeyBinding::new("pageup", TreePageUp, Some("FileTree")),
-        KeyBinding::new("pagedown", TreePageDown, Some("FileTree")),
+    let ctx = Some("FileTree && !Input");
+    [
+        KeyBinding::new("up", TreeUp, ctx),
+        KeyBinding::new("down", TreeDown, ctx),
+        KeyBinding::new("shift-up", TreeExtendUp, ctx),
+        KeyBinding::new("shift-down", TreeExtendDown, ctx),
+        KeyBinding::new("left", TreeLeft, ctx),
+        KeyBinding::new("right", TreeRight, ctx),
+        KeyBinding::new("enter", TreeOpen, ctx),
+        KeyBinding::new("space", TreeSelect, ctx),
+        KeyBinding::new("home", TreeHome, ctx),
+        KeyBinding::new("end", TreeEnd, ctx),
+        KeyBinding::new("pageup", TreePageUp, ctx),
+        KeyBinding::new("pagedown", TreePageDown, ctx),
         // Before the workspace's `focus-editor`: a search's query goes first.
-        KeyBinding::new("escape", TreeEscape, Some("FileTree")),
-    ]);
+        KeyBinding::new("escape", TreeEscape, ctx),
+    ]
 }
 
 impl FileTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<FileClipboard>(|_, cx| cx.notify())
+            .detach();
         let options = Options::from(&cx.global::<AppSettings>().settings, true);
         let name = root
             .file_name()
@@ -531,16 +557,14 @@ impl FileTree {
         let mut tree = FileTree {
             root: root_node,
             rows: Vec::new(),
-            selected: Some(0),
-            selection: vec![0],
-            anchor: None,
+            selection: Selection::root(),
+            folded: None,
             menu_anchor: Default::default(),
-            highlight: None,
             options,
             renaming: None,
-            arrow_pressed: false,
             statuses: Arc::default(),
             focus_handle: cx.focus_handle(),
+            was_focused: false,
             scroll: UniformListScrollHandle::new(),
             tui_grid: (0, 0),
             tui_bars: Default::default(),
@@ -574,26 +598,34 @@ impl FileTree {
 
     /// The selected row's path (the root's for the root row).
     pub fn selected_path(&self) -> Option<PathBuf> {
-        self.selected
+        self.selection
+            .lead
             .and_then(|ix| self.rows.get(ix))
             .map(|r| r.path.clone())
     }
 
     /// Every selected row's path, in row order.
     pub fn selected_paths(&self) -> Vec<PathBuf> {
-        let mut ixs = self.selection.clone();
+        self.selected_targets()
+            .into_iter()
+            .map(|t| t.path)
+            .collect()
+    }
+
+    pub fn selected_targets(&self) -> Vec<FileTarget> {
+        let mut ixs = self.selection.members.clone();
         ixs.sort_unstable();
         ixs.dedup();
         ixs.into_iter()
             .filter_map(|ix| self.rows.get(ix))
-            .map(|r| r.path.clone())
+            .map(FileTarget::from)
             .collect()
     }
 
     /// The folder the selection stands in: the row itself when it is a folder,
     /// else its parent.
     pub fn selected_dir(&self) -> Option<PathBuf> {
-        let row = self.selected.and_then(|ix| self.rows.get(ix))?;
+        let row = self.selection.lead.and_then(|ix| self.rows.get(ix))?;
         if row.is_dir {
             Some(row.path.clone())
         } else {
@@ -616,18 +648,12 @@ impl FileTree {
             .filter(|r| r.is_dir && r.expanded && !r.index.is_empty())
             .map(|r| r.path.clone())
             .collect();
-        let selected = self.selected_path();
         self.root.children = None;
         self.root.load(&self.options);
         for path in expanded {
             self.expand_to(&path);
         }
         self.rebuild_rows();
-        if let Some(path) = selected {
-            if let Some(ix) = self.rows.iter().position(|r| r.path == path) {
-                self.set_single(ix);
-            }
-        }
         cx.notify();
     }
 
@@ -689,7 +715,7 @@ impl FileTree {
             options.compact != self.options.compact || options.exclude != self.options.exclude;
         self.options = options;
         if self.options.navigation == KeyboardNavigation::Select {
-            self.highlight = None;
+            self.selection.highlight = None;
         }
         if reload {
             let selected = self.selected_path();
@@ -746,19 +772,8 @@ impl FileTree {
             }
         }
         walk(&self.root, 1, &mut Vec::new(), &mut Vec::new(), &mut rows);
+        self.selection.rebind(&self.rows, &rows, &mut self.folded);
         self.rows = rows;
-        let last = self.rows.len().saturating_sub(1);
-        if let Some(s) = self.selected {
-            if s > last {
-                self.set_single(last);
-            }
-        }
-        self.selection.retain(|ix| *ix <= last);
-        if let Some(h) = self.highlight {
-            if h > last {
-                self.highlight = Some(last);
-            }
-        }
     }
 
     fn node_mut(&mut self, index: &[usize]) -> &mut Node {
@@ -777,70 +792,58 @@ impl FileTree {
         if self.cursor_row() != ix {
             self.segment = None;
         }
+        self.folded = None;
     }
 
     /// One selected row, the anchor and the highlight on it.
     fn set_single(&mut self, ix: usize) {
         self.leave_row_for(ix);
-        self.selected = Some(ix);
-        self.selection = vec![ix];
-        self.anchor = Some(ix);
-        self.highlight = Some(ix);
+        self.selection.lead = Some(ix);
+        self.selection.members = vec![ix];
+        self.selection.anchor = Some(ix);
+        self.selection.highlight = Some(ix);
     }
 
     /// Ctrl+click: the row joins or leaves the selection.
     fn toggle_in_selection(&mut self, ix: usize) {
         self.leave_row_for(ix);
-        if let Some(pos) = self.selection.iter().position(|s| *s == ix) {
-            if self.selection.len() > 1 {
-                self.selection.remove(pos);
-                if self.selected == Some(ix) {
-                    self.selected = self.selection.last().copied();
+        if let Some(pos) = self.selection.members.iter().position(|s| *s == ix) {
+            if self.selection.members.len() > 1 {
+                self.selection.members.remove(pos);
+                if self.selection.lead == Some(ix) {
+                    self.selection.lead = self.selection.members.last().copied();
                 }
             }
         } else {
-            self.selection.push(ix);
-            self.selected = Some(ix);
+            self.selection.members.push(ix);
+            self.selection.lead = Some(ix);
         }
-        self.anchor = Some(ix);
-        self.highlight = Some(ix);
+        self.selection.anchor = Some(ix);
+        self.selection.highlight = Some(ix);
     }
 
     /// Shift+click or Shift+arrow: everything from the anchor to `ix`.
     fn select_range_to(&mut self, ix: usize) {
         self.leave_row_for(ix);
-        let anchor = self.anchor.or(self.selected).unwrap_or(ix);
+        let anchor = self.selection.anchor.or(self.selection.lead).unwrap_or(ix);
         let (a, b) = if anchor <= ix {
             (anchor, ix)
         } else {
             (ix, anchor)
         };
-        self.selection = (a..=b).collect();
-        self.selected = Some(ix);
-        self.anchor = Some(anchor);
-        self.highlight = Some(ix);
+        self.selection.members = (a..=b).collect();
+        self.selection.lead = Some(ix);
+        self.selection.anchor = Some(anchor);
+        self.selection.highlight = Some(ix);
     }
 
     fn is_selected(&self, ix: usize) -> bool {
-        self.selection.contains(&ix)
+        self.selection.members.contains(&ix)
     }
 
     fn toggle(&mut self, row_ix: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(row_ix).cloned() else {
-            return;
-        };
-        if row.index.is_empty() {
-            return;
-        }
-        let options = self.options.clone();
-        let node = self.node_mut(&row.index);
-        if node.is_dir {
-            if !node.expanded {
-                node.load(&options);
-            }
-            node.expanded = !node.expanded;
-            self.rebuild_rows();
-            cx.notify();
+        if let Some(row) = self.rows.get(row_ix) {
+            self.set_expanded(row_ix, !row.expanded, cx);
         }
     }
 
@@ -888,26 +891,31 @@ impl FileTree {
     fn click(
         &mut self,
         row_ix: usize,
-        count: usize,
+        event: &gpui::MouseDownEvent,
         on_arrow: bool,
-        ctrl: bool,
-        shift: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if ctrl {
+        self.cancel_rename(cx);
+        self.query.clear();
+        self.focus_handle.focus(window, cx);
+        let count = event.click_count;
+        if event.modifiers.control || event.modifiers.platform {
             self.toggle_in_selection(row_ix);
             cx.notify();
             return;
         }
-        if shift {
+        if event.modifiers.shift {
             self.select_range_to(row_ix);
             cx.notify();
             return;
         }
-        self.set_single(row_ix);
         let Some(row) = self.rows.get(row_ix).cloned() else {
             return;
         };
+        if !on_arrow {
+            self.set_single(row_ix);
+        }
         if row.is_dir {
             if click_toggles_folder(self.options.toggle_mode, count, on_arrow) {
                 self.toggle(row_ix, cx);
@@ -930,18 +938,23 @@ impl FileTree {
         cx.notify();
     }
 
-    /// A right click: the row joins the selection if it is not in it, then
-    /// the workspace opens the menu for it.
-    fn right_click(&mut self, row_ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn right_click(
+        &mut self,
+        row_ix: usize,
+        position: impl Into<crate::menu::Origin>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_selected(row_ix) {
             self.set_single(row_ix);
         } else {
-            self.selected = Some(row_ix);
+            self.folded = None;
+            self.selection.lead = Some(row_ix);
         }
         if let Some(row) = self.rows.get(row_ix) {
             cx.emit(FileTreeEvent::ContextMenu {
-                is_dir: row.is_dir,
-                position,
+                clicked: FileTarget::from(row),
+                selected: self.selected_targets(),
+                position: position.into(),
             });
         }
         cx.notify();
@@ -951,8 +964,8 @@ impl FileTree {
     /// the row (the keyboard probe, §6: by the row, nothing highlighted),
     /// at `position` before the row was ever laid out.
     pub fn request_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some(ix) = self.highlight.or(self.selected) {
-            let at = self.menu_anchor.at(position);
+        if let Some(ix) = self.selection.highlight.or(self.selection.lead) {
+            let at = self.menu_anchor.menu(position);
             self.right_click(ix, at, cx);
         }
     }
@@ -968,7 +981,7 @@ impl FileTree {
         let ix = ix.min(self.rows.len() - 1);
         match self.options.navigation {
             KeyboardNavigation::Select => {
-                let moved = self.selected != Some(ix) || self.selection.len() > 1;
+                let moved = self.selection.lead != Some(ix) || self.selection.members.len() > 1;
                 self.set_single(ix);
                 if moved {
                     self.preview(ix, cx);
@@ -976,7 +989,7 @@ impl FileTree {
             }
             KeyboardNavigation::Highlight => {
                 self.leave_row_for(ix);
-                self.highlight = Some(ix);
+                self.selection.highlight = Some(ix);
             }
         }
         self.scroll_to(ix);
@@ -1023,7 +1036,12 @@ impl FileTree {
 
     /// Typing in the tree: a printable char extends the search, Backspace
     /// takes one back. Runs only for keys no binding took.
-    fn key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.renaming.is_some() {
             return;
         }
@@ -1032,7 +1050,7 @@ impl FileTree {
         // search; `/` opens it (`list::vim_list_key`).
         if self.query.is_empty() && !self.vim_slash && crate::vim::lists(cx) {
             let g = std::mem::take(&mut self.vim_g);
-            let page = self.visible_rows(cx);
+            let page = self.visible_rows(window, cx);
             let helix = crate::helix::enabled(cx);
             if let Some(key) = crate::list::modal_list_key(ks, g, page, helix) {
                 use crate::list::{Move, VimListKey};
@@ -1089,7 +1107,9 @@ impl FileTree {
             return;
         }
         if self.query.is_empty() {
-            cx.propagate();
+            if !cx.default_global::<FileClipboard>().cancel_cut() {
+                cx.propagate();
+            }
             return;
         }
         self.query.clear();
@@ -1097,13 +1117,15 @@ impl FileTree {
     }
 
     /// How many rows the tree shows: a page for PageUp and PageDown.
-    fn visible_rows(&self, cx: &App) -> usize {
+    fn visible_rows(&self, window: &Window, cx: &App) -> usize {
         if Skin::current(cx) == Skin::Tui {
             return self.tui_grid.1.max(1);
         }
-        let m = cx.global::<Metrics>();
-        let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-        (f32::from(height) / m.tree_row_height).floor().max(1.) as usize
+        let m = Metrics::for_file_tree(window, cx);
+        crate::list::page_rows(
+            self.scroll.0.borrow().base_handle.bounds().size.height,
+            m.tree_row_height,
+        )
     }
 
     fn home(&mut self, _: &TreeHome, _: &mut Window, cx: &mut Context<Self>) {
@@ -1114,21 +1136,21 @@ impl FileTree {
         self.arrow(self.rows.len().saturating_sub(1), cx);
     }
 
-    fn page_up(&mut self, _: &TreePageUp, _: &mut Window, cx: &mut Context<Self>) {
+    fn page_up(&mut self, _: &TreePageUp, window: &mut Window, cx: &mut Context<Self>) {
         let to = page_target(
             self.cursor_row(),
             self.rows.len(),
-            self.visible_rows(cx),
+            self.visible_rows(window, cx),
             false,
         );
         self.arrow(to, cx);
     }
 
-    fn page_down(&mut self, _: &TreePageDown, _: &mut Window, cx: &mut Context<Self>) {
+    fn page_down(&mut self, _: &TreePageDown, window: &mut Window, cx: &mut Context<Self>) {
         let to = page_target(
             self.cursor_row(),
             self.rows.len(),
-            self.visible_rows(cx),
+            self.visible_rows(window, cx),
             true,
         );
         self.arrow(to, cx);
@@ -1185,7 +1207,7 @@ impl FileTree {
     /// What `files/rename` renames with the tree focused: the selected
     /// row's path, or for a compact chain the underlined name's folder.
     pub fn rename_target(&self) -> Option<PathBuf> {
-        let ix = self.selected?;
+        let ix = self.selection.lead?;
         let row = self.rows.get(ix)?;
         match self.segment_of(ix).filter(|_| ix == self.cursor_row()) {
             Some(s) => Some(segment_path(&row.path, row.names.len(), s)),
@@ -1195,7 +1217,11 @@ impl FileTree {
 
     /// The row the keyboard stands on: the highlight, else the lead selection.
     fn cursor_row(&self) -> usize {
-        self.highlight.or(self.selected).unwrap_or(0)
+        self.selection
+            .highlight
+            .or(self.selection.lead)
+            .or_else(|| self.folded.as_ref().map(|f| f.parent))
+            .unwrap_or(0)
     }
 
     /// `files.selectOpenedFile`: the editor's file becomes the selected row,
@@ -1395,20 +1421,45 @@ impl FileTree {
             input.select_range(0..stem, cx);
             input
         });
-        let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::Submit { .. } => this.finish_rename(cx),
-            InputEvent::Cancel => this.cancel_rename(cx),
-            _ => {}
-        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Submit { .. } => {
+                    if let Some(rename) = &this.renaming {
+                        cx.emit(FileTreeEvent::Rename {
+                            path: rename.path.clone(),
+                            name: input.read(cx).text().to_string(),
+                        });
+                    }
+                }
+                InputEvent::Cancel => {
+                    this.cancel_rename(cx);
+                    this.focus_handle.focus(window, cx);
+                }
+                InputEvent::Changed => this.rename_error(None, cx),
+                InputEvent::Tab { .. } => {}
+            },
+        );
         input.read(cx).focus_handle(cx).focus(window, cx);
         self.renaming = Some(Renaming {
             path: path.to_path_buf(),
             row,
             input,
+            error: None,
             _subscription: subscription,
         });
         cx.notify();
         true
+    }
+
+    pub fn rename_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        if let Some(rename) = &mut self.renaming {
+            if rename.error != error {
+                rename.error = error;
+                cx.notify();
+            }
+        }
     }
 
     fn cancel_rename(&mut self, cx: &mut Context<Self>) {
@@ -1417,76 +1468,27 @@ impl FileTree {
         }
     }
 
-    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+    pub fn finish_rename(&mut self, to: &Path, cx: &mut Context<Self>) {
         let Some(renaming) = self.renaming.take() else {
             return;
         };
-        let name = renaming.input.read(cx).text().trim().to_string();
-        let from = renaming.path;
-        if name.is_empty() || name.contains(['/', '\\']) {
-            cx.notify();
-            return;
-        }
-        let to = from.with_file_name(&name);
         // A compact chain's row is its innermost folder, under the new name.
-        let row = match renaming.row.strip_prefix(&from) {
-            Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
-            _ => to.clone(),
-        };
-        if to != from {
-            match std::fs::rename(&from, &to) {
-                Ok(()) => {
-                    self.reload(cx);
-                    self.reveal_path(&row);
-                    self.rebuild_rows();
-                    cx.emit(FileTreeEvent::Renamed { from, to });
-                }
-                Err(e) => eprintln!("weep: cannot rename {}: {e}", from.display()),
-            }
+        if let Some(row) = crate::breakpoints::moved_path(&renaming.row, &renaming.path, to) {
+            self.reveal_path(&row);
         }
         cx.notify();
     }
 
     // ---- drag and drop ------------------------------------------------------------
 
-    /// Moves the dragged paths into the folder at `row_ix` (a file row's
-    /// parent folder); each move is reported so open tabs can follow.
-    fn drop_onto(&mut self, row_ix: usize, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(row_ix).cloned() else {
-            return;
-        };
-        let target = if row.is_dir {
-            row.path.clone()
-        } else {
-            match row.path.parent() {
-                Some(p) => p.to_path_buf(),
-                None => return,
-            }
-        };
-        let mut moved = false;
-        for from in paths {
-            let Some(name) = from.file_name() else {
-                continue;
-            };
-            let to = target.join(name);
-            if *from == to || to.starts_with(from) || to.exists() {
-                continue;
-            }
-            match std::fs::rename(from, &to) {
-                Ok(()) => {
-                    moved = true;
-                    cx.emit(FileTreeEvent::Moved {
-                        from: from.clone(),
-                        to,
-                    });
-                }
-                Err(e) => eprintln!("weep: cannot move {}: {e}", from.display()),
-            }
-        }
-        if moved {
-            self.reload(cx);
-            self.expand_to(&target);
-            self.rebuild_rows();
+    pub fn finish_move(&mut self, folder: &Path, paths: &[PathBuf], cx: &mut Context<Self>) {
+        self.expand_to(folder);
+        self.rebuild_rows();
+        if let Some(selected) = Selection::after_drop(&self.rows, folder, paths) {
+            self.segment = None;
+            self.folded = None;
+            self.selection = selected;
+            self.scroll_to(self.cursor_row());
             cx.notify();
         }
     }
@@ -1495,16 +1497,21 @@ impl FileTree {
         &self,
         ix: usize,
         focused: bool,
-        theme: &Theme,
+        cx: &App,
         m: &Metrics,
         entity: &gpui::Entity<FileTree>,
         tui: Option<(Cell, usize, usize)>,
     ) -> gpui::Stateful<gpui::Div> {
         let row = &self.rows[ix];
+        let theme = cx.global::<Theme>();
+        let cut = tui.is_none()
+            && cx
+                .try_global::<FileClipboard>()
+                .is_some_and(|files| files.is_cut(&row.path));
         let selected = self.is_selected(ix);
         let highlighted = focused
             && self.options.navigation == KeyboardNavigation::Highlight
-            && self.highlight == Some(ix);
+            && self.selection.highlight == Some(ix);
         let is_root = row.index.is_empty();
         let indent = if is_root {
             m.tree_root_pad_left
@@ -1552,7 +1559,7 @@ impl FileTree {
         // blue; deleted and conflict are the diff colours, an estimate).
         let text_color = match status {
             Some(Status::Added) | Some(Status::Untracked) => theme.git_added_text,
-            Some(Status::Modified) | Some(Status::Renamed) => theme.git_modified_text,
+            Some(Status::Modified | Status::Renamed | Status::Recreated) => theme.git_modified_text,
             Some(Status::Deleted) => theme.git_deleted_text,
             Some(Status::Conflict) => theme.git_conflict_text,
             _ if selected && focused => theme.list_text_focused,
@@ -1579,6 +1586,7 @@ impl FileTree {
                 Status::Untracked => glyph("?", m.tree_badge_font, theme.icon_green),
                 Status::Modified | Status::Renamed => dot(theme.icon_blue),
                 Status::Deleted => dot(theme.icon_red),
+                Status::Recreated => glyph("±", m.tree_badge_font, theme.icon_yellow),
                 Status::Conflict => dot(theme.icon_yellow),
                 Status::Ignored => return None,
             })
@@ -1590,16 +1598,6 @@ impl FileTree {
             "tree-row".into(),
             tui.map_or(ix, |(_, _, slot)| slot) as u64,
         );
-        let drag_paths = if selected {
-            self.selected_paths()
-        } else {
-            vec![row.path.clone()]
-        };
-        let ghost_title: SharedString = if drag_paths.len() > 1 {
-            format!("{} and {} more", first, drag_paths.len() - 1).into()
-        } else {
-            first.clone()
-        };
         let ghost_icon = if row.is_dir {
             "expui/nodes/folder"
         } else {
@@ -1607,11 +1605,7 @@ impl FileTree {
         };
         let drag_bg = theme.drag_bg;
         let drag_border = theme.drag_border_highlight;
-        let renaming = self
-            .renaming
-            .as_ref()
-            .filter(|r| r.row == row.path)
-            .map(|r| r.input.clone());
+        let renaming = self.renaming.as_ref().filter(|r| r.row == row.path);
         let not_renaming = renaming.is_none();
         let body: gpui::AnyElement = match tui {
             Some((cell, cols, slot)) => self.tui_row_body(
@@ -1624,7 +1618,7 @@ impl FileTree {
                 highlighted,
                 text_color,
                 status,
-                renaming,
+                renaming.map(|r| r.input.clone()),
                 marked_text(&row.names.join(SEPARATOR), &marks, tui_underline, theme),
                 entity,
                 theme,
@@ -1634,24 +1628,35 @@ impl FileTree {
             // the fill stays where the wheel left it until another redraw.
             None => div()
                 .id(ElementId::NamedInteger("tree-row-body".into(), ix as u64))
-                .h_full()
+                .h(px(m.tree_row_wash))
                 .w_full()
                 .flex()
                 .items_center()
                 .pl(px(indent))
                 .pr(px(m.panel_pad_x))
                 .rounded(px(m.tree_row_radius))
-                .when(selected && focused, |d| d.bg(theme.list_bg_focused))
-                .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
-                .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                .when(not_renaming && selected && focused, |d| {
+                    d.bg(theme.list_bg_focused)
+                })
+                .when(not_renaming && selected && !focused, |d| {
+                    d.bg(theme.list_bg_selected)
+                })
+                .when(not_renaming && !selected, |d| {
+                    d.hover(|s| s.bg(theme.list_bg_hovered))
+                })
                 .when(highlighted, |d| {
                     d.border(px(m.tree_highlight_border))
                         .border_color(theme.tree_focus_border)
                 })
                 // The renamed row: Fleet's focus ring around icon and field.
-                .when(renaming.is_some(), |d| {
+                .when_some(renaming, |d, rename| {
                     d.border(px(m.input_focus_border))
-                        .border_color(theme.input_focus_border)
+                        .bg(theme.input_bg)
+                        .border_color(if rename.error.is_some() {
+                            theme.input_focus_border_error
+                        } else {
+                            theme.input_focus_border
+                        })
                 })
                 .when(!is_root, |d| {
                     d.child(
@@ -1659,6 +1664,7 @@ impl FileTree {
                             .size(px(m.icon_size))
                             .flex_shrink_0()
                             .mr(px(m.tree_icon_gap))
+                            .when(cut && not_renaming, |d| d.opacity(0.5))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1670,8 +1676,8 @@ impl FileTree {
                                         "expui/general/chevronRight"
                                     };
                                     d.h_full()
-                                        .when(not_renaming, |d| folder_arrow(d, entity))
-                                        .child(icon(chevron, m.icon_size, theme.icon_secondary))
+                                        .when(not_renaming, |d| folder_arrow(d, ix, entity))
+                                        .child(icon(chevron, m.icon_size, theme.icon_primary))
                                 } else {
                                     d.child(icon(
                                         file_icon(&first),
@@ -1683,7 +1689,13 @@ impl FileTree {
                     )
                 })
                 .map(|d| match renaming {
-                    Some(input) => d.child(div().flex_1().min_w_0().h_full().child(input)),
+                    Some(rename) => d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(rename.input.clone()),
+                    ),
                     None => {
                         // The ellipsis belongs to the last name alone, in a box as
                         // wide as the row has left. A text sized to its own shaped
@@ -1710,6 +1722,12 @@ impl FileTree {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_color(text_color)
+                                .when(cut, |d| d.opacity(0.5))
+                                .font_weight(if is_root {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    crate::theme::UI_LABEL_WEIGHT
+                                })
                                 .children(marked.into_iter().enumerate().flat_map(|(i, n)| {
                                     let separator = (i > 0).then(|| {
                                         div()
@@ -1723,7 +1741,7 @@ impl FileTree {
                         )
                     }
                 })
-                .children(badge.map(|b| {
+                .children(badge.filter(|_| not_renaming).map(|b| {
                     div()
                         .ml_auto()
                         .size(px(m.tree_badge_box))
@@ -1735,30 +1753,23 @@ impl FileTree {
                 }))
                 .into_any_element(),
         };
-        // The row keeps the 26 px pitch; the background inside it is 24 tall
-        // (Windows probe), so the hover and selection washes sit 1 px in.
-        let lead = self.highlight.or(self.selected) == Some(ix);
+        let lead = self.selection.highlight.or(self.selection.lead) == Some(ix);
         div()
             .id(id)
             .when(lead, |d| d.child(self.menu_anchor.child()))
             .h(px(tui.map_or(m.tree_row_height, |(cell, _, _)| cell.h)))
-            .when(tui.is_none(), |d| d.py(px(m.tree_row_inset)))
+            .when(tui.is_none(), |d| d.pt(px(m.tree_row_inset)))
             .w_full()
             .cursor_pointer()
             .when(not_renaming, |d| {
-                d.on_mouse_down(MouseButton::Left, {
+                d.on_click({
                     let entity = entity.clone();
                     move |event, window, cx| {
-                        let count = event.click_count;
-                        let ctrl = event.modifiers.control || event.modifiers.platform;
-                        let shift = event.modifiers.shift;
-                        entity.update(cx, |this, cx| {
-                            this.cancel_rename(cx);
-                            this.query.clear();
-                            this.focus_handle.focus(window, cx);
-                            let on_arrow = std::mem::take(&mut this.arrow_pressed);
-                            this.click(ix, count, on_arrow, ctrl, shift, cx);
-                        });
+                        if let gpui::ClickEvent::Mouse(event) = event {
+                            entity.update(cx, |this, cx| {
+                                this.click(ix, &event.down, false, window, cx)
+                            });
+                        }
                     }
                 })
             })
@@ -1772,10 +1783,28 @@ impl FileTree {
                     });
                 }
             })
-            .when(!is_root, |d| {
-                d.on_drag(DraggedPaths { paths: drag_paths }, move |_, at, _, cx| {
+            .when(!is_root && not_renaming, |d| {
+                let tree = entity.clone();
+                let path = row.path.clone();
+                d.on_drag(DraggedPaths::default(), move |dragged, at, _, cx| {
+                    let tree = tree.read(cx);
+                    let paths = if tree.is_selected(ix)
+                        && tree.rows.get(ix).is_some_and(|r| r.path == path)
+                    {
+                        let mut paths = tree.selected_paths();
+                        paths.retain(|p| *p != tree.root.path);
+                        paths
+                    } else {
+                        vec![path.clone()]
+                    };
+                    let title = if paths.len() > 1 {
+                        format!("{} and {} more", first, paths.len() - 1).into()
+                    } else {
+                        first.clone()
+                    };
+                    dragged.0.set(paths);
                     let ghost = cx.new(|_| DragGhost {
-                        title: ghost_title.clone(),
+                        title,
                         icon: ghost_icon,
                     });
                     crate::drag_ghost::snapped(at, ghost, cx)
@@ -1791,12 +1820,24 @@ impl FileTree {
             })
             .on_drop({
                 let entity = entity.clone();
+                let folder = if row.is_dir {
+                    row.path.clone()
+                } else {
+                    row.path.parent().unwrap_or(&self.root.path).to_owned()
+                };
                 move |dragged: &DraggedPaths, _, cx| {
-                    let paths = dragged.paths.clone();
-                    entity.update(cx, |this, cx| this.drop_onto(ix, &paths, cx));
+                    entity.update(cx, |_, cx| {
+                        cx.emit(FileTreeEvent::Move {
+                            paths: dragged.0.take(),
+                            folder: folder.clone(),
+                        })
+                    });
                 }
             })
             .child(body)
+            .when_some(renaming.and_then(|r| r.error.clone()), |d, error| {
+                d.child(rename_message(error, theme, m))
+            })
     }
 
     /// A row in the tui skin, one cell high and `cols` cells wide: the guides,
@@ -1843,6 +1884,7 @@ impl FileTree {
                 Status::Modified => ("M", theme.icon_blue),
                 Status::Renamed => ("R", theme.icon_blue),
                 Status::Deleted => ("D", theme.icon_red),
+                Status::Recreated => ("±", theme.icon_yellow),
                 Status::Conflict => ("U", theme.icon_yellow),
                 Status::Ignored => return None,
             })
@@ -1870,7 +1912,7 @@ impl FileTree {
                     *m,
                 ))
             })
-            .child(mark(glyph, glyph_color).when(has_arrow, |d| folder_arrow(d, entity)))
+            .child(mark(glyph, glyph_color).when(has_arrow, |d| folder_arrow(d, ix, entity)))
             .child(div().w(px(cell.w)).flex_shrink_0())
             .map(|d| match renaming {
                 Some(input) => d.child(div().flex_1().min_w_0().h_full().child(input)),
@@ -1947,7 +1989,7 @@ impl FileTree {
         let rows: Vec<gpui::AnyElement> = (top..total.min(top + visible))
             .map(|ix| {
                 let tui = Some((cell, inner_cols, ix - top));
-                self.render_row(ix, focused, &theme, &m, &entity, tui)
+                self.render_row(ix, focused, cx, &m, &entity, tui)
                     .into_any_element()
             })
             .collect();
@@ -1978,6 +2020,27 @@ impl FileTree {
     }
 }
 
+fn rename_message(error: SharedString, theme: &Theme, m: &Metrics) -> impl IntoElement {
+    use gpui::{anchored, deferred, point, size, Anchor, AnchoredPositionMode, Bounds};
+    let row = Bounds::new(Point::default(), size(px(0.), px(m.tree_row_height)));
+    let message = div()
+        .max_w(px(m.left_panel_width))
+        .p(px(m.popup_pad))
+        .rounded(px(m.input_radius))
+        .border_1()
+        .border_color(theme.input_border_error)
+        .bg(theme.popup_bg)
+        .occlude()
+        .child(crate::popup::field_error(error, theme, m.zoom));
+    div().absolute().left_0().top_0().child(deferred(
+        anchored()
+            .position_mode(AnchoredPositionMode::Local)
+            .attach(row, Anchor::BottomLeft)
+            .offset(point(px(0.), px(m.tree_row_inset)))
+            .child(message),
+    ))
+}
+
 /// Brings `row` (when there is one) into the `visible` rows from
 /// `scroll.top`, and keeps `top` inside `total`: a list in the tui skin that
 /// scrolls by whole rows and reveals its keyboard row only when that row
@@ -1996,9 +2059,21 @@ pub fn reveal_rows(scroll: &mut RowScroll, row: Option<usize>, total: usize, vis
 impl Render for FileTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_options(cx);
+        let focused = self.focus_handle.is_focused(window);
+        if focused && !self.was_focused {
+            FileClipboard::refresh(cx);
+        }
+        self.was_focused = focused;
         // A search ends when the tree loses the focus.
-        if !self.query.is_empty() && !self.focus_handle.is_focused(window) {
+        if !self.query.is_empty() && !focused {
             self.query.clear();
+        }
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|r| !r.input.read(cx).focus_handle(cx).is_focused(window))
+        {
+            self.renaming = None;
         }
         self.match_marks = self.matches().into_iter().collect();
         let tui = Skin::current(cx) == Skin::Tui;
@@ -2008,13 +2083,9 @@ impl Render for FileTree {
             None
         };
         let theme = cx.global::<Theme>().clone();
-        let mut m = *cx.global::<Metrics>();
-        // The rename row's focus border on this window's device pixels.
-        m.input_focus_border = f32::from(crate::theme::device_line(window, m.input_focus_border));
-        let focused = self.focus_handle.is_focused(window);
+        let m = Metrics::for_file_tree(window, cx);
         let count = self.rows.len();
         let entity = cx.entity();
-        let theme_for_rows = theme.clone();
         let base = self.scroll.0.borrow().base_handle.clone();
         div()
             .key_context("FileTree")
@@ -2045,16 +2116,7 @@ impl Render for FileTree {
                             uniform_list("file-tree", count, move |range, _window, cx| {
                                 let this = entity.read(cx);
                                 range
-                                    .map(|ix| {
-                                        this.render_row(
-                                            ix,
-                                            focused,
-                                            &theme_for_rows,
-                                            &m,
-                                            &entity,
-                                            None,
-                                        )
-                                    })
+                                    .map(|ix| this.render_row(ix, focused, cx, &m, &entity, None))
                                     .collect()
                             })
                             .track_scroll(&self.scroll)
@@ -2141,8 +2203,7 @@ pub(crate) fn search_field(
             .border(border)
             .border_color(theme.input_focus_border)
             .rounded(px(m.input_radius))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.input_text)
             .child(crate::dialog::focus_ring(
                 border,
@@ -2158,6 +2219,35 @@ pub(crate) fn search_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_keys_let_the_inline_name_take_spaces_and_navigation() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+
+        let keys = Keymap::new(Vec::from_iter(tree_keys()));
+        let stack = ["Workspace", "FileTree", "Input"].map(|s| KeyContext::parse(s).unwrap());
+        for key in [
+            "space", "up", "down", "shift-up", "pageup", "pagedown", "enter", "escape",
+        ] {
+            let typed = [Keystroke::parse(key).unwrap()];
+            let bound = |ctx: &[KeyContext]| !keys.bindings_for_input(&typed, ctx).0.is_empty();
+            assert!(bound(&stack[..2]), "{key}");
+            assert!(!bound(&stack), "{key}");
+        }
+    }
+
+    #[test]
+    fn only_folder_targets_include_children_after_a_refresh() {
+        let mut target = FileTarget {
+            path: "src".into(),
+            is_dir: false,
+        };
+        assert!(target.contains(Path::new("src")));
+        assert!(!target.contains(Path::new("src/b.rs")));
+        target.is_dir = true;
+        assert!(target.contains(Path::new("src/b.rs")));
+        assert!(!target.contains(Path::new("src-copy/b.rs")));
+    }
 
     #[test]
     fn a_name_follows_the_setting() {

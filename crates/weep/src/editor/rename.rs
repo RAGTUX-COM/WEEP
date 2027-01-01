@@ -194,13 +194,7 @@ impl EditorView {
         let shape = |text: String, color: Hsla, window: &mut Window| match tm.cell {
             Some(_) => shape_glyph(&text, color, theme, tm.font_size, &self.options, window),
             None => {
-                let font = Font {
-                    family: theme.ui_font.clone(),
-                    features: FontFeatures::default(),
-                    fallbacks: None,
-                    weight: FontWeight::NORMAL,
-                    style: FontStyle::Normal,
-                };
+                let font = theme.ui_font.clone();
                 let text = SharedString::from(text);
                 window.text_system().shape_line(
                     text.clone(),
@@ -410,8 +404,8 @@ pub(super) fn paint_rename(
                 if *kind != BoxKind::Rename {
                     continue;
                 }
-                let x0 = row_text_x + laid.shaped.x_for_index(range.start);
-                let x1 = row_text_x + laid.shaped.x_for_index(range.end);
+                let x0 = row_text_x + laid.x_for_index(range.start);
+                let x1 = row_text_x + laid.x_for_index(range.end);
                 let x1 = if x1 <= x0 {
                     x0 + prepaint.space_width.min(px(2.))
                 } else {

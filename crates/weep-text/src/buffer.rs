@@ -183,10 +183,14 @@ pub struct Buffer {
 /// A file's text as a [`Buffer`] opens it: CRLF endings become LF (a lone
 /// CR stays). Offsets into a file that is not open count in this text.
 pub fn normalise_endings(text: &str) -> Cow<'_, str> {
+    file_text(text).0
+}
+
+fn file_text(text: &str) -> (Cow<'_, str>, bool) {
     if text.contains("\r\n") {
-        text.replace("\r\n", "\n").into()
+        (text.replace("\r\n", "\n").into(), true)
     } else {
-        text.into()
+        (text.into(), false)
     }
 }
 
@@ -232,8 +236,8 @@ impl Buffer {
     /// A buffer holding `text`. CRLF endings are normalised to LF in memory
     /// and remembered, so a Windows file is written back as it came.
     pub fn new(text: &str) -> Self {
-        let crlf = text.contains("\r\n");
-        let rope = Rope::from_str(&normalise_endings(text));
+        let (text, crlf) = file_text(text);
+        let rope = Rope::from_str(&text);
         Buffer {
             saved: rope.clone(),
             odd_breaks: has_odd_breaks(&rope),
@@ -248,8 +252,15 @@ impl Buffer {
         }
     }
 
-    /// Replaces the whole text (a reload from disk), as one undo step. Only
-    /// what differs is replaced: the start and the end the two texts share
+    pub fn reload(&mut self, text: &str) {
+        let (text, crlf) = file_text(text);
+        self.set_text(&text);
+        self.crlf = crlf;
+        self.mark_saved();
+    }
+
+    /// Replaces LF text as one undo step. Only what differs is replaced:
+    /// the start and the end the two texts share
     /// stay, and with them the carets, the breakpoints and the run icons on
     /// them (a reload once put every caret at the file's end).
     pub fn set_text(&mut self, text: &str) {
@@ -375,8 +386,7 @@ impl Buffer {
         len
     }
 
-    /// The chars of the longest row, its line break left out: how far a
-    /// view without soft wrap scrolls sideways. One pass over the rows.
+    /// The chars of the longest row, its line break left out.
     pub fn longest_line(&self) -> usize {
         self.rope
             .lines()
@@ -411,6 +421,39 @@ impl Buffer {
 
     pub fn byte_to_char(&self, byte: usize) -> usize {
         self.rope.byte_to_char(byte)
+    }
+
+    /// Project search counts only LF breaks. A result can outlive an edit,
+    /// so both its row and its byte columns may now be past the text.
+    pub fn search_range(&self, row: usize, bytes: Range<usize>) -> Range<usize> {
+        let line = self.lf_line_bytes(row);
+        let at = |col: usize| self.byte_to_char(line.start + col.min(line.len()));
+        at(bytes.start)..at(bytes.end.max(bytes.start))
+    }
+
+    fn lf_line_bytes(&self, mut row: usize) -> Range<usize> {
+        if !self.odd_breaks {
+            let last = self.line_count() - 1;
+            let end = if row < last {
+                self.line_to_byte(row + 1) - 1
+            } else {
+                self.rope.len_bytes()
+            };
+            return self.line_to_byte(row.min(last))..end;
+        }
+        let mut start = 0;
+        let mut base = 0;
+        for chunk in self.rope.chunks() {
+            for (ix, _) in chunk.match_indices('\n') {
+                if row == 0 {
+                    return start..base + ix;
+                }
+                row -= 1;
+                start = base + ix + 1;
+            }
+            base += chunk.len();
+        }
+        start..base
     }
 
     pub fn char_at(&self, offset: usize) -> Option<char> {
@@ -715,6 +758,19 @@ mod tests {
     }
 
     #[test]
+    fn search_ranges_follow_lf_rows_and_clamp_stale_bytes() {
+        let b = Buffer::new("x\r\n👋чай\r\nlast");
+        assert_eq!(b.search_range(1, 2..6), 2..4);
+        assert_eq!(b.slice(b.search_range(1, 4..usize::MAX)), "чай");
+        assert_eq!(b.slice(b.search_range(200, 1..8)), "ast");
+        assert_eq!(Buffer::new("").search_range(1, 2..4), 0..0);
+        let b = Buffer::new("x\u{2028}b\nx\ry\nz\n");
+        assert_eq!(b.slice(b.search_range(1, 2..3)), "y");
+        assert_eq!(b.slice(b.search_range(2, 0..1)), "z");
+        assert_eq!(b.search_range(3, 0..1), b.len_chars()..b.len_chars());
+    }
+
+    #[test]
     fn lines_and_points() {
         let b = Buffer::new("ab\ncde\n");
         assert_eq!(b.line_count(), 3);
@@ -869,6 +925,28 @@ mod tests {
         assert!(b.uses_crlf());
         assert_eq!(b.text(), "a\nb\n");
         assert_eq!(b.text_for_file(), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn reload_picks_up_line_endings_and_preserves_undo() {
+        let mut b = Buffer::new("one\r\ntwo\r\n");
+        b.set_text("edited\ntwo\n");
+        b.reload("новая строка\r\ntwo\r\n");
+        assert_eq!(b.text(), "новая строка\ntwo\n");
+        assert_eq!(b.text_for_file(), "новая строка\r\ntwo\r\n");
+        assert!(!b.is_dirty());
+        b.undo();
+        assert_eq!(b.text(), "edited\ntwo\n");
+        assert!(b.is_dirty());
+
+        b.reload("edited\ntwo\n");
+        assert!(!b.uses_crlf());
+        assert_eq!(b.text_for_file(), "edited\ntwo\n");
+        let version = b.version();
+        b.reload("edited\r\ntwo\r\n");
+        assert!(b.uses_crlf());
+        assert_eq!(b.version(), version);
+        assert_eq!(b.text_for_file(), "edited\r\ntwo\r\n");
     }
 
     #[test]

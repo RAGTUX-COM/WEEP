@@ -285,6 +285,9 @@ impl PackagesTool {
 }
 
 impl crate::list::ListKeys for PackagesTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.rows.len()
     }
@@ -308,8 +311,9 @@ impl Render for PackagesTool {
         let root = crate::list::keys(self.shell.list_root("PackagesTool", cx), cx);
         if self.rows.is_empty() || self.state != State::Done {
             let state = empty(&self.state, cx);
-            let shown = self.shell.empty(state, cx);
-            return root.child(shown);
+            return self
+                .shell
+                .empty_actions(root, state, Vec::new(), window, cx);
         }
         self.selected = self.selected.min(self.rows.len() - 1);
         let body = if Skin::current(cx) == Skin::Tui {
@@ -464,8 +468,7 @@ impl PackagesTool {
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(header)
             .children(notes)
             .children(rows)

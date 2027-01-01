@@ -223,6 +223,12 @@ pub struct FileId {
 }
 
 impl FileId {
+    /// The volume and file numbers, when the filesystem supplies them.
+    /// Two paths with equal times and size alone may still be different files.
+    pub fn number(self) -> Option<(u64, u64)> {
+        self.number
+    }
+
     /// The file at `path`; none where there is none.
     pub fn read(path: &Path) -> Option<FileId> {
         let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;

@@ -23,6 +23,7 @@ mod bookmarks_tool; // M12: the Bookmarks tool
 mod breakpoints;
 mod breakpoints_tool;
 mod cargo_tool; // M9: the Cargo tool (the cargo lane)
+mod checkbox;
 mod code_author; // M12: the author as code vision
 mod connection_form; // the databases pack's revisit, step 12: the connection form as an editor tab
 mod coverage; // M9: the Coverage tool (the cargo lane)
@@ -36,6 +37,7 @@ mod debugger;
 mod desktop_entry; // Linux: the desktop entry and icon, on the user's word
 mod dialog;
 mod diff_view;
+mod diff_words;
 mod disassembly_tool; // M9: the Disassembly tool (the dap lane)
 mod docker_tool; // the Docker tool (docs/docker.md)
 mod document;
@@ -112,6 +114,7 @@ mod structure_tool; // M12: the Symbols in File tool
 mod switcher; // Ctrl+Tab's "Switch Files": the order of use, the selection, the release (plain)
 mod terminal;
 mod test_tool; // M9: the Tests tool (the tests lane)
+mod text_rows;
 mod theme;
 mod tiling; // the split tree, the drop zones, the panels' halves (plain)
 mod todo_tool; // M12: the TODO tool
@@ -357,15 +360,20 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
                 source: Default::default(),
             }),
         ],
-        ("drag", 4) | ("hold", 4) => {
-            let mut events = vec![hover(at(0), None), press(at(0), MouseButton::Left)];
+        ("drag" | "mdrag" | "hold", 4) => {
+            let button = if kind == "mdrag" {
+                MouseButton::Middle
+            } else {
+                MouseButton::Left
+            };
+            let mut events = vec![hover(at(0), None), press(at(0), button)];
             for i in 1..=8 {
                 let t = i as f32 / 8.;
                 let p = point(px(n[0] + (n[2] - n[0]) * t), px(n[1] + (n[3] - n[1]) * t));
-                events.push(hover(p, Some(MouseButton::Left)));
+                events.push(hover(p, Some(button)));
             }
-            if kind == "drag" {
-                events.push(release(at(2), MouseButton::Left));
+            if kind != "hold" {
+                events.push(release(at(2), button));
             }
             events
         }
@@ -382,7 +390,7 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
 /// `dclick:x;y` (a double click), `rclick:x;y`, `shift-click:x;y` and
 /// `alt-click:x;y` (the modifier held through the click), `scroll:x;y;dy` turns the wheel by `dy` pixels (negative
 /// scrolls down) and `drag:x1;y1;x2;y2` presses, moves in steps and releases
-/// (`hold:` the same without the release, to see what is dragged).
+/// (`mdrag:` uses the middle button, `hold:` keeps the left button down).
 fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
     let Ok(keys) = std::env::var("WEEP_KEYS") else {
         return;
@@ -421,8 +429,12 @@ fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
                     // Parsed with the host the app runs on (`secondary-`).
                     let parsed = cx.update(|window, cx| {
                         let os = cx.platform_info().os;
-                        gpui::Keystroke::parse_with_os(&stroke, os).map(|k| {
-                            window.dispatch_keystroke(k, cx);
+                        gpui::Keystroke::parse_with_os(&stroke, os).map(|keystroke| {
+                            window.dispatch_keystroke(keystroke.clone(), cx);
+                            window.dispatch_event(
+                                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                                cx,
+                            );
                         })
                     });
                     match parsed {
@@ -739,14 +751,7 @@ fn main() {
                 KeyBinding::new("ctrl-backspace", actions::PopupDelete, Some("Switcher")),
                 KeyBinding::new("up", actions::PopupUp, Some("SearchTool")),
                 KeyBinding::new("down", actions::PopupDown, Some("SearchTool")),
-                // M10: the empty pane's recent files.
-                KeyBinding::new("up", actions::PopupUp, Some("EmptyPane")),
-                KeyBinding::new("down", actions::PopupDown, Some("EmptyPane")),
-                KeyBinding::new("enter", actions::PopupConfirm, Some("EmptyPane")),
-                // M10: the startup page's rows and its field.
-                KeyBinding::new("up", actions::PopupUp, Some("StartPage")),
-                KeyBinding::new("down", actions::PopupDown, Some("StartPage")),
-                KeyBinding::new("enter", actions::PopupConfirm, Some("StartPage")),
+                KeyBinding::new("escape", actions::PopupCancel, Some("SearchTool")),
                 KeyBinding::new("escape", actions::PopupCancel, Some("StartPage")),
             ]);
             if cfg!(target_os = "macos") {

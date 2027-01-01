@@ -1,5 +1,4 @@
-//! A one-line label that ends in an ellipsis only when its box is narrower
-//! than its text.
+//! Labels for fitted single lines and wrapped messages.
 //!
 //! gpui's own `truncate()` decides by adding up single glyph advances
 //! (`LineWrapper::truncate_line`), while a text's box is sized by the shaped
@@ -13,12 +12,78 @@
 //! `truncate()`; a box as wide as its text takes `fitted`:
 //! `div().min_w_0().overflow_hidden().child(fitted(text))`.
 
+use crate::theme::{Metrics, Theme};
 use gpui::{
     px, size, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HighlightStyle,
     InspectorElementId, LayoutId, Pixels, ShapedLine, SharedString, Style, TextAlign, TextRun,
     TextStyle, TruncateFrom, Window,
 };
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
+
+/// GPUI's line clamp alone stops wrapping and clips the rest of the last
+/// line. Request ellipsis for previews and let the scrollable cards wrap fully.
+pub(crate) fn wrapped(text: impl gpui::IntoElement, preview_lines: Option<usize>) -> gpui::Div {
+    use gpui::prelude::*;
+    gpui::div()
+        .min_w_0()
+        .whitespace_normal()
+        .when_some(preview_lines, |d, lines| {
+            d.line_clamp(lines).text_ellipsis()
+        })
+        .child(text)
+}
+
+pub(crate) fn count_badge(count: usize, theme: &Theme, m: &Metrics) -> gpui::Div {
+    use gpui::prelude::*;
+    gpui::div()
+        .h(px(m.search_badge))
+        .min_w(px(m.search_badge))
+        .px(px(m.search_badge / 4.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.search_counter_bg)
+        .text_color(theme.text_primary)
+        .text_size(px(m.search_badge_font))
+        .child(SharedString::from(count.to_string()))
+}
+
+pub(crate) fn name_and_detail(
+    name: String,
+    detail: Option<Fitted>,
+    bold: bool,
+    gap: f32,
+    theme: &Theme,
+) -> gpui::Div {
+    use gpui::{div, prelude::*, FontWeight};
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(theme.list_text)
+                .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(fitted(name).middle()),
+        )
+        .children(detail.map(|text| {
+            div()
+                .ml(px(gap))
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(theme.list_text_secondary)
+                .child(text)
+        }))
+}
 
 /// What a box may lack of its text's width before the text counts as cut:
 /// layout rounds a box's edges to device pixels.
@@ -26,30 +91,64 @@ const SLACK: f32 = 1.;
 
 pub struct Fitted {
     text: SharedString,
+    compact: Option<SharedString>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     ellipsis: &'static str,
     vanishing: bool,
-    middle: bool,
+    cut: Cut,
+    hit_test: Option<LineHitTest>,
+}
+
+/// Byte positions in a revealed label, including its horizontal scroll.
+#[derive(Clone, Default)]
+pub(crate) struct LineHitTest(Rc<RefCell<Option<(Pixels, ShapedLine)>>>);
+
+impl LineHitTest {
+    pub fn byte_at(&self, x: Pixels) -> usize {
+        let painted = self.0.borrow();
+        let Some((origin, line)) = &*painted else {
+            return 0;
+        };
+        line.index_for_x((x - *origin).max(px(0.)))
+            .unwrap_or(line.len())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    End,
+    Middle,
+    Branch,
+    Hide,
+    Reveal { start: usize, end: usize },
+}
+
+pub(crate) fn single_line(text: SharedString) -> SharedString {
+    if text.contains('\n') {
+        text.replace('\n', " ").into()
+    } else {
+        text
+    }
 }
 
 /// `text` on one line in the text style it is laid out in.
 pub fn fitted(text: impl Into<SharedString>) -> Fitted {
-    let text: SharedString = text.into();
-    let text = if text.contains('\n') {
-        text.replace('\n', " ").into()
-    } else {
-        text
-    };
     Fitted {
-        text,
+        text: single_line(text.into()),
+        compact: None,
         highlights: Vec::new(),
         ellipsis: "…",
         vanishing: false,
-        middle: false,
+        cut: Cut::End,
+        hit_test: None,
     }
 }
 
 impl Fitted {
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
     /// Styles over byte ranges of the text, in order and apart, as
     /// `StyledText::with_highlights` takes them.
     pub fn highlights(
@@ -73,6 +172,33 @@ impl Fitted {
         self.vanishing = true;
         self
     }
+
+    /// Keep a byte range in view without shortening the text. The parent
+    /// clips the two edges. The font and available width are known at paint.
+    pub fn reveal(mut self, range: Range<usize>) -> Self {
+        self.cut = Cut::Reveal {
+            start: range.start,
+            end: range.end,
+        };
+        self
+    }
+
+    pub(crate) fn track(&mut self) -> LineHitTest {
+        let map = LineHitTest::default();
+        self.hit_test = Some(map.clone());
+        map
+    }
+
+    pub fn hide_if_cut(mut self) -> Self {
+        self.cut = Cut::Hide;
+        self
+    }
+
+    /// Try a shorter name before cutting a plain label.
+    pub fn compact(mut self, text: Option<SharedString>) -> Self {
+        self.compact = text.map(single_line);
+        self
+    }
 }
 
 impl Fitted {
@@ -80,15 +206,30 @@ impl Fitted {
     /// ("~/bstore2/r...rc/client.rs"): the start and the end kept equally
     /// wide, the ellipsis between them. The highlights go with a cut.
     pub fn middle(mut self) -> Self {
-        self.middle = true;
+        self.cut = Cut::Middle;
+        self
+    }
+
+    pub fn branch(mut self) -> Self {
+        self.cut = Cut::Branch;
         self
     }
 }
 
-/// Where a text cut in its middle keeps its start (`..head`) and its end
-/// (`tail..`), each at most `half` wide: `x` is the shaped line's x at a
-/// byte index, `total` its width.
-fn middle_cut(text: &str, x: impl Fn(usize) -> f32, total: f32, half: f32) -> (usize, usize) {
+fn reveal_offset(start: Pixels, end: Pixels, room: Pixels, margin: Pixels) -> Pixels {
+    if end <= room {
+        return px(0.);
+    }
+    (end + margin - room).min(start)
+}
+
+fn middle_cut(
+    text: &str,
+    x: impl Fn(usize) -> f32,
+    total: f32,
+    half: f32,
+    cut: Cut,
+) -> (usize, usize) {
     let mut head = 0;
     for (ix, c) in text.char_indices() {
         let end = ix + c.len_utf8();
@@ -97,9 +238,13 @@ fn middle_cut(text: &str, x: impl Fn(usize) -> f32, total: f32, half: f32) -> (u
         }
         head = end;
     }
+    let remaining = match cut {
+        Cut::Branch => 2. * half - x(head),
+        _ => half,
+    };
     let mut tail = text.len();
     for (ix, _) in text.char_indices().rev() {
-        if ix < head || total - x(ix) > half {
+        if ix < head || total - x(ix) > remaining {
             break;
         }
         tail = ix;
@@ -119,6 +264,23 @@ pub struct FittedLayout {
     style: TextStyle,
     font_size: Pixels,
     line_height: Pixels,
+}
+
+impl FittedLayout {
+    fn draw(&self, line: &ShapedLine, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let room = (bounds.size.width - line.width).max(px(0.));
+        let mut origin = bounds.origin;
+        let offset = match self.style.text_align {
+            TextAlign::Right => room,
+            TextAlign::Center => room / 2.,
+            TextAlign::Left => px(0.),
+        };
+        if self.style.text_align != TextAlign::Left {
+            origin.x = px(crate::skin::snap(window, (origin.x + offset).into()));
+        }
+        let _ = line.paint_background(origin, self.line_height, TextAlign::Left, None, window, cx);
+        let _ = line.paint(origin, self.line_height, TextAlign::Left, None, window, cx);
+    }
 }
 
 fn runs(
@@ -213,15 +375,51 @@ impl Element for Fitted {
         cx: &mut App,
     ) {
         let room = bounds.size.width;
-        if layout.line.width <= room + px(SLACK) {
-            let _ = layout.line.paint(
-                bounds.origin,
-                layout.line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
+        if let Cut::Reveal { start, end } = self.cut {
+            let line = &layout.line;
+            let shift = reveal_offset(
+                line.x_for_index(start),
+                line.x_for_index(end),
+                room,
+                layout.font_size / 2.,
             );
+            let shift = match line.index_for_x(shift) {
+                Some(i) if line.x_for_index(i) < shift => line.x_for_index(i + 1),
+                _ => shift,
+            };
+            let mut mask = bounds;
+            if let Some(i) = line.index_for_x(shift + room) {
+                mask.size.width = (line.x_for_index(i) - shift).max(px(0.));
+            }
+            let mut origin = bounds.origin;
+            origin.x -= px(crate::skin::snap(window, shift.into()));
+            if let Some(map) = &self.hit_test {
+                *map.0.borrow_mut() = Some((origin.x, line.clone()));
+            }
+            window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+                let height = layout.line_height;
+                let _ = line.paint_background(origin, height, TextAlign::Left, None, window, cx);
+                let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
+            });
+            return;
+        }
+        if layout.line.width > room + px(SLACK) {
+            if let Some(text) = self.compact.take() {
+                self.text = text;
+                layout.runs = runs(self.text.len(), &layout.style, &[]);
+                layout.line = window.text_system().shape_line(
+                    self.text.clone(),
+                    layout.font_size,
+                    &layout.runs,
+                    None,
+                );
+            }
+        }
+        if layout.line.width <= room + px(SLACK) {
+            layout.draw(&layout.line, bounds, window, cx);
+            return;
+        }
+        if self.cut == Cut::Hide {
             return;
         }
         if self.vanishing {
@@ -236,7 +434,7 @@ impl Element for Fitted {
                 return;
             }
         }
-        if self.middle {
+        if self.cut != Cut::End {
             let ellipsis = window
                 .text_system()
                 .shape_line(
@@ -246,13 +444,14 @@ impl Element for Fitted {
                     None,
                 )
                 .width;
-            let half = (f32::from(room) - f32::from(ellipsis)) / 2.;
+            let half = f32::from(room - ellipsis) / 2.;
             let line = &layout.line;
             let (head, tail) = middle_cut(
                 &self.text,
                 |ix| f32::from(line.x_for_index(ix)),
                 f32::from(line.width),
                 half,
+                self.cut,
             );
             let text: SharedString = format!(
                 "{}{}{}",
@@ -265,14 +464,7 @@ impl Element for Fitted {
             let line = window
                 .text_system()
                 .shape_line(text, layout.font_size, &runs, None);
-            let _ = line.paint(
-                bounds.origin,
-                layout.line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            layout.draw(&line, bounds, window, cx);
             return;
         }
         let mut wrapper = cx
@@ -288,20 +480,36 @@ impl Element for Fitted {
         let line = window
             .text_system()
             .shape_line(text, layout.font_size, &runs, None);
-        let _ = line.paint(
-            bounds.origin,
-            layout.line_height,
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
+        layout.draw(&line, bounds, window, cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_limited_preview_ellipsizes_wrapped_text() {
+        use gpui::Styled;
+        for limit in [None, Some(2), Some(3)] {
+            let mut block = wrapped("npm install -g @vtsls/language-server", limit);
+            let style = block.text_style();
+            assert_eq!(style.white_space, Some(gpui::WhiteSpace::Normal));
+            assert_eq!(style.line_clamp, limit);
+            assert_eq!(
+                style.text_overflow,
+                limit.map(|_| gpui::TextOverflow::Truncate("…".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn reveal_moves_only_a_match_that_would_be_cut() {
+        let shift = |a, b| reveal_offset(px(a), px(b), px(120.), px(6.));
+        assert_eq!(shift(90., 120.), px(0.));
+        assert_eq!(shift(116., 132.5), px(18.5));
+        assert_eq!(shift(25., 180.), px(25.));
+    }
 
     #[test]
     fn runs_cover_the_text_once() {
@@ -328,8 +536,13 @@ mod tests {
     fn a_middle_cut_keeps_both_ends_equally_wide() {
         // Ten wide a byte, as a monospace line.
         fn cut(text: &str, half: f32) -> (&str, &str) {
-            let (head, tail) =
-                middle_cut(text, |ix| ix as f32 * 10., text.len() as f32 * 10., half);
+            let (head, tail) = middle_cut(
+                text,
+                |ix| ix as f32 * 10.,
+                text.len() as f32 * 10.,
+                half,
+                Cut::Middle,
+            );
             (&text[..head], &text[tail..])
         }
         assert_eq!(cut("~/bstore2/README.md", 30.), ("~/b", ".md"));
@@ -339,8 +552,40 @@ mod tests {
         // Never the same character twice.
         assert_eq!(cut("abcde", 30.), ("abc", "de"));
         // Two-byte characters cut at their boundaries.
-        let (head, tail) = middle_cut("ñaña", |ix| ix as f32 * 10., 60., 25.);
+        let (head, tail) = middle_cut("ñaña", |ix| ix as f32 * 10., 60., 25., Cut::Middle);
         assert_eq!((head, tail), (2, 5));
+    }
+
+    #[test]
+    fn branch_keeps_a_suffix_in_the_space_left_by_the_prefix() {
+        let text = "ветка/ab";
+        let x = |ix| text[..ix].chars().count() as f32 * 10.;
+        for (room, start, end) in [
+            (0., "", ""),
+            (10., "", "b"),
+            (30., "в", "ab"),
+            (40., "ве", "ab"),
+        ] {
+            let (head, tail) = middle_cut(text, x, x(text.len()), room / 2., Cut::Branch);
+            assert_eq!((&text[..head], &text[tail..]), (start, end));
+        }
+    }
+
+    #[test]
+    fn a_narrow_branch_prefix_leaves_room_for_the_last_wide_letter() {
+        let text = "ii/main/W";
+        let x = |ix| {
+            text[..ix]
+                .chars()
+                .map(|c| match c {
+                    'i' => 3.,
+                    'W' => 12.,
+                    _ => 8.,
+                })
+                .sum::<f32>()
+        };
+        let (head, tail) = middle_cut(text, x, x(text.len()), 9., Cut::Branch);
+        assert_eq!((&text[..head], &text[tail..]), ("ii", "W"));
     }
 
     #[test]

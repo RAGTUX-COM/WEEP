@@ -381,9 +381,7 @@ pub(super) struct SmartMode {
     /// M9: the server (its row's id and root) that prepared the call
     /// hierarchy shown: its items are that server's to expand.
     hierarchy: Option<(&'static str, PathBuf)>,
-    /// M10: the actions behind the open quick fixes popup (Alt+Enter): its
-    /// editor and each row's action (resolved once previewed).
-    quick_fix: Option<QuickFixActions>,
+    hierarchy_request: u64,
     list: Option<Entity<ListPopup>>,
     list_targets: Vec<(PathBuf, Range<usize>)>,
     /// The inline usages: the editor they are laid in and the panel.
@@ -444,7 +442,7 @@ impl SmartMode {
             marks: Default::default(),
             rename: Default::default(),
             hierarchy: None,
-            quick_fix: None,
+            hierarchy_request: 0,
             list: None,
             list_targets: Vec::new(),
             usages: None,
@@ -815,8 +813,7 @@ impl Workspace {
                     .border_1()
                     .border_color(theme.popup_border)
                     .bg(theme.popup_bg)
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .text_color(theme.popup_text)
                     .shadow(vec![BoxShadow {
                         color: theme.shadow_medium,
@@ -920,16 +917,13 @@ impl Workspace {
                                                 font_weight: Some(FontWeight::SEMIBOLD),
                                                 ..Default::default()
                                             };
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .line_height(px(m.smart_popup_line))
-                                                .line_clamp(CARD_ERROR_LINES)
-                                                .text_ellipsis()
-                                                .child(
-                                                    gpui::StyledText::new(SharedString::from(line))
-                                                        .with_highlights([(0..lead, bold)]),
-                                                )
+                                            crate::label::wrapped(
+                                                gpui::StyledText::new(SharedString::from(line))
+                                                    .with_highlights([(0..lead, bold)]),
+                                                Some(CARD_ERROR_LINES),
+                                            )
+                                            .flex_1()
+                                            .line_height(px(m.smart_popup_line))
                                         })
                                         .children(e.retry.clone().map(|(id, root)| {
                                             let ws = retry.clone();
@@ -1633,7 +1627,7 @@ impl Workspace {
     }
 
     /// An editor showing `path`, the active one when it does.
-    fn editor_for_path(&self, path: &Path, cx: &App) -> Option<Entity<EditorView>> {
+    pub(super) fn editor_for_path(&self, path: &Path, cx: &App) -> Option<Entity<EditorView>> {
         if let Some(e) = self.active_editor() {
             if e.read(cx).path(cx).as_deref() == Some(path) {
                 return Some(e.clone());
@@ -2670,24 +2664,15 @@ impl Workspace {
             EditorEvent::QuickFixPreview { source, item } => {
                 self.preview_quick_fix(editor, *source, *item, cx)
             }
-            EditorEvent::ApplyQuickFix { item } => {
-                let quick_fix = self.smart.quick_fix.as_ref();
-                let fixes = quick_fix.filter(|(e, _)| e == editor);
-                if let Some(fix) = fixes.and_then(|(_, fixes)| fixes.get(*item).cloned()) {
-                    self.apply_fix(fix, cx);
-                }
-            }
-            EditorEvent::ApplyProblemFix { problem, fix } => {
-                // The fixes of the problem asked about, while it is still
-                // the one at that index (`editor/smart.rs`, `FixKey`).
-                let fix = editor.update(cx, |e, cx| e.problem_fix(*problem, *fix, cx));
-                if let Some((_, fix)) = fix {
-                    // M10: nothing is applied to a text the server lacks.
-                    let path = editor.read(cx).path(cx);
-                    let ready = self.smart.servers.get(fix.server).is_some_and(|s| s.ready);
-                    if ready && path.is_some_and(|p| !self.rename_holds(&p)) {
-                        self.apply_fix(fix, cx);
-                    }
+            EditorEvent::ApplyQuickFix(fix) => {
+                let ready = self.smart.servers.get(fix.server).is_some_and(|s| s.ready);
+                if ready
+                    && editor
+                        .read(cx)
+                        .path(cx)
+                        .is_some_and(|p| !self.rename_holds(&p))
+                {
+                    self.apply_fix((**fix).clone(), cx);
                 }
             }
             EditorEvent::ResolveCompletion(ix) => self.resolve_completion(editor, *ix, cx),
@@ -3106,7 +3091,7 @@ impl Workspace {
         range: Range<usize>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(handle) = self.open_at(&path, false, cx, |e, cx| e.select_range(range, cx)) {
+        if let Some(handle) = self.open_at(&path, cx, |e, cx| e.select_range(range, cx)) {
             self.focus_later(handle, cx);
         }
     }
@@ -3760,7 +3745,7 @@ impl Workspace {
                     enabled.iter().map(|f| primary_kind(&f.action)).collect();
                 let order = crate::editor::problems::primary_first(&kinds);
                 let ordered: Vec<Fix> = order.into_iter().map(|i| enabled[i].clone()).collect();
-                let titles: Vec<String> = ordered.iter().map(|f| action_title(&f.action)).collect();
+                let titles = ordered.iter().map(Fix::title).collect();
                 target.update(cx, |e, cx| e.set_server_fixes(key, titles, ordered, cx));
             },
             cx,
@@ -3997,11 +3982,20 @@ impl Workspace {
             return;
         }
         let target = editor.clone();
+        let request = editor.update(cx, |e, cx| e.begin_quick_fixes(cx));
         self.request_code_actions(
             &editor,
             range,
             None,
             move |this, fixes, cx| {
+                if target.read(cx).fix_request(cx) != request
+                    || this.active_editor() != Some(&target)
+                    || cx.with_window(target.entity_id(), |window, cx| {
+                        target.read(cx).focus_handle(cx).is_focused(window)
+                    }) != Some(true)
+                {
+                    return;
+                }
                 if fixes.is_empty() {
                     this.notify(
                         Level::Info,
@@ -4011,19 +4005,8 @@ impl Workspace {
                     );
                     return;
                 }
-                let items: Vec<(String, bool)> = fixes
-                    .iter()
-                    .map(|f| (action_title(&f.action), f.enabled()))
-                    .collect();
-                this.smart.quick_fix = Some((target.clone(), fixes));
                 target.update(cx, |e, cx| {
-                    e.show_quick_fixes(
-                        header,
-                        items,
-                        crate::editor::problems::FixAnchor::Char(caret),
-                        crate::editor::problems::FixSource::Caret,
-                        cx,
-                    )
+                    e.show_caret_fixes(request, header, caret, fixes, cx)
                 });
             },
             cx,
@@ -4036,20 +4019,16 @@ impl Workspace {
     fn preview_quick_fix(
         &mut self,
         editor: &Entity<EditorView>,
-        source: crate::editor::problems::FixSource,
+        source: crate::editor::quick_fixes::FixSource,
         item: usize,
         cx: &mut Context<Self>,
     ) {
-        use crate::editor::problems::FixSource;
+        use crate::editor::quick_fixes::FixSource;
         // A problem's fix comes with the answer it was taken from, which
         // its resolved form goes back into.
         let found = match source {
-            FixSource::Caret => self
-                .smart
-                .quick_fix
-                .as_ref()
-                .filter(|(e, _)| e == editor)
-                .and_then(|(_, fixes)| fixes.get(item).cloned())
+            FixSource::Caret(request) => editor
+                .update(cx, |e, cx| e.caret_fix(request, item, cx).cloned())
                 .map(|fix| (None, fix)),
             FixSource::Problem(problem) => editor
                 .update(cx, |e, cx| e.problem_fix(problem, item, cx))
@@ -4092,20 +4071,17 @@ impl Workspace {
                 asked: asked.clone(),
                 action: lsp::CodeActionOrCommand::CodeAction(resolved.clone()),
             };
-            let kept = match &stamp {
-                // Only into the popup it was asked for: the same editor,
-                // its row still from this server.
-                None => this
-                    .smart
-                    .quick_fix
-                    .as_mut()
-                    .filter(|(e, _)| e == &editor)
-                    .and_then(|(_, fixes)| fixes.get_mut(item))
-                    .filter(|slot| slot.server == server)
-                    .map(|slot| *slot = stored)
-                    .is_some(),
-                Some(stamp) => editor.update(cx, |e, _| e.resolve_problem_fix(stamp, item, stored)),
-            };
+            let kept = editor.update(cx, |e, cx| match (source, stamp) {
+                (FixSource::Caret(request), _) => {
+                    let Some(slot) = e.caret_fix(request, item, cx) else {
+                        return false;
+                    };
+                    *slot = stored;
+                    true
+                }
+                (_, Some(stamp)) => e.resolve_problem_fix(&stamp, item, stored),
+                _ => false,
+            });
             if !kept {
                 return;
             }
@@ -4117,7 +4093,7 @@ impl Workspace {
         &mut self,
         editor: &Entity<EditorView>,
         server: usize,
-        source: crate::editor::problems::FixSource,
+        source: crate::editor::quick_fixes::FixSource,
         item: usize,
         action: &lsp::CodeAction,
         cx: &mut Context<Self>,
@@ -4369,11 +4345,20 @@ impl Workspace {
         self.end_rename_for_save(editor, cx);
         let document = editor.read(cx).document.entity_id();
         self.unwritten.save_asked(document);
-        if crate::settings::for_root(cx, &self.root).editor_format_on_save() {
+        if !crate::settings::for_root(cx, &self.root).editor_format_on_save() {
+            self.write_editor(editor, cx);
+        } else if self.can_save_editor(editor, cx) {
             self.reformat(editor, format::Purpose::Save, cx);
-            return;
         }
-        self.write_editor(editor, cx);
+    }
+
+    fn can_save_editor(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) -> bool {
+        let document = editor.read(cx).document.clone();
+        if document.update(cx, |d, cx| !d.would_overwrite(cx) && !d.needs_reload()) {
+            return true;
+        }
+        self.notify_disk_change(&document, "File not saved", cx);
+        false
     }
 
     /// Writes the editor's document as it is, showing a failure; whether it
@@ -4384,7 +4369,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         // Nothing left over from a closed window writes its documents.
-        if self.window_closed {
+        if self.window_closed || !self.can_save_editor(editor, cx) {
             return false;
         }
         self.end_rename_for_save(editor, cx);
@@ -4954,7 +4939,7 @@ mod request_tests {
     #[test]
     fn several_servers_quick_fixes_come_before_their_other_actions() {
         let titles = |fixes: Vec<Fix>| -> Vec<(usize, String)> {
-            let titled = fixes.iter().map(|f| (f.server, action_title(&f.action)));
+            let titled = fixes.iter().map(|f| (f.server, f.title()));
             titled.collect()
         };
         let types = vec![
@@ -5325,11 +5310,15 @@ mod request_tests {
     }
 }
 
-/// The open quick fixes popup's editor, server and actions.
-type QuickFixActions = (Entity<EditorView>, Vec<Fix>);
-
 impl Fix {
-    fn enabled(&self) -> bool {
+    pub(crate) fn title(&self) -> String {
+        match &self.action {
+            lsp::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
+            lsp::CodeActionOrCommand::Command(c) => c.title.clone(),
+        }
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
         match &self.action {
             lsp::CodeActionOrCommand::CodeAction(a) => a.disabled.is_none(),
             lsp::CodeActionOrCommand::Command(_) => true,
@@ -5543,14 +5532,6 @@ impl<T: Clone> Patient<T> {
         }
         let out = self.answers.iter().enumerate();
         Landed::Unanswered(out.filter(|(_, a)| a.is_none()).map(|(i, _)| i).collect())
-    }
-}
-
-/// A code action's or command's title.
-fn action_title(a: &lsp::CodeActionOrCommand) -> String {
-    match a {
-        lsp::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
-        lsp::CodeActionOrCommand::Command(c) => c.title.clone(),
     }
 }
 

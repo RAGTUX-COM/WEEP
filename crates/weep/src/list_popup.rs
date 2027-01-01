@@ -50,6 +50,15 @@ pub fn chooser_row(keys: &[char], typed: char) -> Option<usize> {
     keys.iter().position(|k| k.eq_ignore_ascii_case(&typed))
 }
 
+fn switcher_page(height: Pixels, m: &Metrics) -> usize {
+    let padding = 2. * m.switcher_margin
+        + 2. // card border
+        + m.switcher_header_height
+        + m.switcher_list_top
+        + m.switcher_bottom_pad;
+    ((f32::from(height) - padding) / m.goto_row_pitch).max(1.) as usize
+}
+
 pub struct ListPopup {
     title: SharedString,
     rows: Vec<ListRow>,
@@ -101,8 +110,13 @@ impl ListPopup {
     /// case; `selected` is the row the list opens on.
     pub fn chooser(mut self, keys: Vec<char>, selected: usize) -> Self {
         self.keys = keys;
-        self.selected = selected.min(self.rows.len().saturating_sub(1));
+        self.select(selected);
         self
+    }
+
+    fn select(&mut self, ix: usize) {
+        self.selected = ix.min(self.rows.len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.selected);
     }
 
     /// A typed character in the chooser form.
@@ -131,7 +145,7 @@ impl ListPopup {
             done: false,
             looked: false,
         });
-        self.selected = selected.min(self.rows.len().saturating_sub(1));
+        self.select(selected);
         self
     }
 
@@ -142,9 +156,7 @@ impl ListPopup {
             return;
         }
         self.rows.remove(ix);
-        if self.selected > ix || self.selected >= self.rows.len() {
-            self.selected = self.selected.saturating_sub(1);
-        }
+        self.select(self.selected - usize::from(self.selected > ix));
         cx.notify();
     }
 
@@ -228,8 +240,7 @@ impl ListPopup {
         } else {
             (self.selected as isize + delta).clamp(0, len - 1)
         };
-        self.selected = next as usize;
-        self.scroll.scroll_to_item(self.selected);
+        self.select(next as usize);
         cx.notify();
     }
 
@@ -241,12 +252,25 @@ impl ListPopup {
         self.step(1, true, cx);
     }
 
-    fn page_up(&mut self, _: &PopupPageUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-10, false, cx);
+    fn page(&self, window: &Window, cx: &App) -> isize {
+        if Skin::current(cx) == Skin::Tui {
+            return tui_max_rows(Cell::current(cx), cx.global(), window)
+                .saturating_sub(2)
+                .max(1) as isize;
+        }
+        let m = cx.global::<Metrics>();
+        if self.switcher.is_some() {
+            return switcher_page(window.viewport_size().height, m) as isize;
+        }
+        (f32::from(self.scroll.bounds().size.height) / m.goto_row_pitch).max(1.) as isize
     }
 
-    fn page_down(&mut self, _: &PopupPageDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(10, false, cx);
+    fn page_up(&mut self, _: &PopupPageUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(-self.page(window, cx), false, cx);
+    }
+
+    fn page_down(&mut self, _: &PopupPageDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(self.page(window, cx), false, cx);
     }
 
     fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
@@ -295,6 +319,13 @@ impl Render for ListPopup {
                         this.selected = ix;
                         this.emit_once(ListPopupEvent::Open(ix), cx);
                     }))
+                    .when(switcher, |d| {
+                        let name = match &row.detail {
+                            Some(folder) => format!("{} · {folder}", row.text).into(),
+                            None => row.text.clone(),
+                        };
+                        d.tooltip(crate::tooltip::Tooltip::text(name))
+                    })
                     .children(row.icon.map(|path| {
                         div()
                             .flex_shrink_0()
@@ -303,13 +334,14 @@ impl Render for ListPopup {
                     }))
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .min_w_0()
+                            .overflow_hidden()
                             .text_color(if is_selected {
                                 theme.list_text_focused
                             } else {
                                 theme.list_text
                             })
-                            .child(row.text.clone()),
+                            .child(crate::label::fitted(row.text.clone()).middle()),
                     )
                     .children(row.detail.clone().map(|d| {
                         div()
@@ -317,7 +349,11 @@ impl Render for ListPopup {
                             .min_w_0()
                             .overflow_hidden()
                             .text_color(theme.list_text_secondary)
-                            .child(crate::label::fitted(d))
+                            .child(if switcher {
+                                crate::label::fitted(d).middle()
+                            } else {
+                                crate::label::fitted(d)
+                            })
                     }))
                     .child(div().flex_1().min_w(px(if switcher {
                         m.switcher_close_gap
@@ -437,8 +473,7 @@ impl Render for ListPopup {
                             spread_radius: px(0.),
                             inset: false,
                         }])
-                        .font_family(theme.ui_font.clone())
-                        .text_size(px(m.ui_font_size))
+                        .map(|d| theme.ui_text(d))
                         .text_color(theme.popup_text)
                         .child(
                             div()
@@ -529,8 +564,7 @@ impl ListPopup {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.emit_once(ListPopupEvent::Cancel, cx);
@@ -549,19 +583,24 @@ impl ListPopup {
                     .whitespace_nowrap()
                     .child(self.title.clone()),
             )
-            .child(popup_list(
-                div()
-                    .id("list-rows")
-                    .pt(px(m.switcher_list_top))
-                    .px(px(m.switcher_list_pad_x))
-                    .pb(px(m.switcher_bottom_pad))
-                    .whitespace_nowrap()
-                    .children(rows),
-                "list-scrollbar",
-                &self.scroll,
-                theme,
-                m,
-            ));
+            .child(
+                popup_list(
+                    div()
+                        .id("list-rows")
+                        .px(px(m.switcher_list_pad_x))
+                        .whitespace_nowrap()
+                        .children(rows),
+                    "list-scrollbar",
+                    &self.scroll,
+                    theme,
+                    m,
+                )
+                .max_h(px(
+                    switcher_page(viewport.height, m) as f32 * m.goto_row_pitch
+                ))
+                .mt(px(m.switcher_list_top))
+                .mb(px(m.switcher_bottom_pad)),
+            );
         // Centred in the window, whatever its size; the card alone takes
         // the pointer.
         deferred(
@@ -591,6 +630,7 @@ pub struct TuiRow {
     pub title: SharedString,
     /// Byte ranges of `title` in `completion.match.text`.
     pub highlights: Vec<Range<usize>>,
+    pub search: bool,
     pub detail: Option<SharedString>,
     pub right: Option<SharedString>,
     /// After `right`, two cells apart, kept whole when the column is cut
@@ -608,6 +648,7 @@ impl TuiRow {
             indent: 0,
             title: title.into(),
             highlights: Vec::new(),
+            search: false,
             detail: None,
             right: None,
             right_tail: None,
@@ -697,27 +738,40 @@ pub fn tui_row(
     let right_cols = right.as_ref().map_or(0, |r| Cell::text_cols(r) + 2);
     let lead = 1 + row.indent + if row.glyph.is_some() { 2 } else { 0 };
     let avail = cols.saturating_sub(lead + 1 + right_cols);
-    let full = row.title.to_string();
-    let title = skin::fit_text(&full, avail);
-    let kept = if title.len() < full.len() {
-        title.len() - '…'.len_utf8()
+    let mut hits = row.highlights;
+    let (title, kept, style) = if let (true, [hit]) = (row.search, hits.as_mut_slice()) {
+        let skip = weep_search::match_window(&row.title, hit.clone(), avail, 1);
+        let from = row
+            .title
+            .char_indices()
+            .nth(skip)
+            .map_or(row.title.len(), |(i, _)| i);
+        let title: String = row.title[from..].chars().take(avail).collect();
+        *hit = hit.start - from..(hit.end - from).min(title.len());
+        let style = HighlightStyle {
+            color: Some(theme.search_match_text),
+            background_color: Some(theme.search_match_bg),
+            ..Default::default()
+        };
+        let kept = title.len();
+        (title, kept, style)
     } else {
-        title.len()
+        let title = skin::fit_text(&row.title, avail);
+        let kept = if row.title == title {
+            title.len()
+        } else {
+            title.len().saturating_sub('…'.len_utf8())
+        };
+        let style = HighlightStyle {
+            color: Some(theme.completion_match_text),
+            ..Default::default()
+        };
+        (title, kept, style)
     };
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = row
-        .highlights
+    let highlights = hits
         .into_iter()
         .filter(|r| r.end <= kept && r.start < r.end)
-        .map(|r| {
-            (
-                r,
-                HighlightStyle {
-                    color: Some(theme.completion_match_text),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect();
+        .map(|r| (r, style));
     let title_cols = Cell::text_cols(&title);
     let detail = row.detail.and_then(|d| {
         let room = avail.saturating_sub(title_cols + 2);
@@ -1071,6 +1125,14 @@ pub fn tui_heading(
 #[cfg(test)]
 mod tests {
     use super::fit_right;
+
+    #[test]
+    fn file_switcher_pages_by_the_complete_rows_below_its_title() {
+        for (height, zoom, rows) in [(488., 1.55, 7), (409., 1.75, 4), (160., 2., 1)] {
+            let m = super::Metrics::at(zoom);
+            assert_eq!(super::switcher_page(gpui::px(height), &m), rows);
+        }
+    }
 
     #[test]
     fn a_chooser_key_finds_its_row_in_either_case() {

@@ -38,7 +38,7 @@ use crate::memory_tool::MemoryTool;
 use crate::skin::{self, Cell, FrameBars, Skin};
 use crate::stacks_tool::StacksTool;
 use crate::test_tool::TestTool;
-use crate::theme::{Metrics, Theme};
+use crate::theme::Theme;
 use crate::workspace::Tool;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable,
@@ -166,23 +166,28 @@ impl ToolShell {
 
     /// Fleet's empty tool in the current skin, for [`ToolShell::root`].
     pub fn empty<D: Into<SharedString>>(&self, state: EmptyState<D>, cx: &App) -> AnyElement {
-        self.empty_with(state, Vec::new(), cx)
-    }
-
-    /// `empty` with more buttons under the first (the Database tool's
-    /// quick adds).
-    pub fn empty_with<D: Into<SharedString>>(
-        &self,
-        state: EmptyState<D>,
-        more: Vec<EmptyButton>,
-        cx: &App,
-    ) -> AnyElement {
         let theme = cx.global::<Theme>();
         if Skin::current(cx) == Skin::Tui {
             let (cols, rows) = self.tui_grid.get();
-            state.tui_with(more, Cell::current(cx), cols, rows, theme)
+            state.tui(Cell::current(cx), cols, rows, theme)
         } else {
-            state.fleet_with(more, theme, cx.global::<Metrics>())
+            state.fleet(theme, cx.global())
+        }
+    }
+
+    pub fn empty_actions<D: Into<SharedString>>(
+        &self,
+        root: Div,
+        state: EmptyState<D>,
+        more: Vec<EmptyButton>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        if Skin::current(cx) == Skin::Tui {
+            let (cols, rows) = self.tui_grid.get();
+            root.child(state.tui_with(more, Cell::current(cx), cols, rows, cx.global()))
+        } else {
+            state.in_tool(root, &self.focus_handle, more, window, cx)
         }
     }
 }

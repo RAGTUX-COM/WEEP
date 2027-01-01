@@ -241,42 +241,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens `path` at `line`, the editor taking the focus. Nothing moves
-    /// when the file has no editor then: it cannot be read (`open_path`
-    /// said so), or it is shown as something else.
     fn go_to_bookmark(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
-        if let Some(handle) = self.open_at(&path, false, cx, |e, cx| e.goto(line, 0, cx)) {
-            self.focus_later(handle, cx);
+        if let Some(editor) = self.edit_path(&path, cx) {
+            editor.update(cx, |e, cx| e.goto(line, 0, cx));
         }
-    }
-
-    /// Opens `path` and lets `place` set the caret in the editor that shows
-    /// it, whose focus it hands back. `None`, and no caret moved, when the
-    /// file has no editor then: it cannot be read, a big one asks first, or
-    /// it is shown as something else.
-    pub(super) fn open_at(
-        &mut self,
-        path: &Path,
-        preview: bool,
-        cx: &mut Context<Self>,
-        place: impl FnOnce(&mut EditorView, &mut Context<EditorView>),
-    ) -> Option<FocusHandle> {
-        self.open_path(path.to_path_buf(), preview, cx);
-        let editor = self.editor_showing(path, cx)?;
-        editor.update(cx, place);
-        Some(editor.read(cx).focus_handle(cx))
-    }
-
-    /// The editor `open_path` shows `path` in: a tab dropped on a panel
-    /// before one of a split, as it looks for them.
-    fn editor_showing(&self, path: &Path, cx: &App) -> Option<Entity<EditorView>> {
-        let docked = self.docked.iter().map(|(_, tab)| tab).filter(|tab| {
-            tab.path(cx).as_deref() == Some(path) && self.docked_place(tab.id()).is_some()
-        });
-        let split = self
-            .find_tab(path, cx)
-            .map(|(p, ix)| &self.panes[p].tabs[ix]);
-        docked.chain(split).next()?.editor().cloned()
     }
 
     /// `weep/bookmarks/jump-to-tool`.

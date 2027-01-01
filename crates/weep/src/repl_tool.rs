@@ -1016,8 +1016,7 @@ impl ReplView {
                         .justify_end()
                         .gap(px(m.console_block_meta_gap))
                         .pr(px(m.console_block_meta_right))
-                        .font_family(theme.ui_font.clone())
-                        .text_size(px(m.ui_font_size))
+                        .map(|d| theme.ui_text(d))
                         .line_height(px(m.console_block_row))
                         .child(
                             div()
@@ -1052,7 +1051,7 @@ impl ReplView {
             .h(px(band_height))
             .relative()
             .bg(theme.background_secondary)
-            .font_family(theme.mono_font.clone())
+            .font(gpui::font(theme.mono_font.clone()))
             .text_size(px(font_size))
             .line_height(px(line_height))
             .child(
@@ -1095,8 +1094,7 @@ impl ReplView {
                     .absolute()
                     .right(px(m.console_block_meta_right))
                     .bottom(px(m.console_block_meta_right))
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .child(self.restart_link(cx, &theme)),
             );
         let names = self.completion_list(cx).map(|rows| {
@@ -1143,7 +1141,7 @@ impl ReplView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .line_height(px(line_height))
                     .flex()

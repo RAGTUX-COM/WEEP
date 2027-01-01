@@ -474,42 +474,48 @@ impl Draft {
             }
         } else if self.is_file() {
             if !self.memory && self.file.trim().is_empty() {
-                out.push(problem(Field::File, "a file, or in memory"));
+                out.push(problem(Field::File, "Choose a file or select In memory."));
             }
         } else if !self.port.trim().is_empty() && self.port.trim().parse::<u16>().is_err() {
-            out.push(problem(Field::Port, "a port is a number up to 65535"));
+            out.push(problem(Field::Port, "Enter a port between 0 and 65535."));
         }
         let seconds = self.auto_disconnect.trim();
         if !seconds.is_empty() && seconds.parse::<u32>().is_err() {
-            out.push(problem(Field::AutoDisconnect, "a number of seconds"));
+            out.push(problem(
+                Field::AutoDisconnect,
+                "Enter the idle timeout in whole seconds.",
+            ));
         }
         if !self.is_file() {
             if self.ssl_cert.trim().is_empty() != self.ssl_key.trim().is_empty() {
                 out.push(problem(
                     Field::SslCert,
-                    "a client certificate and its key go together",
+                    "Provide both a client certificate and its key.",
                 ));
             }
             if self.ssh {
                 if self.ssh_host.trim().is_empty() {
                     out.push(problem(
                         Field::SshHost,
-                        "the SSH host, or an alias of ~/.ssh/config",
+                        "Enter an SSH host or an alias from ~/.ssh/config.",
                     ));
                 }
                 let port =
                     |text: &str| text.trim().is_empty() || text.trim().parse::<u16>().is_ok();
                 if !port(&self.ssh_port) {
-                    out.push(problem(Field::SshPort, "a port is a number up to 65535"));
+                    out.push(problem(
+                        Field::SshPort,
+                        "Enter an SSH port between 0 and 65535.",
+                    ));
                 }
                 if !port(&self.ssh_local_port) {
                     out.push(problem(
                         Field::SshLocalPort,
-                        "a port is a number up to 65535",
+                        "Enter a local port between 0 and 65535.",
                     ));
                 }
                 if self.ssh_auth == SshAuth::Key && self.ssh_key.trim().is_empty() {
-                    out.push(problem(Field::SshKey, "the private key's file"));
+                    out.push(problem(Field::SshKey, "Select an SSH private key file."));
                 }
             }
         }

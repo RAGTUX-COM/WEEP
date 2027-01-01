@@ -1495,7 +1495,7 @@ impl PluginsView {
 impl Render for PluginsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let tui = Skin::current(cx) == Skin::Tui;
         let cell = Cell::current(cx);
         let focused = self.search.read(cx).is_focused(window);
@@ -1584,8 +1584,7 @@ impl Render for PluginsView {
             ))
             .child(div().flex_1().min_w_0().h_full().child(self.search.clone()));
         root.flex()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(
                 div()
                     .w(px(m.plugins_list_width))

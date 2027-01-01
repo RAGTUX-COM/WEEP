@@ -19,11 +19,11 @@
 //!   is the one-file rescan after an edit or a save, and [`put_file`]
 //!   lays its result into the list in path order.
 
-use crate::files::walk;
+use crate::files::{listed_file, sorted_files};
 use crate::grep::{read_text, FileMatches, LineMatch};
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The patterns with no `weep.todo.patterns` setting.
 pub const DEFAULT_PATTERNS: [&str; 2] = [r"\btodo\b.*", r"\bfixme\b.*"];
@@ -318,12 +318,28 @@ pub fn todo_spans(patterns: &TodoPatterns, text: &str, comments: &Comments) -> V
 }
 
 /// How a scan reads the workspace: Search's walk options.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanOptions {
     /// `files.exclude`.
     pub exclude: Vec<String>,
     /// `ff.searchInBigUnindexedFiles`.
     pub search_big_files: bool,
+}
+
+impl ScanOptions {
+    /// Apply the workspace walk's rules before reading an edited buffer.
+    pub fn scan_open(
+        &self,
+        root: &Path,
+        patterns: &TodoPatterns,
+        path: &Path,
+        text: impl Fn() -> String,
+        comments: &dyn Fn(&Path, &str) -> Comments,
+    ) -> Option<FileMatches> {
+        let file = listed_file(root, &self.exclude, path)?;
+        let text = read_text(&file, self.search_big_files, &|_| Some(text()))?;
+        scan_file(patterns, path, &text, comments)
+    }
 }
 
 /// One file's TODOs: `None` when it has none. `comments` is asked only
@@ -344,36 +360,26 @@ pub fn scan_file(
     })
 }
 
-/// Every TODO under `root`, files in path order. `overrides` holds the open
+/// Every TODO under `root`, files in path order. `open` supplies open
 /// documents' text by path. `None` once `cancelled` says so (it is asked
 /// before each file).
 pub fn scan(
     root: &Path,
     patterns: &TodoPatterns,
     options: &ScanOptions,
-    overrides: &[(PathBuf, String)],
+    open: &dyn Fn(&Path) -> Option<String>,
     comments: &dyn Fn(&Path, &str) -> Comments,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Vec<FileMatches>> {
-    let mut paths: Vec<PathBuf> = walk(root, &options.exclude)
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .map(|e| e.into_path())
-        .collect();
-    paths.sort();
     let mut out = Vec::new();
-    for path in paths {
+    for file in sorted_files(root, &options.exclude) {
         if cancelled() {
             return None;
         }
-        let text = match overrides.iter().find(|(p, _)| *p == path) {
-            Some((_, t)) => t.clone(),
-            None => match read_text(&path, options.search_big_files) {
-                Some(t) => t,
-                None => continue,
-            },
+        let Some(text) = read_text(&file, options.search_big_files, open) else {
+            continue;
         };
-        if let Some(found) = scan_file(patterns, &path, &text, comments) {
+        if let Some(found) = scan_file(patterns, file.path(), &text, comments) {
             out.push(found);
         }
     }
@@ -402,6 +408,7 @@ pub fn put_file(files: &mut Vec<FileMatches>, path: &Path, found: Option<FileMat
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
 
     fn patterns(p: &[&str]) -> TodoPatterns {
         TodoPatterns::new(&p.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
@@ -570,7 +577,15 @@ mod tests {
         };
         let p = TodoPatterns::default();
         // Git's own folder is never walked; `.gitignore` is a file with no TODO.
-        let found = scan(root, &p, &ScanOptions::default(), &[], &comments, &|| false).unwrap();
+        let found = scan(
+            root,
+            &p,
+            &ScanOptions::default(),
+            &|_| None,
+            &comments,
+            &|| false,
+        )
+        .unwrap();
         let paths: Vec<_> = found.iter().map(|f| f.path.clone()).collect();
         assert_eq!(paths, [root.join("notes.txt"), root.join("src/a.rs")]);
         assert_eq!(found[1].lines.len(), 1);
@@ -580,12 +595,26 @@ mod tests {
             exclude: vec!["notes.txt".into()],
             ..Default::default()
         };
-        let open = [(root.join("src/b.rs"), "// FIXME now\n".to_string())];
+        let open =
+            |path: &Path| (path == root.join("src/b.rs")).then(|| "// FIXME now\n".to_string());
         let found = scan(root, &p, &options, &open, &comments, &|| false).unwrap();
         let paths: Vec<_> = found.iter().map(|f| f.path.clone()).collect();
         assert_eq!(paths, [root.join("src/a.rs"), root.join("src/b.rs")]);
+        let edited = |name: &str| {
+            options.scan_open(
+                root,
+                &p,
+                &root.join(name),
+                || "// TODO unsaved".into(),
+                &comments,
+            )
+        };
+        assert_eq!(edited("src/b.rs").unwrap().lines[0].text, "// TODO unsaved");
+        for ignored in ["target/x.rs", "notes.txt", ".git/TODO", "deleted.rs"] {
+            assert!(edited(ignored).is_none(), "{ignored}");
+        }
         // Cancelled.
-        assert!(scan(root, &p, &options, &[], &comments, &|| true).is_none());
+        assert!(scan(root, &p, &options, &|_| None, &comments, &|| true).is_none());
         // One file.
         let one = scan_file(&p, &root.join("x.rs"), "// todo\n", &comments).unwrap();
         assert_eq!(one.count(), 1);

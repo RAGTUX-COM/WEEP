@@ -15,6 +15,98 @@ pub(super) struct SwitchFiles {
 }
 
 impl Workspace {
+    pub(super) fn toggle_tabs(&mut self, p: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::menu::MenuEntry;
+        let pane = &self.panes[p];
+        let button = pane.tab_button.clone();
+        if let Some(menu) = self
+            .menu
+            .as_ref()
+            .filter(|menu| menu.read(cx).opened_from(&button))
+        {
+            menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+            return;
+        }
+        let entries = self
+            .tab_rows(pane.tabs.iter(), cx)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, tab)| {
+                let id = pane.tabs[ix].id();
+                let path = pane.tabs[ix].path(cx);
+                let label = match tab.detail {
+                    Some(folder) => format!("{} · {folder}", tab.text).into(),
+                    None => tab.text,
+                };
+                let workspace = cx.weak_entity();
+                let mut entry = MenuEntry::custom(label, move |window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        if let Some((p, ix)) = this.tab_place(id) {
+                            this.activate_tab(p, ix, window, cx);
+                        }
+                    });
+                });
+                if let MenuEntry::Item(row) = &mut entry {
+                    let extra = row.extra_mut();
+                    extra.icon_room = true;
+                    if pane.active == Some(ix) {
+                        extra.dot = Some(cx.global::<Theme>().border_focused);
+                    }
+                    if let Some(file) = path {
+                        let relative = file.strip_prefix(&self.root).unwrap_or(&file);
+                        extra.alias = Some(display_path(relative).into());
+                        extra.tooltip = extra.alias.clone();
+                    }
+                    if tab.dirty {
+                        row.shortcut = Some("Unsaved".into());
+                    }
+                }
+                entry
+            })
+            .collect();
+        let menu = cx.new(|cx| {
+            ContextMenu::tab_picker(entries, button, None, window, cx)
+                .with_selection(pane.active)
+                .with_max_width(crate::theme::metrics::WORKSPACE_MENU_MAX_WIDTH)
+        });
+        self.show_menu(menu, cx);
+    }
+
+    fn tab_rows<'a>(&self, tabs: impl Iterator<Item = &'a Tab>, cx: &App) -> Vec<ListRow> {
+        let mut counts = std::collections::HashMap::new();
+        let tabs: Vec<_> = tabs
+            .map(|tab| {
+                let title = SharedString::from(tab.title(cx));
+                *counts.entry(title.clone()).or_insert(0) += 1;
+                (tab, title)
+            })
+            .collect();
+        tabs.into_iter()
+            .map(|(tab, text)| {
+                let detail = if counts[&text] > 1 {
+                    tab.path(cx).and_then(|path| {
+                        let parent = path.parent()?;
+                        let folder = parent.strip_prefix(&self.root).unwrap_or(parent);
+                        Some(if folder.as_os_str().is_empty() {
+                            ".".into()
+                        } else {
+                            display_path(folder).into()
+                        })
+                    })
+                } else {
+                    None
+                };
+                ListRow {
+                    icon: tab.icon(cx),
+                    text,
+                    detail,
+                    right: None,
+                    dirty: tab.is_dirty(cx),
+                }
+            })
+            .collect()
+    }
+
     /// The tab shown is the first in the order of use (none while the
     /// list itself shows, as the order is what it lists).
     pub(super) fn follow_switch_order(&mut self, cx: &App) {
@@ -57,29 +149,13 @@ impl Workspace {
             popup.update(cx, |p, cx| p.step_selection(forward, cx));
             return;
         }
-        // Every tab of the splits, keyed by `Tab::switch_key`.
-        let tabs: Vec<(usize, &Tab, EntityId)> = self
-            .panes
-            .iter()
-            .enumerate()
-            .flat_map(|(p, pane)| pane.tabs.iter().map(move |t| (p, t)))
-            .map(|(p, t)| (p, t, t.switch_key(cx)))
-            .collect();
+        let tabs: Vec<_> = self.panes.iter().flat_map(|pane| &pane.tabs).collect();
         if tabs.is_empty() {
             return;
         }
-        let keys: Vec<EntityId> = tabs.iter().map(|t| t.2).collect();
+        let keys: Vec<_> = tabs.iter().map(|tab| tab.switch_key(cx)).collect();
         let order = crate::switcher::order(&keys, &self.switch_used);
-        let rows: Vec<ListRow> = order
-            .iter()
-            .map(|&ix| ListRow {
-                icon: tabs[ix].1.icon(cx),
-                text: tabs[ix].1.title(cx).into(),
-                detail: None,
-                right: None,
-                dirty: tabs[ix].1.is_dirty(cx),
-            })
-            .collect();
+        let rows = self.tab_rows(order.iter().map(|&ix| tabs[ix]), cx);
         let targets: Vec<EntityId> = order.iter().map(|&ix| keys[ix]).collect();
         let hold = crate::switcher::held(&window.modifiers());
         let selected = crate::switcher::first_selection(rows.len(), forward);

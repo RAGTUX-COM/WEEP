@@ -95,9 +95,49 @@ pub fn scrollbar(
 /// while painting, so it follows a scroll made in that frame (a keyboard
 /// move, a reveal, the thumb dragged) as well as the wheel.
 pub fn top_fade(handle: &ScrollHandle, theme: &Theme, m: &Metrics) -> impl IntoElement {
+    list_fades(handle, theme, m, None)
+}
+
+/// Pass the row padding to fade the bottom edge without covering the
+/// island's rounded corners.
+pub fn list_fades(
+    handle: &ScrollHandle,
+    theme: &Theme,
+    m: &Metrics,
+    bottom_inset: Option<Pixels>,
+) -> impl IntoElement {
+    edge_fades(
+        handle,
+        theme.island_background,
+        m.list_top_fade,
+        bottom_inset,
+        None,
+    )
+}
+
+pub fn search_fades(
+    handle: &ScrollHandle,
+    theme: &Theme,
+    m: &Metrics,
+    selected: usize,
+) -> impl IntoElement {
+    edge_fades(
+        handle,
+        theme.popup_goto_bg,
+        m.goto_search_fade,
+        Some(px(0.)),
+        Some(selected),
+    )
+}
+
+fn edge_fades(
+    handle: &ScrollHandle,
+    color: Hsla,
+    height: f32,
+    bottom_inset: Option<Pixels>,
+    selected: Option<usize>,
+) -> impl IntoElement {
     let handle = handle.clone();
-    let color = theme.island_background;
-    let height = m.list_top_fade;
     crate::skin::with_window(move |_, cx| {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return div().into_any_element();
@@ -105,22 +145,29 @@ pub fn top_fade(handle: &ScrollHandle, theme: &Theme, m: &Metrics) -> impl IntoE
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                if !faded(f32::from(handle.offset().y)) {
-                    return;
-                }
+                let offset = handle.offset().y;
                 let list = handle.bounds();
-                let band = Bounds::new(
-                    list.origin,
-                    size(list.size.width, px(height).min(list.size.height)),
-                );
-                window.paint_quad(fill(
-                    band,
-                    linear_gradient(
-                        180.,
-                        linear_color_stop(color, 0.),
-                        linear_color_stop(color.opacity(0.), 1.),
-                    ),
-                ));
+                let row = selected.and_then(|ix| handle.bounds_for_item(ix));
+                let (top, bottom) = fade_heights(list, offset, px(height), row);
+                let mut paint = |band, angle| {
+                    window.paint_quad(fill(
+                        band,
+                        linear_gradient(
+                            angle,
+                            linear_color_stop(color, 0.),
+                            linear_color_stop(color.opacity(0.), 1.),
+                        ),
+                    ));
+                };
+                if faded(f32::from(offset)) && top > px(0.) {
+                    paint(Bounds::new(list.origin, size(list.size.width, top)), 180.);
+                }
+                if let Some(band) = bottom_inset
+                    .filter(|_| -offset < handle.max_offset().y)
+                    .and_then(|inset| bottom_band(list, bottom, inset))
+                {
+                    paint(band, 0.);
+                }
             },
         )
         .absolute()
@@ -128,6 +175,33 @@ pub fn top_fade(handle: &ScrollHandle, theme: &Theme, m: &Metrics) -> impl IntoE
         .left_0()
         .size_0()
         .into_any_element()
+    })
+}
+
+fn fade_heights(
+    list: Bounds<Pixels>,
+    offset: Pixels,
+    height: Pixels,
+    selected: Option<Bounds<Pixels>>,
+) -> (Pixels, Pixels) {
+    let h = height.min(list.size.height);
+    if let Some(row) = selected {
+        let above = row.top() + offset - list.top();
+        let below = list.bottom() - (row.bottom() + offset);
+        if above >= px(0.) && below >= px(0.) {
+            return (h.min(above), h.min(below));
+        }
+    }
+    (h, h)
+}
+
+fn bottom_band(list: Bounds<Pixels>, h: Pixels, inset: Pixels) -> Option<Bounds<Pixels>> {
+    let width = list.size.width - inset * 2.;
+    (width > px(0.) && h > px(0.)).then(|| {
+        Bounds::new(
+            point(list.left() + inset, list.bottom() - h),
+            size(width, h),
+        )
     })
 }
 
@@ -381,7 +455,7 @@ impl Thumb {
 /// Whether `across`, measured from the bar's outer edge inwards, is on the
 /// bar: the `zone` next to the edge.
 pub fn in_zone(across: f32, zone: f32) -> bool {
-    across >= 0. && across < zone
+    across > 0. && across <= zone
 }
 
 /// The hovered bar's width for an idle thumb `thin` wide: Fleet's 6 becomes
@@ -392,7 +466,7 @@ pub fn wide(thin: f32, m: &Metrics) -> f32 {
 
 /// How much next to the edge takes the pointer.
 pub fn zone(thin: f32, m: &Metrics) -> f32 {
-    m.scrollbar_hit.max(wide(thin, m))
+    m.scrollbar_thumb_hovered.max(wide(thin, m))
 }
 
 /// How a bar is drawn: the thumb `thin` across at rest and `wide` under the
@@ -916,6 +990,30 @@ mod tests {
     }
 
     #[test]
+    fn a_search_row_revealed_at_either_edge_stays_clear() {
+        let list = Bounds::new(point(px(10.), px(100.)), size(px(400.), px(120.)));
+        let row = Bounds::new(point(px(10.), px(300.)), size(px(400.), px(28.)));
+        let h = px(16.);
+        let at = |offset| fade_heights(list, px(offset), h, Some(row));
+        assert_eq!(at(-200.), (px(0.), h));
+        assert_eq!(at(-196.), (px(4.), h));
+        assert_eq!(at(-150.), (h, h));
+        assert_eq!(at(-108.), (h, px(0.)));
+        assert_eq!(at(-107.), (h, h));
+        assert_eq!(fade_heights(row, px(0.), h, Some(row)), (px(0.), px(0.)));
+    }
+
+    #[test]
+    fn the_bottom_fade_covers_only_the_row_not_the_panel_corners() {
+        let list = Bounds::new(point(px(9.), px(143.)), size(px(396.), px(616.)));
+        let band = bottom_band(list, px(13.), px(7.)).unwrap();
+        assert_eq!((band.left(), band.right()), (px(16.), px(398.)));
+        assert_eq!((band.top(), band.bottom()), (px(746.), list.bottom()));
+        let narrow = Bounds::new(list.origin, size(px(13.), px(20.)));
+        assert!(bottom_band(narrow, px(13.), px(7.)).is_none());
+    }
+
+    #[test]
     fn the_thumb_is_the_views_share_of_the_track() {
         // Nothing to scroll: no thumb.
         assert_eq!(thumb(0., 100., 100., 100., 24.), None);
@@ -989,14 +1087,24 @@ mod tests {
 
     #[test]
     fn the_zone_is_next_to_the_edge() {
-        assert!(in_zone(0., 12.));
-        assert!(in_zone(11.9, 12.));
-        assert!(!in_zone(12., 12.));
-        assert!(!in_zone(-0.5, 12.));
+        for zoom in [1., 1.1, 2.] {
+            for (style, width) in [("fleet", 8.), ("wide", 14.), ("vscode", 14.)] {
+                let settings = weep_settings::Settings::parse(&format!(
+                    r#"{{"weep.scrollbar.thumb":"{style}"}}"#
+                ))
+                .unwrap();
+                let m = Metrics::for_settings(zoom, &settings);
+                let hit = zone(m.scrollbar_thumb, &m);
+                assert!(near(hit, width * zoom), "{style} at {zoom}");
+                assert!(!in_zone(-0.5, hit));
+                assert!(!in_zone(0., hit));
+                assert!(in_zone(0.5, hit));
+                assert!(in_zone(hit, hit));
+                assert!(!in_zone(hit + 0.5, hit));
+            }
+        }
         let m = Metrics::at(1.);
-        // Fleet's 6 becomes 8, in a zone of 12; the popup's 4.67 grows by the same 2.
         assert_eq!(wide(m.scrollbar_thumb, &m), 8.);
-        assert_eq!(zone(m.scrollbar_thumb, &m), 12.);
         assert!(near(wide(m.popup_scrollbar_thumb, &m), 6.67));
         // VS Code's: 14 at rest and under the pointer, square with corners
         // rounded by 3, a 20 px least length.
@@ -1013,7 +1121,7 @@ mod tests {
         // A zoomed bar scales, zone and all.
         let m = Metrics::at(2.);
         assert_eq!(wide(m.scrollbar_thumb, &m), 16.);
-        assert_eq!(zone(m.scrollbar_thumb, &m), 24.);
+        assert_eq!(zone(m.scrollbar_thumb, &m), 16.);
     }
 
     #[test]

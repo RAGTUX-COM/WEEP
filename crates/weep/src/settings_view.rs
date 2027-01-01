@@ -10,6 +10,7 @@
 
 use crate::actions::{EditKeymapFile, EditSettingsFile, PopupPageDown, PopupPageUp};
 use crate::assets::icon;
+use crate::dialog::dropdown_box;
 use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
 use crate::search_tool::frame;
@@ -18,7 +19,7 @@ use crate::settings_schema::{
     global_sections, option_label, values_equal, Group, Item, Kind, Section,
 };
 use crate::skin::{self, Cell, Skin};
-use crate::theme::metrics::SETTINGS_OPTIONS_ROWS;
+use crate::theme::metrics::{POPUP_BORDER, SETTINGS_OPTIONS_ROWS};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, DispatchPhase,
@@ -43,6 +44,13 @@ impl TreeRow {
     fn section(self) -> usize {
         match self {
             TreeRow::Section(s) | TreeRow::Group(s, _) => s,
+        }
+    }
+
+    fn visible(self, collapsed: &HashSet<usize>) -> Self {
+        match self {
+            Self::Group(section, _) if collapsed.contains(&section) => Self::Section(section),
+            _ => self,
         }
     }
 }
@@ -199,15 +207,73 @@ fn search_match(query: &str, text: &str) -> Option<Vec<std::ops::Range<usize>>> 
     Some(ranges)
 }
 
-/// Whether the search `query` finds a row labelled `label` in a group
-/// titled `title` of a section titled `section`: in any of the three (a
-/// title found shows its whole group or section, lane C: "applic" shows
-/// all of Application); never in a description or a key.
-fn found(query: &str, section: &str, title: Option<&str>, label: &str) -> bool {
-    query.trim().is_empty()
-        || search_match(query, label).is_some()
-        || title.is_some_and(|t| search_match(query, t).is_some())
-        || search_match(query, section).is_some()
+#[derive(Default)]
+struct SettingsQuery {
+    text: String,
+    alias: Option<String>,
+    labels: std::cell::RefCell<HashMap<&'static str, bool>>,
+}
+
+impl SettingsQuery {
+    fn new(input: &str) -> Self {
+        let text = input
+            .trim()
+            .trim_end_matches(':')
+            .trim_end()
+            .trim_matches('"');
+        let cursor = |word: &str| word.eq_ignore_ascii_case("cursor");
+        let alias = text.split_whitespace().any(cursor).then(|| {
+            text.split_whitespace()
+                .map(|w| if cursor(w) { "caret" } else { w })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        Self {
+            text: text.to_owned(),
+            alias,
+            ..Self::default()
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    fn ranges(&self, label: &str) -> Option<Vec<std::ops::Range<usize>>> {
+        search_match(&self.text, label).or_else(|| search_match(self.alias.as_ref()?, label))
+    }
+
+    fn matches(&self, section: &'static str, title: Option<&'static str>, item: &Item) -> bool {
+        if self.text.is_empty() {
+            return true;
+        }
+        let key = self.text.as_str();
+        if item.key.eq_ignore_ascii_case(key)
+            || (key.contains('.')
+                && item
+                    .key
+                    .get(..key.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(key)))
+        {
+            return true;
+        }
+        let mut labels = self.labels.borrow_mut();
+        let mut found = |text| {
+            *labels
+                .entry(text)
+                .or_insert_with(|| self.ranges(text).is_some())
+        };
+        found(item.label) || title.is_some_and(&mut found) || found(section)
+    }
+}
+
+fn selection_top(anchors: &HashMap<TreeRow, f32>, row: TreeRow, lead: f32, max: f32) -> f32 {
+    let y = anchors.get(&row).copied().unwrap_or_default();
+    match row {
+        TreeRow::Section(_) => y,
+        TreeRow::Group(..) => y - lead,
+    }
+    .clamp(0., max)
 }
 
 /// The page list's row for a page scrolled to `at`: the last of `starts`
@@ -241,6 +307,41 @@ fn probe(y: f32, max: f32, view: f32) -> f32 {
 /// (`SETTINGS_LIST_MIN_COLUMN`).
 fn list_fits(pane: f32, inset: f32, least: f32) -> bool {
     pane <= 0. || pane - 2. * inset >= least - 0.5
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PageLayout {
+    tree: bool,
+    stacked: bool,
+    short: bool,
+}
+
+impl PageLayout {
+    fn fit(size: gpui::Size<Pixels>, m: &Metrics) -> Self {
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let tree = list_fits(width, m.settings_column_inset, m.settings_list_min_column);
+        let column = (width - 2. * m.settings_column_inset).min(m.settings_column_width);
+        let page = if tree {
+            (column - m.settings_tree_width - m.settings_content_gap)
+                .max(m.settings_page_min_width())
+        } else {
+            column
+        };
+        let row = m.settings_card_pad_x + 2. * m.settings_label_width - m.settings_label_gap
+            + m.settings_card_pad_right;
+        let header = m.settings_field_top
+            + m.settings_field_height
+            + m.settings_scope_gap
+            + m.settings_scope_height
+            + m.settings_separator_gap
+            + m.control_border;
+        Self {
+            tree,
+            stacked: width > 0. && page < row,
+            short: height > 0. && height < header + 4. * m.settings_row,
+        }
+    }
 }
 
 /// A row of an open dropdown's list.
@@ -302,41 +403,29 @@ fn path_var() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// The default terminal profile's rows: the system's shell first, as
-/// "System", writing Fleet's `"system"`; the shells of `terminal.profiles`
-/// and the others found by name, each with its path; a separator and
-/// "Edit Terminal Profiles...". Fleet's form (lane A): the name bold, the
-/// path grey, "System" at the row's end.
-fn profile_choices(cx: &App) -> Vec<Choice> {
-    use weep_terminal::Profile;
-    let settings = &cx.global::<AppSettings>().settings;
-    let mut profiles = Profile::from_setting(settings.terminal_profiles());
-    let found = Profile::discover();
-    // The system's shell: `$SHELL`, `discover`'s first (on Windows its first too).
-    let system = found.first().cloned();
-    for p in found.iter().skip(1) {
-        if !profiles.iter().any(|q| q.name == p.name) {
-            profiles.push(p.clone());
-        }
+fn profile_choices(mut profiles: Vec<crate::terminal::profiles::Entry>) -> Vec<Choice> {
+    profiles.sort_by_key(|row| !row.system);
+    let mut out: Vec<_> = profiles
+        .into_iter()
+        .map(|entry| Choice::Value {
+            json: Value::String(entry.key().to_owned()),
+            label: entry.profile.name.into(),
+            detail: Some(entry.profile.program.into()),
+            system: entry.system,
+        })
+        .collect();
+    if !out.is_empty() {
+        out.push(Choice::Separator);
     }
-    let mut out = Vec::new();
-    if let Some(system) = &system {
-        out.push(Choice::Value {
-            json: Value::String(weep_terminal::profile::SYSTEM.into()),
-            label: system.name.clone().into(),
-            detail: Some(system.program.clone().into()),
-            system: true,
-        });
-    }
-    out.extend(profiles.into_iter().map(|p| Choice::Value {
-        json: Value::String(p.name.clone()),
-        label: p.name.into(),
-        detail: Some(p.program.into()),
-        system: false,
-    }));
-    out.push(Choice::Separator);
     out.push(Choice::EditProfiles);
     out
+}
+
+fn initial_choice(choices: &[Choice], value: &Value) -> Option<usize> {
+    choices
+        .iter()
+        .position(|c| matches!(c, Choice::Value { json, .. } if values_equal(json, value)))
+        .or_else(|| step_choice(choices, None, true))
 }
 
 /// The row an Up or Down moves the highlight to among `choices` from `at`,
@@ -410,6 +499,27 @@ pub enum Scope {
     Workspace,
 }
 
+impl Scope {
+    fn sections(self) -> &'static [Section] {
+        match self {
+            Scope::Global => global_sections(),
+            Scope::Workspace => crate::settings_schema::workspace_sections(),
+        }
+    }
+
+    fn group(self, title: &str) -> Option<(Scope, TreeRow)> {
+        for (s, section) in self.sections().iter().enumerate() {
+            if let Some(g) = section.groups.iter().position(|g| g.title == Some(title)) {
+                return Some((self, TreeRow::Group(s, g)));
+            }
+        }
+        match self {
+            Self::Global => None,
+            Self::Workspace => Self::Global.group(title),
+        }
+    }
+}
+
 /// M10: what the page asks of its workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsViewEvent {
@@ -455,18 +565,14 @@ pub struct SettingsView {
     /// last answer; without it none does.
     lookups: Option<LookupsPresent>,
     lookups_present: Vec<&'static str>,
-    query: String,
+    query: SettingsQuery,
     root_name: SharedString,
     selected: TreeRow,
     /// The sections of the scope shown whose groups the page list hides
     /// (the chevron's click; the page itself keeps them).
     collapsed: HashSet<usize>,
-    /// Whether the page list shows: only while the pane has room for the
-    /// whole column, so the list never narrows the page (WEEP's own; Fleet
-    /// keeps the list in a narrow pane). Set at each frame.
     list_shown: bool,
-    /// The pane's width as last laid out (the Fleet skin), 0 before.
-    pane_width: Rc<std::cell::Cell<f32>>,
+    pane_size: Rc<std::cell::Cell<gpui::Size<Pixels>>>,
     /// The text fields, one per key, made when first shown, and the row
     /// each is for.
     fields: HashMap<&'static str, Entity<TextInput>>,
@@ -482,6 +588,7 @@ pub struct SettingsView {
     /// Up and Down move `highlight` over its rows, Enter, Space or a click
     /// writes one (Fleet's list writes nothing before).
     dropdown: Option<&'static str>,
+    shells: std::cell::OnceCell<Vec<weep_terminal::Profile>>,
     highlight: Option<usize>,
     options_scroll: ScrollHandle,
     /// Where each listed row's part of the page began in the last frame,
@@ -490,10 +597,8 @@ pub struct SettingsView {
     anchors: Rc<std::cell::RefCell<HashMap<TreeRow, f32>>>,
     content_scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
-    /// The page's scroll the selected row was last taken from, or set by:
-    /// the selection follows the page once it is elsewhere (WEEP's own;
-    /// Fleet's list was not seen to follow), in pixels and in tui rows.
-    scroll_seen: f32,
+    /// None while a link or tree selection awaits the page's measured positions.
+    scroll_seen: Option<f32>,
     tui_seen: usize,
     /// The section the page was last in: scrolled into another, that one's
     /// groups show in the list again (`entered`).
@@ -520,9 +625,6 @@ pub struct SettingsView {
     focused_reset: Option<&'static str>,
     /// The text field with the focus, for its ring.
     focused_field_now: Option<&'static str>,
-    /// One device pixel, a popup's border on Linux (`theme::popup_border`),
-    /// as of the last frame.
-    hairline: f32,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
@@ -598,7 +700,7 @@ impl SettingsView {
         });
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Changed = event {
-                this.query = this.search.read(cx).text().to_string();
+                this.query = SettingsQuery::new(this.search.read(cx).text());
                 this.select_first_match(cx);
                 cx.notify();
             }
@@ -614,23 +716,24 @@ impl SettingsView {
             formatting_present: Vec::new(),
             lookups: None,
             lookups_present: Vec::new(),
-            query: String::new(),
+            query: SettingsQuery::default(),
             root_name: root_name.into(),
             selected: TreeRow::Section(0),
             collapsed: HashSet::new(),
             list_shown: true,
-            pane_width: Rc::new(std::cell::Cell::new(0.)),
+            pane_size: Default::default(),
             fields: HashMap::new(),
             field_items: HashMap::new(),
             pending: HashMap::new(),
             focused_field: None,
             dropdown: None,
+            shells: Default::default(),
             highlight: None,
             options_scroll: ScrollHandle::new(),
             anchors: Default::default(),
             content_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
-            scroll_seen: 0.,
+            scroll_seen: Some(0.),
             tui_seen: 0,
             page_section: Some(0),
             focus_handle: cx.focus_handle(),
@@ -645,7 +748,6 @@ impl SettingsView {
             reset_focus: HashMap::new(),
             focused_reset: None,
             focused_field_now: None,
-            hairline: 1.,
             tui_grid: Rc::new(std::cell::Cell::new((0, 0))),
             tui_bars: Default::default(),
             tui_scroll: skin::RowScroll::default(),
@@ -657,10 +759,7 @@ impl SettingsView {
 
     /// M10: the scope's pages.
     fn sections(&self) -> &'static [Section] {
-        match self.scope {
-            Scope::Global => global_sections(),
-            Scope::Workspace => crate::settings_schema::workspace_sections(),
-        }
+        self.scope.sections()
     }
 
     /// M10: shows `scope`'s pages from their top.
@@ -679,13 +778,14 @@ impl SettingsView {
         self.selected = TreeRow::Section(0);
         self.collapsed.clear();
         self.content_scroll.set_offset(point(px(0.), px(0.)));
-        self.scroll_seen = 0.;
+        self.tree_scroll.set_offset(point(px(0.), px(0.)));
+        self.scroll_seen = Some(0.);
         self.tui_seen = 0;
         self.page_section = Some(0);
         self.tui_scroll.reset();
         self.tui_tree_scroll.reset();
         // The query stays (lane C) and picks its first group there too.
-        if !self.query.trim().is_empty() {
+        if !self.query.is_empty() {
             self.select_first_match(cx);
         }
         cx.notify();
@@ -701,7 +801,7 @@ impl SettingsView {
             [row, ..] => *row,
             [] => TreeRow::Section(0),
         };
-        if self.query.trim().is_empty() {
+        if self.query.is_empty() {
             self.selected = TreeRow::Section(0);
         } else {
             self.selected = first;
@@ -709,7 +809,7 @@ impl SettingsView {
         self.dropdown = None;
         self.content_scroll.set_offset(point(px(0.), px(0.)));
         self.tree_scroll.set_offset(point(px(0.), px(0.)));
-        self.scroll_seen = 0.;
+        self.scroll_seen = Some(0.);
         self.tui_seen = 0;
         self.page_section = Some(self.selected.section());
         self.tui_scroll.reset();
@@ -736,9 +836,19 @@ impl SettingsView {
         self.toolchains.as_ref().map(|f| f(cx)).unwrap_or_default()
     }
 
+    fn terminal_profiles(&self, cx: &App) -> Vec<crate::terminal::profiles::Entry> {
+        let found = self.shells.get_or_init(weep_terminal::Profile::discover);
+        crate::terminal::profiles::entries(&cx.global::<AppSettings>().settings, found)
+    }
+
     /// A key's value in the scope shown: the workspace's own, else what
     /// applies there (the user's, else the default).
     fn value_of(&self, item: &Item, cx: &App) -> Value {
+        if matches!(item.kind, Kind::TerminalProfile) {
+            if let Some(selected) = self.terminal_profiles(cx).iter().find(|row| row.selected) {
+                return Value::String(selected.key().into());
+            }
+        }
         match self.scope {
             Scope::Global => current(item, cx),
             Scope::Workspace => settings::workspace_value(cx, &self.root, item.key)
@@ -928,14 +1038,21 @@ impl SettingsView {
             .when(self.reset_shown(key), |d| {
                 d.child(icon("weep/reset", m.icon_size, theme.icon_primary))
             });
-        let button = crate::focus_cycle::stop(button, &handle, move |window, cx| {
-            press.update(cx, |this, cx| this.reset_by_key(item, window, cx))
-        });
+        let button = crate::focus_cycle::stop_with_margin(
+            button,
+            &handle,
+            px(m.focus_outline + m.settings_check_wrap_pad),
+            move |window, cx| press.update(cx, |this, cx| this.reset_by_key(item, window, cx)),
+        );
         // Placed by a wrapper: the ring makes the button itself relative.
         Some(
             div()
                 .absolute()
-                .left(px(-(m.settings_reset_gap + m.settings_reset_box)))
+                .left(px(if self.list_shown {
+                    -(m.settings_reset_gap + m.settings_reset_box)
+                } else {
+                    (m.settings_card_pad_x - m.settings_reset_box) / 2.
+                }))
                 .top(px((line - m.settings_reset_box) / 2.))
                 .size(px(m.settings_reset_box))
                 .child(crate::focus_cycle::ring(
@@ -979,8 +1096,6 @@ impl SettingsView {
         }
     }
 
-    /// Whether `item` of `group` in `section` shows: present, and the query
-    /// found in its label or in its group's or section's title (`found`).
     fn matches(&self, section: &Section, group: &Group, item: &Item) -> bool {
         if let Kind::Toolchain(kind) = item.kind {
             // A kind's row only while a file of it is in the workspace.
@@ -996,7 +1111,7 @@ impl SettingsView {
         if crate::pack::is_lookups_key(item.key) && !self.lookups_present.contains(&item.key) {
             return false;
         }
-        found(&self.query, section.title, group.title, item.label)
+        self.query.matches(section.title, group.title, item)
     }
 
     fn count_in(&self, section: &Section, group: &Group) -> usize {
@@ -1020,11 +1135,8 @@ impl SettingsView {
 
     /// The rows a scope shows for the query (the count on its chip).
     fn scope_count(&self, scope: Scope) -> usize {
-        let sections = match scope {
-            Scope::Global => global_sections(),
-            Scope::Workspace => crate::settings_schema::workspace_sections(),
-        };
-        sections
+        scope
+            .sections()
             .iter()
             .flat_map(|s| s.groups.iter().map(move |g| (s, g)))
             .map(|(s, g)| self.count_in(s, g))
@@ -1033,36 +1145,6 @@ impl SettingsView {
 
     fn total_count(&self) -> usize {
         self.scope_count(self.scope)
-    }
-
-    /// An item's height in its card, a description taken as one line
-    /// (what the page lays out replaces it, `anchors`): a row; a check
-    /// box's description `SETTINGS_CHECK_DESCRIPTION_TOP` under its label's
-    /// line and `SETTINGS_CHECK_DESCRIPTION_BOTTOM` over the next row (at
-    /// the card's end, `card_end`); another control's description under
-    /// its row; a sub-heading's line over it.
-    fn item_height(item: &Item, m: &Metrics) -> f32 {
-        let heading = if item.heading.is_some() {
-            m.settings_heading_height
-        } else {
-            0.
-        };
-        let body = match (item.description, item.kind) {
-            (None, _) => m.settings_row,
-            (Some(_), Kind::Checkbox) => {
-                (m.settings_row + m.settings_label_line) / 2.
-                    + m.settings_check_description_top
-                    + m.settings_description_line
-                    + m.settings_check_description_bottom
-            }
-            (Some(_), _) => {
-                m.settings_row
-                    + m.settings_row_description_top
-                    + m.settings_description_line
-                    + m.settings_row_description_bottom
-            }
-        };
-        heading + body
     }
 
     /// The card's padding under its last row: less after a check box's
@@ -1085,98 +1167,54 @@ impl SettingsView {
             }
     }
 
-    /// Where a listed row's part of the page starts: a section's block, a
-    /// group's title. As the page was laid out in the last frame, else as
-    /// counted from the metrics.
-    fn start_of(&self, row: TreeRow, m: &Metrics) -> f32 {
-        if let Some(y) = self.anchors.borrow().get(&row) {
-            return *y;
-        }
-        let mut y = m.settings_content_top;
-        let gap = self.card_gap(m);
-        for (s, section) in self.sections().iter().enumerate() {
-            if self.section_count(s) == 0 {
-                continue;
-            }
-            if row == TreeRow::Section(s) {
-                return y;
-            }
-            y += m.settings_title_top + m.settings_title_line + m.settings_title_gap;
-            y += m.settings_card_pad;
-            let mut first = true;
-            for (g, group) in section.groups.iter().enumerate() {
-                if self.group_count(s, g) == 0 {
-                    continue;
-                }
-                if group.title.is_some() {
-                    if first {
-                        first = false;
-                    } else {
-                        y += m.settings_group_spacer;
-                    }
-                    if row == TreeRow::Group(s, g) {
-                        return y + m.settings_group_top;
-                    }
-                    y += m.settings_group_top + m.settings_group_title_line + m.settings_group_gap;
-                }
-                for item in group
-                    .items
-                    .iter()
-                    .filter(|i| self.matches(section, group, i))
-                {
-                    y += Self::item_height(item, m);
-                }
-            }
-            y += self.card_end(section, m) + gap;
-        }
-        y
-    }
-
     /// The gap under a card: less while searching (Fleet: 65 from a card's
     /// bottom to the next card's top, 55 in a search's results).
     fn card_gap(&self, m: &Metrics) -> f32 {
-        if self.query.trim().is_empty() {
+        if self.query.is_empty() {
             m.settings_card_gap
         } else {
             m.settings_card_gap_search
         }
     }
 
-    /// Where the page scrolls to for a listed row: a section from its
-    /// block's top, the first one too (Fleet's General title 222.5 in the
-    /// window after a click on it, the polish pass), a group with its title
-    /// `SETTINGS_GROUP_SCROLL_LEAD` under the view's top (Fleet's group
-    /// title ink 26 under the separator).
-    fn offset_of(&self, row: TreeRow, m: &Metrics) -> f32 {
-        match row {
-            TreeRow::Section(_) => self.start_of(row, m),
-            TreeRow::Group(..) => (self.start_of(row, m) - m.settings_group_scroll_lead).max(0.),
+    fn clear_search(&mut self, cx: &mut Context<Self>) {
+        if !self.search.read(cx).text().is_empty() {
+            self.search.update(cx, |input, cx| input.set_text("", cx));
+            self.query = SettingsQuery::default();
+            self.select_first_match(cx);
         }
     }
 
-    /// Scrolls to the group titled `title` (`terminal/select-default-profile`
-    /// lands on Tools > Terminal).
     pub fn show_group(&mut self, title: &str, cx: &mut Context<Self>) {
-        for (s, section) in self.sections().iter().enumerate() {
-            for (g, group) in section.groups.iter().enumerate() {
-                if group.title == Some(title) {
-                    self.collapsed.remove(&s);
-                    self.select(TreeRow::Group(s, g), cx);
-                    return;
-                }
-            }
+        if let Some((scope, row)) = self.scope.group(title) {
+            self.set_scope(scope, cx);
+            self.clear_search(cx);
+            self.collapsed.remove(&row.section());
+            self.select(row, cx);
+            self.reveal_tree_cursor();
         }
     }
 
-    /// Selects the section titled `title` in the page list without
-    /// scrolling the page: Fleet's gear row "Configure Workspace..."
-    /// selects Toolchains and leaves the page at General's top (lane C's
-    /// probe, 2026-12-18).
-    pub fn mark_section(&mut self, title: &str, cx: &mut Context<Self>) {
+    pub fn select_terminal_profile(&mut self, cx: &mut Context<Self>) -> FocusHandle {
+        let item = &crate::settings_schema::TERMINAL_PROFILE;
+        self.set_scope(Scope::Global, cx);
+        self.search
+            .update(cx, |input, cx| input.set_text_at_end(item.label, cx));
+        self.query = SettingsQuery::new(item.label);
+        self.select_first_match(cx);
+        self.collapsed.remove(&self.selected.section());
+        let handle = self.control_stop(item.key, cx);
+        crate::focus_cycle::request_reveal(&handle);
+        self.toggle_dropdown(item, cx);
+        handle
+    }
+
+    pub fn show_section(&mut self, title: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.sections().iter().position(|s| s.title == title) {
+            self.clear_search(cx);
             self.collapsed.remove(&s);
-            self.selected = TreeRow::Section(s);
-            cx.notify();
+            self.select(TreeRow::Section(s), cx);
+            self.reveal_tree_cursor();
         }
     }
 
@@ -1194,7 +1232,6 @@ impl SettingsView {
         // A collapsed section clicked stays so until the page is scrolled:
         // the first scroll from here counts as coming into it.
         self.page_section = None;
-        let m = *cx.global::<Metrics>();
         if Skin::current(cx) == Skin::Tui {
             // The page's top row becomes the section's title or the group's
             // heading (`render_tui_content` keeps it inside the page).
@@ -1217,14 +1254,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let mut y = self.offset_of(row, &m);
-        // The same in pixels, once the page has been laid out.
-        let max = f32::from(self.content_scroll.max_offset().y);
-        if max > 0. {
-            y = y.min(max);
-        }
-        self.content_scroll.set_offset(point(px(0.), px(-y)));
-        self.scroll_seen = y;
+        self.scroll_seen = None;
         cx.notify();
     }
 
@@ -1232,6 +1262,17 @@ impl SettingsView {
     /// match and, unless it is collapsed, its titled groups with one.
     fn tree_rows(&self) -> Vec<TreeRow> {
         self.rows(true)
+    }
+
+    fn tree_cursor(&self) -> Option<usize> {
+        let selected = self.selected.visible(&self.collapsed);
+        self.tree_rows().iter().position(|row| *row == selected)
+    }
+
+    fn reveal_tree_cursor(&self) {
+        if let Some(ix) = self.tree_cursor() {
+            self.tree_scroll.scroll_to_item(ix);
+        }
     }
 
     /// The same with `folded` false: the collapsed sections' groups too.
@@ -1274,15 +1315,27 @@ impl SettingsView {
     /// "Font", never "Editor", scrolling into the Editor section.
     fn follow_scroll(&mut self, m: &Metrics) {
         let y = -f32::from(self.content_scroll.offset().y);
-        if (y - self.scroll_seen).abs() < 0.5 {
+        let anchors = self.anchors.borrow();
+        let Some(seen) = self.scroll_seen else {
+            if anchors.is_empty() {
+                return;
+            }
+            let max = f32::from(self.content_scroll.max_offset().y);
+            let top = selection_top(&anchors, self.selected, m.settings_group_scroll_lead, max);
+            self.content_scroll.set_offset(point(px(0.), px(-top)));
+            self.scroll_seen = Some(top);
+            return;
+        };
+        if (y - seen).abs() < 0.5 {
             return;
         }
-        self.scroll_seen = y;
-        let starts: Vec<(TreeRow, f32)> = self
+        self.scroll_seen = Some(y);
+        let starts: Vec<_> = self
             .rows(false)
             .into_iter()
-            .map(|row| (row, self.start_of(row, m)))
+            .filter_map(|row| Some((row, *anchors.get(&row)?)))
             .collect();
+        drop(anchors);
         let view = f32::from(self.content_scroll.bounds().size.height);
         let max = f32::from(self.content_scroll.max_offset().y);
         let at = probe(y, max, view).max(y + view * crate::theme::metrics::SETTINGS_FOLLOW_AT);
@@ -1301,9 +1354,7 @@ impl SettingsView {
         let row = self.enter(row);
         if row != self.selected {
             self.selected = row;
-            if let Some(ix) = self.tree_rows().iter().position(|r| *r == row) {
-                self.tree_scroll.scroll_to_item(ix);
-            }
+            self.reveal_tree_cursor();
         }
     }
 
@@ -1492,7 +1543,7 @@ impl SettingsView {
                 );
                 Some(out)
             }
-            Kind::TerminalProfile => Some(profile_choices(cx)),
+            Kind::TerminalProfile => Some(profile_choices(self.terminal_profiles(cx))),
             _ => None,
         }
     }
@@ -1525,7 +1576,9 @@ impl SettingsView {
         cx: &App,
     ) -> gpui::AnyElement {
         if let Kind::Dropdown(options) = item.kind {
-            return SharedString::from(option_label(options, value)).into_any_element();
+            return crate::label::fitted(option_label(options, value))
+                .vanishing()
+                .into_any_element();
         }
         let found = self
             .choices(item, cx)
@@ -1541,7 +1594,9 @@ impl SettingsView {
                 _ => None,
             });
         match found {
-            Some((label, None, false)) => label.into_any_element(),
+            Some((label, None, false)) => {
+                crate::label::fitted(label).vanishing().into_any_element()
+            }
             Some((label, detail, system)) => choice_parts(
                 div()
                     .w_full()
@@ -1564,14 +1619,14 @@ impl SettingsView {
             self.dropdown = None;
         } else {
             self.dropdown = Some(item.key);
+            if matches!(item.kind, Kind::TerminalProfile) {
+                self.shells.take();
+            }
             let value = self.value_of(item, cx);
             let choices = self.choices(item, cx).unwrap_or_default();
-            self.highlight = choices
-                .iter()
-                .position(|c| matches!(c, Choice::Value { json, .. } if values_equal(json, &value)))
-                .or_else(|| step_choice(&choices, None, true));
+            self.highlight = initial_choice(&choices, &value);
             self.options_scroll.set_offset(point(px(0.), px(0.)));
-            self.reveal_highlight(choices.len(), cx);
+            self.reveal_highlight(cx);
         }
         cx.notify();
     }
@@ -1586,7 +1641,7 @@ impl SettingsView {
         }
         let choices = self.choices(item, cx).unwrap_or_default();
         self.highlight = step_choice(&choices, self.highlight, forward).or(self.highlight);
-        self.reveal_highlight(choices.len(), cx);
+        self.reveal_highlight(cx);
         cx.notify();
     }
 
@@ -1597,32 +1652,19 @@ impl SettingsView {
         }
         let choices = self.choices(item, cx).unwrap_or_default();
         self.highlight = step_choice(&choices, None, !last);
-        self.reveal_highlight(choices.len(), cx);
+        self.reveal_highlight(cx);
         cx.notify();
     }
 
-    /// Scrolls a long list (fonts) so the highlighted row shows.
-    fn reveal_highlight(&mut self, len: usize, cx: &App) {
+    /// Each choice, including a separator, is one child. Scroll after layout:
+    /// a short window can leave room for fewer than seven rows.
+    fn reveal_highlight(&self, cx: &App) {
         let Some(at) = self.highlight else {
             return;
         };
-        if Skin::current(cx) == Skin::Tui {
-            return;
+        if Skin::current(cx) != Skin::Tui {
+            self.options_scroll.scroll_to_item(at);
         }
-        let m = cx.global::<Metrics>();
-        let pitch = m.settings_option_wash + m.settings_option_gap;
-        let top = at as f32 * pitch;
-        let shown = len.min(SETTINGS_OPTIONS_ROWS) as f32 * pitch - m.settings_option_gap;
-        let y = -f32::from(self.options_scroll.offset().y);
-        let y = if top < y {
-            top
-        } else if top + m.settings_option_wash > y + shown {
-            top + m.settings_option_wash - shown
-        } else {
-            y
-        };
-        self.options_scroll
-            .set_offset(point(px(0.), px(-y.max(0.))));
     }
 
     /// Enter, Space or a click on an open list's row: its value written,
@@ -1677,7 +1719,7 @@ impl SettingsView {
             let open = !self.collapsed.contains(&s);
             // A section's own count only while its groups do not show theirs.
             let groups_shown = titled && open;
-            let searching = !self.query.trim().is_empty();
+            let searching = !self.query.is_empty();
             rows.push(self.tree_row(
                 TreeRow::Section(s),
                 section.title,
@@ -1721,14 +1763,15 @@ impl SettingsView {
                 .text_color(theme.link)
                 .cursor_pointer()
                 .on_click(self.edit_link(None, cx))
+                .min_w_0()
+                .truncate()
                 .child("Edit in settings.json"),
             &self.tree_link_focus,
             move |window, cx| press.update(cx, |this, cx| this.open_file(None, window, cx)),
         );
         div()
             .id("settings-tree")
-            .w(px(m.settings_tree_width))
-            .flex_shrink_0()
+            .w_full()
             .h_full()
             .pt(px(m.settings_tree_top))
             .overflow_y_scroll()
@@ -1742,7 +1785,7 @@ impl SettingsView {
                     .pl(px(m.settings_tree_link_pad))
                     .flex_shrink_0()
                     .flex()
-                    .child(link_ring(link, link_focused, theme, m)),
+                    .child(link_ring(link, link_focused, theme, m).min_w_0()),
             )
     }
 
@@ -1760,7 +1803,7 @@ impl SettingsView {
         m: &Metrics,
         entity: &Entity<SettingsView>,
     ) -> gpui::AnyElement {
-        let selected = self.selected == row;
+        let selected = self.selected.visible(&self.collapsed) == row;
         let entity = entity.clone();
         let toggle = entity.clone();
         let id = match row {
@@ -1772,11 +1815,11 @@ impl SettingsView {
         div()
             .h(px(m.settings_tree_row))
             .flex_shrink_0()
-            .py(px((m.settings_tree_row - m.settings_tree_wash) / 2.))
+            .pt(px((m.settings_tree_row - m.settings_tree_wash) / 2.))
             .child(
                 div()
                     .id(id)
-                    .h_full()
+                    .h(px(m.settings_tree_wash))
                     .relative()
                     .pl(px(
                         m.settings_tree_pad_x + depth as f32 * m.settings_tree_indent
@@ -1826,13 +1869,19 @@ impl SettingsView {
                                         "expui/general/chevronRight"
                                     },
                                     m.icon_size,
-                                    theme.icon_secondary,
+                                    theme.icon_primary,
                                 )),
                         )
                     })
-                    .child(label)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(crate::label::fitted(label)),
+                    )
                     .children(count.map(|n| {
                         div()
+                            .flex_shrink_0()
                             .text_color(theme.text_secondary)
                             .child(SharedString::from(n.to_string()))
                     })),
@@ -1844,8 +1893,8 @@ impl SettingsView {
     /// (the text keeps its colour, lane C).
     fn highlighted(&self, text: &str, theme: &Theme) -> StyledText {
         let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
-        if !self.query.trim().is_empty() {
-            for range in search_match(&self.query, text).unwrap_or_default() {
+        if !self.query.is_empty() {
+            for range in self.query.ranges(text).unwrap_or_default() {
                 highlights.push((
                     range,
                     HighlightStyle {
@@ -1872,6 +1921,7 @@ impl SettingsView {
     fn render_item(
         &mut self,
         item: &'static Item,
+        stacked: bool,
         theme: &Theme,
         m: &Metrics,
         cx: &mut Context<Self>,
@@ -1882,7 +1932,16 @@ impl SettingsView {
         if !enabled && self.dropdown == Some(item.key) {
             self.dropdown = None;
         }
-        let indent = if item.indent { m.settings_indent } else { 0. };
+        let indent = if item.indent && !stacked {
+            m.settings_indent
+        } else {
+            0.
+        };
+        let end = if stacked && item.key != "keymap" {
+            m.settings_card_pad_x
+        } else {
+            m.settings_card_pad_right
+        };
         // The modified bar and the reset button: on the sub-heading's line
         // when the row has one (Fleet's "ESLint"), else on the row's.
         let mark_line = if item.heading.is_some() {
@@ -1935,7 +1994,7 @@ impl SettingsView {
             .children(mark)
             .children(reset)
             .pl(px(m.settings_card_pad_x + indent))
-            .pr(px(m.settings_card_pad_right))
+            .pr(px(end))
             .into_any_element()
         } else {
             let control = self.render_control(item, &value, enabled, theme, m, cx);
@@ -1951,9 +2010,10 @@ impl SettingsView {
                 0.
             };
             let row = div()
-                .h(px(m.settings_row))
+                .when(stacked, |d| d.py(px(m.settings_check_wrap_pad)))
+                .when(!stacked, |d| d.h(px(m.settings_row)))
                 .pl(px(m.settings_card_pad_x + indent))
-                .pr(px(m.settings_card_pad_right))
+                .pr(px(end))
                 .flex_shrink_0()
                 .relative()
                 .children(mark)
@@ -1961,30 +2021,37 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .child(
-                    // The reset button's hover zone: the label and the
-                    // control at the control's height, as Fleet's (not the
-                    // card's padding at either side).
                     div()
                         .id(ElementId::Name(format!("settings-zone-{key}").into()))
                         .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
                         .flex_1()
                         .min_w_0()
-                        .h(px(m.settings_control_height))
                         .flex()
-                        .items_center()
+                        .when(stacked, |d| d.flex_col().gap(px(m.settings_control_pad_x)))
+                        .when(!stacked, |d| d.items_center())
                         .child(
                             div()
-                                .relative()
-                                .top(px(-raise))
-                                .min_w(px(m.settings_label_width - indent))
-                                .flex_shrink_0()
-                                .pr(px(m.settings_label_gap))
-                                .whitespace_nowrap()
+                                .when(!stacked, |d| {
+                                    d.relative()
+                                        .top(px(-raise))
+                                        .min_w(px(m.settings_label_width - indent))
+                                        .pr(px(m.settings_label_gap))
+                                        .truncate()
+                                })
                                 .line_height(px(m.settings_label_line))
                                 .text_color(theme.text_primary)
                                 .child(label),
                         )
-                        .child(control),
+                        .child(
+                            div()
+                                .when(!stacked, |d| {
+                                    d.flex_1().min_w(px(m.settings_control_min_width()))
+                                })
+                                .h(px(m.settings_control_height))
+                                .flex()
+                                .items_center()
+                                .child(control),
+                        ),
                 )
                 .when(keymap, |d| {
                     // Fleet's pencil after the keymap: `edit-keymap-file`.
@@ -2016,7 +2083,7 @@ impl SettingsView {
                     d.mt(px(m.settings_row_description_top))
                         .mb(px(m.settings_row_description_bottom))
                         .pl(px(m.settings_card_pad_x + indent))
-                        .pr(px(m.settings_card_pad_right))
+                        .pr(px(end))
                 }))
                 .into_any_element()
         };
@@ -2050,35 +2117,15 @@ impl SettingsView {
         let on = value.as_bool().unwrap_or(false);
         let key = item.key;
         let pad = (m.settings_row - m.settings_label_line) / 2.;
-        let tick = if enabled {
-            theme.checkbox_icon
-        } else {
-            theme.checkbox_icon_disabled
-        };
-        let check = div()
-            .size(px(m.settings_checkbox))
-            .relative()
-            .top(px(-m.settings_checkbox_lift))
-            .flex_shrink_0()
-            .rounded(px(m.settings_checkbox_radius))
-            .flex()
-            .items_center()
-            .justify_center()
-            .map(|d| match (on, enabled) {
-                (true, true) => d.bg(theme.checkbox_on_bg),
-                (true, false) => d.bg(theme.checkbox_on_bg_disabled),
-                (false, true) => d
-                    .bg(theme.checkbox_off_bg)
-                    .border_1()
-                    .border_color(theme.checkbox_off_border),
-                (false, false) => d
-                    .border_1()
-                    .border_color(theme.checkbox_off_border_disabled),
-            })
-            // The tick as the dialog's check box draws it (`dialog::check_box`).
-            .when(on, |d| {
-                d.child(icon("weep/check", m.settings_checkbox - 2. * m.zoom, tick))
-            });
+        let check = crate::focus_cycle::check_ring(
+            crate::checkbox::square(on.into(), enabled, theme, m),
+            enabled && self.focused_control == Some(key),
+            on,
+            theme,
+            m,
+        )
+        .relative()
+        .top(px(-m.settings_checkbox_lift));
         let line = div()
             .flex()
             .items_start()
@@ -2105,7 +2152,7 @@ impl SettingsView {
         let line: gpui::AnyElement = if enabled {
             let handle = self.control_stop(key, cx);
             let (toggle, press) = (cx.entity(), cx.entity());
-            crate::focus_cycle::stop(
+            crate::focus_cycle::stop_with_margin(
                 line.id(ElementId::Name(format!("settings-check-{key}").into()))
                     .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
                     .cursor_pointer()
@@ -2113,6 +2160,7 @@ impl SettingsView {
                         toggle.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx))
                     }),
                 &handle,
+                px(m.focus_outline + m.settings_check_wrap_pad),
                 move |_, cx| press.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx)),
             )
             .into_any_element()
@@ -2124,7 +2172,7 @@ impl SettingsView {
             Some(d) => row.pt(px(pad)).child(line).child(
                 d.mt(px(m.settings_check_description_top))
                     .mb(px(m.settings_check_description_bottom))
-                    .pl(px(m.settings_checkbox + m.settings_checkbox_gap)),
+                    .pl(px(m.checkbox + m.settings_checkbox_gap)),
             ),
             None => row
                 .min_h(px(m.settings_row))
@@ -2147,6 +2195,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let key = item.key;
+        let margin = px(m.control_border + m.focus_outline + m.settings_control_pad_x);
         match item.kind {
             Kind::Dropdown(_) | Kind::Font { .. } | Kind::TerminalProfile => {
                 let text = self.choice_content(item, value, theme, m, cx);
@@ -2172,7 +2221,9 @@ impl SettingsView {
                     e,
                 );
                 let page = self.focus_handle.clone();
+                let hovered = theme.dropdown_border_hovered;
                 let control = dropdown_box(text, open, focused, theme, m)
+                    .when(!focused, |d| d.hover(move |s| s.border_color(hovered)))
                     .id(ElementId::Name(format!("settings-drop-{key}").into()))
                     .cursor_pointer()
                     .children(list)
@@ -2190,7 +2241,7 @@ impl SettingsView {
                 // Enter and Space open the list and write its highlighted
                 // row; Up and Down move the highlight; Escape shuts it and
                 // the control keeps the focus (lane D).
-                crate::focus_cycle::stop(control, &handle, move |window, cx| {
+                crate::focus_cycle::stop_with_margin(control, &handle, margin, move |window, cx| {
                     press.update(cx, |this, cx| this.press_dropdown(item, window, cx))
                 })
                 .key_context(crate::list::context(crate::focus_cycle::STOP))
@@ -2258,13 +2309,17 @@ impl SettingsView {
                     (false, true) => (theme.input_focus_border, theme.input_focus_outline),
                     (false, false) => (theme.input_border, theme.input_focus_outline),
                 };
+                let hovered = theme.input_border_hovered;
                 field_box(theme, m)
                     .border_color(border)
-                    .child(crate::focus_cycle::reveal(&handle))
+                    .when(!focused && error.is_none(), |d| {
+                        d.hover(move |s| s.border_color(hovered))
+                    })
+                    .child(crate::focus_cycle::reveal_with_margin(&handle, margin))
                     .child(div().flex_1().min_w_0().h_full().child(input))
                     .when(focused, |d| {
                         d.child(crate::dialog::focus_ring(
-                            px(1.),
+                            px(m.control_border),
                             m.focus_outline,
                             m.button_radius,
                             outline,
@@ -2275,8 +2330,9 @@ impl SettingsView {
                         deferred(
                             div()
                                 .absolute()
-                                .left(px(-1.))
-                                .top(px(m.settings_control_height - 1. + m.settings_error_tag_gap))
+                                .left(px(-m.control_border))
+                                .top(px(m.settings_control_height - m.control_border
+                                    + m.settings_error_tag_gap))
                                 .h(px(m.settings_error_tag))
                                 .px(px(m.tooltip_pad_x))
                                 .flex()
@@ -2299,6 +2355,8 @@ impl SettingsView {
             }
             Kind::Link => div()
                 .id(ElementId::Name(format!("settings-link-{key}").into()))
+                .min_w_0()
+                .truncate()
                 .text_color(theme.link)
                 .cursor_pointer()
                 .on_click(self.edit_link(Some(key), cx))
@@ -2326,6 +2384,7 @@ impl SettingsView {
 
     fn render_content(
         &mut self,
+        stacked: bool,
         theme: &Theme,
         m: &Metrics,
         cx: &mut Context<Self>,
@@ -2335,6 +2394,7 @@ impl SettingsView {
         let origin = Rc::new(std::cell::Cell::new(0f32));
         self.anchors.borrow_mut().clear();
         let (anchors, scroll) = (self.anchors.clone(), self.content_scroll.clone());
+        let awaiting_layout = self.scroll_seen.is_none().then(|| cx.entity_id());
         let anchor = |row: TreeRow| {
             let (anchors, origin, scroll) = (anchors.clone(), origin.clone(), scroll.clone());
             gpui::canvas(
@@ -2391,7 +2451,7 @@ impl SettingsView {
                 }
                 for item in group.items.iter() {
                     if self.matches(section, group, item) {
-                        card.push(self.render_item(item, theme, m, cx));
+                        card.push(self.render_item(item, stacked, theme, m, cx));
                     }
                 }
             }
@@ -2439,36 +2499,44 @@ impl SettingsView {
         } else {
             0.
         };
-        // The page starts on the separator's line, 1 px over the row, so a
+        // The page starts at the top of the separator so a
         // card scrolled up shows through the translucent line, as Fleet's
         // (`#414245` over a card, `#363739` over the page, the polish pass);
         // the page's coordinates still start under the line.
         let page_top = {
             let origin = origin.clone();
             gpui::canvas(
-                move |b, _, _| origin.set(f32::from(b.top())),
+                move |b, _, cx| {
+                    origin.set(f32::from(b.top()));
+                    if let Some(id) = awaiting_layout {
+                        cx.notify(id);
+                    }
+                },
                 |_, _, _, _| {},
             )
             .absolute()
-            .top(px(1.))
+            .top(px(m.control_border))
             .left_0()
             .size_0()
         };
         div()
             .flex_1()
             .min_w_0()
+            .when(self.list_shown, |d| {
+                d.min_w(px(m.settings_page_min_width() + gutter))
+            })
             .h_full()
             .relative()
             .child(page_top)
             .child(crate::focus_cycle::scrolls(&self.content_scroll))
             .ml(px(-gutter))
-            .mt(px(-1.))
+            .mt(px(-m.control_border))
             .child(
                 div()
                     .id("settings-content")
                     .size_full()
                     .pl(px(gutter))
-                    .pt(px(m.settings_content_top + 1.))
+                    .pt(px(m.settings_content_top + m.control_border))
                     .overflow_y_scroll()
                     .track_scroll(&self.content_scroll)
                     .flex()
@@ -2537,15 +2605,15 @@ impl SettingsView {
             })
             .h(px(m.settings_scope_height))
             .min_w_0()
-            // M10: in a narrow pane the workspace's name is cut, "Global"
-            // and "Plugins" stay whole (`fixes/f02.png`).
             .when(scope == Scope::Global, |d| d.flex_shrink_0())
-            .pl(px(m.settings_scope_pad_x))
-            .pr(px(m.settings_scope_pad_end))
+            .when(scope == Scope::Workspace, |d| {
+                d.tooltip(crate::tooltip::Tooltip::text(label.clone()))
+            })
+            .px(px(m.settings_scope_pad_x))
             .flex()
             .items_center()
             .rounded(px(m.button_radius))
-            .border_1()
+            .border(px(m.control_border))
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
@@ -2554,7 +2622,6 @@ impl SettingsView {
                     d.border_color(theme.tab_border_selected_focused)
                         .bg(theme.tab_bg_selected_focused)
                         .text_color(theme.tab_text_selected)
-                        .font_weight(FontWeight::SEMIBOLD)
                 } else {
                     d.border_color(gpui::transparent_black())
                         .text_color(theme.text_primary)
@@ -2565,13 +2632,7 @@ impl SettingsView {
             // ring and caret through a click on a chip.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.set_scope(scope, cx)))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(label),
-            )
+            .child(crate::tool_tab::scope_label(label, shown, m))
             .children(count.map(|n| {
                 div()
                     .ml(px(m.settings_badge_gap))
@@ -2622,11 +2683,7 @@ impl SettingsView {
         self.page(-1., cx);
     }
 
-    /// The open dropdown's list, hung under its control: the control's
-    /// width, its top on the control's bottom edge, 7 rows at most and
-    /// scrolling past them, the highlighted row in `listItem.background
-    /// .focused` (lane D). A shell's row has its path after its name and
-    /// "System" at the end for the system's.
+    /// Up to seven rows. A narrow field can open a wider list.
     fn render_options(
         &self,
         item: &'static Item,
@@ -2692,11 +2749,10 @@ impl SettingsView {
             })
             .collect();
         // The frame, its pads and the rows that show.
-        let border = self.hairline;
-        let height = 2. * border + 2. * m.settings_options_pad + height;
+        let height = 2. * POPUP_BORDER + 2. * m.settings_options_pad + height;
         let gap = px(m.settings_options_gap);
         let control_height = px(m.settings_control_height);
-        let margin = px(m.island_margin);
+        let control_width = px(m.settings_control_width);
         let trigger = Rc::new(std::cell::Cell::new(Bounds::default()));
         let outside = trigger.clone();
         let list = crate::menu_placement::overlay(
@@ -2707,7 +2763,7 @@ impl SettingsView {
                 .py(px(m.settings_options_pad))
                 .px(px(m.settings_options_pad_x))
                 .rounded(px(m.popup_radius))
-                .map(|d| crate::theme::with_border(d, px(border)))
+                .map(|d| crate::theme::with_border(d, px(POPUP_BORDER)))
                 .border_color(theme.popup_border)
                 .bg(theme.popup_bg)
                 .shadow(vec![BoxShadow {
@@ -2741,97 +2797,32 @@ impl SettingsView {
             // `slot` is where the list hangs when it opens downwards; the
             // control is the row above it. With no room under it for the
             // list, the list opens above the control.
-            move |slot, viewport| {
+            move |slot, viewport, natural_width| {
                 let above = Bounds::new(
                     point(slot.left(), slot.top() - gap - control_height),
                     gpui::size(slot.size.width, control_height),
                 );
                 trigger.set(above);
-                crate::menu_placement::dropdown(
-                    above,
-                    gpui::size(slot.size.width, px(height)),
-                    crate::menu_placement::inside(viewport.size, margin),
-                    gap,
-                )
+                let mut width = slot.size.width;
+                if width < control_width {
+                    width = width.max(natural_width().min(control_width));
+                }
+                crate::menu_placement::dropdown(above, gpui::size(width, px(height)), viewport, gap)
             },
         );
         // The slot the list hangs from: as wide as the control and the
         // overhang on both sides, under the control and the gap; the
-        // control's border box is its parent's padding box less 1.
+        // absolute positions start inside the control's border.
         div()
             .absolute()
-            .left(px(-1. - m.settings_options_overhang))
-            .right(px(-1. - m.settings_options_overhang))
-            .top(px(m.settings_control_height - 1. + m.settings_options_gap))
+            .left(px(-m.control_border - m.settings_options_overhang))
+            .right(px(-m.control_border - m.settings_options_overhang))
+            .top(px(
+                m.settings_control_height - m.control_border + m.settings_options_gap
+            ))
             .h(px(0.))
             .child(list)
     }
-}
-
-/// A dropdown's box: `text` cut with an ellipsis
-/// `SETTINGS_DROPDOWN_PAD_X` in from its border, the chevron (up while
-/// `open`) 12 before its end, `dropdown.*` colours, and while `focused`
-/// Fleet's ring: the border in `dropdown.focusBorder` and 2 px of
-/// `dropdown.focusOutline` outside it (lane D).
-fn dropdown_box(
-    text: impl IntoElement,
-    open: bool,
-    focused: bool,
-    theme: &Theme,
-    m: &Metrics,
-) -> gpui::Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .relative()
-        .h(px(m.settings_control_height))
-        .pl(px(m.settings_dropdown_pad_x))
-        .pr(px(m.settings_chevron_right))
-        .flex()
-        .items_center()
-        .rounded(px(m.button_radius))
-        .border_1()
-        .border_color(if focused {
-            theme.dropdown_focus_border
-        } else {
-            theme.dropdown_border
-        })
-        .bg(theme.dropdown_bg)
-        .text_color(theme.dropdown_text)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(text),
-        )
-        .child(
-            div()
-                .size(px(m.settings_chevron_box))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(
-                    if open {
-                        "expui/general/chevronUp"
-                    } else {
-                        "expui/general/chevronDown"
-                    },
-                    m.settings_chevron_box,
-                    theme.icon_primary,
-                )),
-        )
-        .when(focused, |d| {
-            d.child(crate::dialog::focus_ring(
-                px(1.),
-                m.focus_outline,
-                m.button_radius,
-                theme.dropdown_focus_outline,
-            ))
-        })
 }
 
 /// A choice's parts in a row of the list or in the closed control: its
@@ -2846,7 +2837,9 @@ fn choice_parts<E: ParentElement + FluentBuilder>(
 ) -> E {
     row.child(
         div()
-            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
             .when(detail.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD))
             .child(label),
     )
@@ -2880,18 +2873,13 @@ fn field_box(theme: &Theme, m: &Metrics) -> gpui::Div {
         .flex()
         .items_center()
         .rounded(px(m.button_radius))
-        .border_1()
+        .map(|d| crate::theme::with_border(d, px(m.control_border)))
         .bg(theme.input_bg)
 }
 
 /// A link that is a Tab stop: 1 px of `link.focusOutline` round it while
 /// it has the focus (Fleet's Plugins link, lane D).
-fn link_ring<E: IntoElement>(
-    link: E,
-    focused: bool,
-    theme: &Theme,
-    m: &Metrics,
-) -> impl IntoElement {
+fn link_ring<E: IntoElement>(link: E, focused: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
     div().relative().child(link).when(focused, |d| {
         d.child(
             div()
@@ -2929,7 +2917,7 @@ impl SettingsView {
     fn focus_stops(&self, tui: &[(FocusHandle, usize)], cx: &App) -> Vec<FocusHandle> {
         let mut out = vec![self.search.read(cx).focus_handle(cx)];
         let tui_skin = Skin::current(cx) == Skin::Tui;
-        let empty = !self.query.trim().is_empty() && self.total_count() == 0;
+        let empty = !self.query.is_empty() && self.total_count() == 0;
         if !tui_skin {
             out.push(self.plugins_focus.clone());
         }
@@ -2993,6 +2981,11 @@ impl SettingsView {
         };
         let stops = self.focus_stops(&tui, cx);
         crate::focus_cycle::step(&stops, forward, window, cx);
+        if self.tree_focus.is_focused(window) {
+            self.reveal_tree_cursor();
+        } else if self.tree_link_focus.is_focused(window) {
+            self.tree_scroll.scroll_to_bottom();
+        }
         // The tui page is drawn by rows from its scroll: the control Tab
         // reached is brought into the page's view before it is drawn.
         let at = crate::focus_cycle::current(&stops, window, cx);
@@ -3027,15 +3020,19 @@ impl SettingsView {
 /// Down select a section or group and bring its part of the page up, Left
 /// and Right hide and show a section's groups.
 impl crate::list::ListKeys for SettingsView {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.tree_scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.tree_rows().len()
     }
     fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
-        self.tree_rows().iter().position(|r| *r == self.selected)
+        self.tree_cursor()
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.tree_rows().get(ix).copied() {
             self.select(row, cx);
+            self.tree_scroll.scroll_to_item(ix);
         }
     }
     fn list_focus(&self) -> Option<FocusHandle> {
@@ -3044,22 +3041,21 @@ impl crate::list::ListKeys for SettingsView {
     /// Left on a group selects its section and leaves the page where it
     /// is (Fleet, lane D); on an open section it hides its groups.
     fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        match self.selected {
+        match self.selected.visible(&self.collapsed) {
             TreeRow::Section(s) if !self.collapsed.contains(&s) => self.toggle_section(s, cx),
             TreeRow::Group(s, _) => {
                 self.selected = TreeRow::Section(s);
-                if let Some(ix) = self.tree_rows().iter().position(|r| *r == self.selected) {
-                    self.tree_scroll.scroll_to_item(ix);
-                }
+                self.reveal_tree_cursor();
                 cx.notify();
             }
             _ => {}
         }
     }
     fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let TreeRow::Section(s) = self.selected {
+        if let TreeRow::Section(s) = self.selected.visible(&self.collapsed) {
             if self.collapsed.contains(&s) {
                 self.toggle_section(s, cx);
+                self.reveal_tree_cursor();
             }
         }
     }
@@ -3068,7 +3064,7 @@ impl crate::list::ListKeys for SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let focused = self.search.read(cx).is_focused(window);
         self.follow_field_focus(window, cx);
         self.focused_control = self
@@ -3091,32 +3087,26 @@ impl Render for SettingsView {
         self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
         self.formatting_present = self.formatting.as_ref().map(|f| f(cx)).unwrap_or_default();
         self.lookups_present = self.lookups.as_ref().map(|f| f(cx)).unwrap_or_default();
-        let count = (!self.query.trim().is_empty()).then(|| self.total_count());
-        self.hairline = f32::from(crate::theme::popup_border(window));
+        let count = (!self.query.is_empty()).then(|| self.total_count());
         if Skin::current(cx) == Skin::Tui {
             return self
                 .render_tui(count, &theme, &m, window, cx)
                 .into_any_element();
         }
-        self.follow_scroll(&m);
         let empty = count == Some(0);
-        self.list_shown = list_fits(
-            self.pane_width.get(),
-            m.settings_column_inset,
-            m.settings_list_min_column,
-        );
-        // The pane's width for the next frame; drawn again at once when it
-        // changes whether the list fits.
+        let layout = PageLayout::fit(self.pane_size.get(), &m);
+        if self.list_shown != layout.tree {
+            self.anchors.borrow_mut().clear();
+            self.list_shown = layout.tree;
+        }
+        self.follow_scroll(&m);
         let measure = {
-            let seen = self.pane_width.clone();
-            let shown = self.list_shown;
-            let (inset, column) = (m.settings_column_inset, m.settings_list_min_column);
+            let seen = self.pane_size.clone();
             let id = cx.entity_id();
             gpui::canvas(
                 move |bounds, _, cx| {
-                    let width = f32::from(bounds.size.width);
-                    seen.set(width);
-                    if list_fits(width, inset, column) != shown {
+                    seen.set(bounds.size);
+                    if PageLayout::fit(bounds.size, &m) != layout {
                         cx.notify(id);
                     }
                 },
@@ -3125,6 +3115,17 @@ impl Render for SettingsView {
             .absolute()
             .size_full()
         };
+        let mut m = m;
+        if layout.short {
+            m.settings_field_top = m.settings_separator_gap;
+            m.settings_scope_gap = m.settings_separator_gap;
+            m.settings_empty_top = m.settings_separator_gap;
+            m.settings_content_top = 0.;
+            m.settings_tree_top = m.settings_separator_gap;
+            m.settings_title_top = m.settings_separator_gap;
+            m.settings_group_top = 0.;
+            m.settings_group_title_line = m.settings_control_height;
+        }
         div()
             .relative()
             .child(measure)
@@ -3149,18 +3150,20 @@ impl Render for SettingsView {
             // M10: in a pane narrower than the column, the column takes the
             // pane less this inset at each side (`fixes/f01.png`, 528 px).
             .px(px(m.settings_column_inset))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.text_primary)
+            // Fleet puts the odd pixel on the left. The spacer shrinks to zero
+            // before the column gives up any of its width.
+            .child(div().w(px(1. / window.scale_factor())).min_w_0())
             .child(
                 div()
                     .w_full()
                     .max_w(px(m.settings_column_width))
                     .min_w_0()
+                    .flex_shrink_0()
                     .h_full()
                     .flex()
                     .flex_col()
-                    // The search field, 32 under the tab row, with the focus ring.
                     .child(
                         div()
                             .mt(px(m.settings_field_top))
@@ -3212,7 +3215,7 @@ impl Render for SettingsView {
                                 &m,
                                 cx,
                             ))
-                            .child(div().flex_1())
+                            .child(div().flex_1().min_w(px(m.settings_scope_chip_gap)))
                             .child(link_ring(
                                 crate::focus_cycle::stop(
                                     div()
@@ -3221,7 +3224,23 @@ impl Render for SettingsView {
                                         .text_color(theme.link)
                                         .cursor_pointer()
                                         .on_click(|_, window, cx| open_plugins(window, cx))
-                                        .child("Plugins"),
+                                        .map(|d| {
+                                            if layout.tree || !layout.stacked {
+                                                return d.child("Plugins");
+                                            }
+                                            d.size(px(m.goto_icon_button))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(m.button_radius))
+                                                .hover(|s| s.bg(theme.ghost_hovered))
+                                                .tooltip(crate::tooltip::Tooltip::text("Plugins"))
+                                                .child(icon(
+                                                    "expui/nodes/plugin",
+                                                    m.icon_size,
+                                                    theme.link,
+                                                ))
+                                        }),
                                     &self.plugins_focus,
                                     open_plugins,
                                 ),
@@ -3235,7 +3254,7 @@ impl Render for SettingsView {
                             // The separator's place; it is painted below,
                             // over the page.
                             .mt(px(m.settings_separator_gap))
-                            .h(px(1.))
+                            .h(px(m.control_border))
                             .flex_shrink_0(),
                     )
                     .child(
@@ -3253,7 +3272,8 @@ impl Render for SettingsView {
                                         .key_context(crate::list::context("SettingsTree"))
                                         .track_focus(&self.tree_focus)
                                         .h_full()
-                                        .flex_shrink_0()
+                                        .w(px(m.settings_tree_width))
+                                        .min_w_0()
                                         .child(self.render_tree(
                                             tree_focused,
                                             link_focused,
@@ -3269,7 +3289,10 @@ impl Render for SettingsView {
                                 if empty {
                                     d.child(self.render_empty(&theme, &m).into_any_element())
                                 } else {
-                                    d.child(self.render_content(&theme, &m, cx).into_any_element())
+                                    d.child(
+                                        self.render_content(layout.stacked, &theme, &m, cx)
+                                            .into_any_element(),
+                                    )
                                 }
                             })
                             // The separator, after the page: at a zoom that
@@ -3280,8 +3303,8 @@ impl Render for SettingsView {
                                     .absolute()
                                     .left_0()
                                     .right_0()
-                                    .top(px(-1.))
-                                    .h(px(1.))
+                                    .top(px(-m.control_border))
+                                    .h(px(m.control_border))
                                     .bg(theme.separator),
                             ),
                     ),
@@ -4427,7 +4450,61 @@ mod tests {
     }
 
     #[test]
+    fn settings_links_still_find_global_groups_from_the_workspace() {
+        for title in ["Terminal", "Pack Index"] {
+            let Some((scope, TreeRow::Group(s, g))) = Scope::Workspace.group(title) else {
+                panic!("missing settings group {title}");
+            };
+            assert_eq!(scope, Scope::Global);
+            assert_eq!(scope.sections()[s].groups[g].title, Some(title));
+        }
+    }
+
+    fn matching_settings(input: &str) -> Vec<&'static str> {
+        let query = SettingsQuery::new(input);
+        let mut keys = Vec::new();
+        for section in global_sections() {
+            for group in section.groups {
+                for item in group.items {
+                    if query.matches(section.title, group.title, item) {
+                        keys.push(item.key);
+                    }
+                }
+            }
+        }
+        keys
+    }
+
+    #[test]
+    fn select_default_profile_leaves_only_the_terminal_picker_in_settings() {
+        let profile = crate::settings_schema::TERMINAL_PROFILE;
+        assert_eq!(matching_settings(profile.label), [profile.key]);
+    }
+
+    #[test]
+    fn search_accepts_setting_keys_and_the_word_cursor() {
+        let smooth = ["editor.caretSmoothAnimation"];
+        assert_eq!(matching_settings("smooth caret"), smooth);
+        assert_eq!(matching_settings("smooth cursor"), smooth);
+        assert_eq!(matching_settings("Cursor"), matching_settings("caret"));
+        assert_eq!(matching_settings("editor.caretSmoothAnimation"), smooth);
+        assert_eq!(
+            matching_settings(r#"  "editor.caretsmoothanimation":  "#),
+            smooth
+        );
+        assert_eq!(matching_settings("editor.caret").len(), 3);
+        assert!(matching_settings("editor.cursorzz").is_empty());
+    }
+
+    #[test]
     fn a_search_finds_a_label_or_its_groups_or_sections_title() {
+        let found = |query, section, title, label| {
+            let item = Item {
+                label,
+                ..crate::settings_schema::TERMINAL_PROFILE
+            };
+            SettingsQuery::new(query).matches(section, title, &item)
+        };
         assert!(found("", "General", None, "Anything"));
         assert!(found(
             "SAVE",
@@ -4487,6 +4564,21 @@ mod tests {
         assert!(runs("tab", "Status Bar").is_none());
         assert!(runs("git", "Show coverage in the gutter").is_none());
         assert_eq!(runs("ont", "Font"), Some(vec!["ont"]));
+    }
+
+    #[test]
+    fn opening_and_stepping_target_the_same_child_past_a_separator() {
+        let rows = [
+            Choice::plain(Value::from("a"), "A"),
+            Choice::plain(Value::from("b"), "B"),
+            Choice::plain(Value::from("c"), "C"),
+            Choice::Separator,
+            Choice::plain(Value::from("d"), "D"),
+        ];
+        let selected = initial_choice(&rows, &Value::from("d"));
+        assert_eq!(selected, Some(4));
+        assert_eq!(step_choice(&rows, Some(2), true), selected);
+        assert_eq!(initial_choice(&rows, &Value::Null), Some(0));
     }
 
     #[test]
@@ -4550,6 +4642,19 @@ mod tests {
     }
 
     #[test]
+    fn settings_links_use_the_laid_out_heading_and_stop_at_either_end() {
+        let section = TreeRow::Section(2);
+        let group = TreeRow::Group(2, 1);
+        let mut anchors = HashMap::from([(section, 812.), (group, 1237.)]);
+        assert_eq!(selection_top(&anchors, section, 16., 1300.), 812.);
+        assert_eq!(selection_top(&anchors, group, 16., 1300.), 1221.);
+        anchors.insert(group, 1900.);
+        assert_eq!(selection_top(&anchors, group, 16., 1300.), 1300.);
+        anchors.insert(group, 9.);
+        assert_eq!(selection_top(&anchors, group, 16., 1300.), 0.);
+    }
+
+    #[test]
     fn the_selected_row_follows_the_page() {
         let starts = [
             (TreeRow::Section(0), 0.),
@@ -4566,12 +4671,41 @@ mod tests {
     }
 
     #[test]
+    fn narrow_settings_put_controls_below_labels_without_losing_the_section_list() {
+        for zoom in [0.8, 1., 1.2, 1.55, 2.] {
+            let m = Metrics::at(zoom);
+            let layout =
+                |w: f32, h: f32| PageLayout::fit(gpui::size(px(w * zoom), px(h * zoom)), &m);
+            let mut windows = m;
+            windows.settings_list_min_column =
+                m.settings_label_width + m.settings_content_gap + m.settings_page_min_width();
+            let pane = PageLayout::fit(gpui::size(px(360. * zoom), px(555. * zoom)), &windows);
+            assert!(pane.tree && pane.stacked && !pane.short);
+            let narrow = layout(210., 191.);
+            assert!(!narrow.tree && narrow.stacked && narrow.short);
+            let full = layout(516., 410.);
+            assert!(full.tree && !full.stacked && !full.short);
+        }
+    }
+
+    #[test]
     fn the_list_shows_down_to_a_504_column() {
         assert!(list_fits(0., 6., 504.));
         assert!(list_fits(1200., 6., 504.));
         assert!(list_fits(516., 6., 504.));
         assert!(!list_fits(515., 6., 504.));
         assert!(!list_fits(400., 6., 504.));
+    }
+
+    #[test]
+    fn closing_a_section_keeps_the_cursor_on_its_heading_until_reopened() {
+        let font = TreeRow::Group(2, 1);
+        let mut closed = HashSet::from([1]);
+        assert_eq!(font.visible(&closed), font);
+        closed.insert(2);
+        assert_eq!(font.visible(&closed), TreeRow::Section(2));
+        closed.remove(&2);
+        assert_eq!(font.visible(&closed), font);
     }
 
     #[test]

@@ -283,8 +283,8 @@ pub(super) fn delete_responses() {
 
 /// What `tabs/reopen-closed-tab` gets back of a closed tab of the file at
 /// `path`: nothing for a response document, whose file goes with its tab.
-pub(super) fn reopens(path: PathBuf) -> Option<Closed> {
-    (!is_response(&path)).then_some(Closed::File(path))
+pub(super) fn reopens(path: PathBuf, slot: Option<(usize, usize)>) -> Option<Closed> {
+    (!is_response(&path)).then_some(Closed::File(ClosedFile { path, slot }))
 }
 
 /// At WEEP's start, before a window opens: the response documents a WEEP
@@ -787,23 +787,16 @@ impl Workspace {
             return;
         };
         let name = response_file_name(&name);
-        let Some(path) = self.open_kept_text("Cannot open the response", &name, &text, cx) else {
+        let Some(editor) = self.open_kept_text("Cannot open the response", &name, &text, cx) else {
             return;
         };
-        let editor = self
-            .active_editor()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-            .cloned();
-        if let Some(editor) = editor {
-            let rows = status_rows(&text);
-            editor.update(cx, |e, cx| {
-                for row in rows.into_iter().rev() {
-                    e.fold_at_row(row, cx);
-                }
-                e.goto(0, 0, cx);
-            });
-        }
-        self.focus_active_editor(cx);
+        let rows = status_rows(&text);
+        editor.update(cx, |e, cx| {
+            for row in rows.into_iter().rev() {
+                e.fold_at_row(row, cx);
+            }
+            e.goto(0, 0, cx);
+        });
     }
 
     /// Opens `text` as a response document is opened: a read-only file of
@@ -815,7 +808,7 @@ impl Workspace {
         name: &str,
         text: &str,
         cx: &mut Context<Self>,
-    ) -> Option<PathBuf> {
+    ) -> Option<Entity<EditorView>> {
         let Some(dir) = responses_dir() else {
             let why = "WEEP has no cache folder to keep it in".to_string();
             self.notify_error(failed, why, cx);
@@ -824,8 +817,7 @@ impl Workspace {
         match write_response(&dir, name, text) {
             Ok(path) => {
                 self.record_history(cx);
-                self.open_path(path.clone(), false, cx);
-                Some(path)
+                self.edit_path(&path, cx)
             }
             Err(e) => {
                 self.notify_error(failed, format!("{}: {e}", dir.display()), cx);
@@ -974,15 +966,10 @@ impl Workspace {
             .and_then(|chosen| weep_http::env::declared(&path, &self.root, chosen, &used.name));
         if let Some(declared) = from_environment {
             self.record_history(cx);
-            self.open_path(declared.path.clone(), false, cx);
-            let opened = self
-                .active_editor()
-                .filter(|e| e.read(cx).path(cx).as_deref() == Some(declared.path.as_path()))
-                .cloned();
-            if let (Some(opened), Some(name)) = (opened, declared.name) {
-                opened.update(cx, |e, cx| e.select_range(name, cx));
+            if let (Some(editor), Some(name)) = (self.edit_path(&declared.path, cx), declared.name)
+            {
+                editor.update(cx, |e, cx| e.select_range(name, cx));
             }
-            self.focus_active_editor(cx);
             return true;
         }
         match edit::declared_in_file(&text, &used.name) {
@@ -1381,9 +1368,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join(RESPONSES);
         let written = write_response(&base, "a response.http", "x").unwrap();
-        assert!(is_written(&written) && reopens(written.clone()).is_none());
+        assert!(is_written(&written) && reopens(written.clone(), None).is_none());
         let own = dir.path().join("own.http");
-        assert_eq!(reopens(own.clone()).unwrap().path(), Some(&own));
+        assert_eq!(reopens(own.clone(), None).unwrap().path(), Some(&own));
         assert!(delete_response(&written) && !is_written(&written));
     }
 

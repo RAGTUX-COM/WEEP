@@ -501,7 +501,7 @@ pub enum Event {
     /// answered): the debuggee runs.
     Running,
     /// The debuggee stopped. `reason` is the adapter's, but "entry" and
-    /// "pause" for lldb-dap's SIGSTOP of a `stopOnEntry` or a pause, and
+    /// "pause" for lldb-dap's interrupt on `stopOnEntry` or a pause, and
     /// "data breakpoint" for its watchpoint stop.
     Stopped {
         reason: String,

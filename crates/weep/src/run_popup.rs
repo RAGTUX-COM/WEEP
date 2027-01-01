@@ -482,18 +482,9 @@ impl RunPopup {
         theme: &Theme,
         m: &Metrics,
     ) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .flex_shrink_0()
+        crate::dialog::tool_button(id, m.run_popup_button_pad_x, false, theme, m)
             .h(px(m.run_popup_button_height))
-            .px(px(m.run_popup_button_pad_x))
-            .flex()
-            .items_center()
             .gap(px(m.run_popup_button_chord_gap))
-            .rounded(px(m.button_radius))
-            .bg(theme.button_secondary_bg)
-            .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-            .text_color(theme.button_secondary_text)
             .child(label)
             .child(
                 div()
@@ -748,8 +739,7 @@ impl Render for RunPopup {
                 .border_1()
                 .border_color(theme.popup_border)
                 .bg(theme.popup_goto_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .overflow_hidden()
                 .shadow(vec![BoxShadow {

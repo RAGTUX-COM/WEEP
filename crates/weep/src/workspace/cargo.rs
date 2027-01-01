@@ -83,6 +83,8 @@ use weep_cargo::messages::{self as cargo_messages, Fix};
 use weep_cargo::BuildTool;
 use weep_run::RunConfig;
 
+mod output;
+
 /// How many projects of one build tool are read (an estimate: a
 /// repository of fixtures may hold hundreds of manifests no workspace
 /// joins, and each is a process).
@@ -98,6 +100,8 @@ pub(super) struct CargoState {
     read: Vec<(String, Vec<PathBuf>)>,
     /// What the last read said beside its projects (what it left unread).
     read_notes: Vec<String>,
+    errors: Vec<ImportError>,
+    output_scroll: ScrollHandle,
     /// The read in flight; a later one wins.
     loading: u64,
     /// The manifests' documents whose saves are watched.
@@ -376,16 +380,41 @@ pub(super) struct Read {
     unread: usize,
 }
 
+struct ImportError {
+    manifest: String,
+    message: SharedString,
+    display: SharedString,
+    retained: bool,
+}
+
+impl ImportError {
+    fn new(root: &Path, manifest: &Path, message: String, retained: bool) -> Self {
+        let display = message.replace(&format!("{}/", root.display()), "");
+        #[cfg(windows)]
+        let display = display.replace(&format!("{}\\", root.display()), "");
+        let message = SharedString::from(message);
+        let display = if display == message.as_ref() {
+            message.clone()
+        } else {
+            display.into()
+        };
+        Self {
+            manifest: project_title(root, manifest),
+            message,
+            display,
+            retained,
+        }
+    }
+}
+
 /// Where the tool stands after a read, and what to say of it: the first
 /// error (with paths in the workspace read short) while nothing else is
 /// said, and the manifests the limit left out.
-pub(super) fn read_status(
-    workspace: &Path,
-    errors: &[String],
-    unread: usize,
-) -> (Option<String>, Vec<String>) {
-    let root = format!("{}/", workspace.display());
-    let error = errors.first().map(|e| e.replace(&root, ""));
+fn read_status(errors: &[ImportError], unread: usize) -> (BuildStatus, Vec<String>) {
+    let status = match errors.first() {
+        Some(error) => BuildStatus::Failed(error.display.clone()),
+        None => BuildStatus::Ready,
+    };
     let mut notes = Vec::new();
     if unread > 0 {
         let s = if unread == 1 { "" } else { "s" };
@@ -393,13 +422,7 @@ pub(super) fn read_status(
             "{unread} more manifest{s} not read (the first {PROJECT_LIMIT} of a build tool are)"
         ));
     }
-    (error, notes)
-}
-
-/// An error's text for a view that keeps `&'static str` (the empty tool's
-/// words): leaked, once per error.
-fn leak(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
+    (status, notes)
 }
 
 /// The build tools' manifests among the files of the root folder itself
@@ -600,6 +623,8 @@ impl Workspace {
             .map(|m| (m.tool.id.to_string(), m.paths.clone()))
             .collect();
         self.cargo.loading += 1;
+        self.cargo.output_scroll = ScrollHandle::new();
+        self.cargo.errors.clear();
         if found.is_empty() {
             self.cargo.model.status = BuildStatus::NoManifest;
             self.cargo.model.projects.clear();
@@ -645,7 +670,6 @@ impl Workspace {
             .into_iter()
             .zip(std::mem::take(&mut self.cargo.tools))
             .collect();
-        let mut errors = Vec::new();
         let mut unread = 0;
         for one in read {
             unread += one.unread;
@@ -654,14 +678,19 @@ impl Workspace {
                 let project = match loaded {
                     Ok(project) => project,
                     Err(e) => {
-                        errors.push(e);
                         // What was read before stays while its manifest
                         // does not read.
                         let dir = manifest.parent().unwrap_or(Path::new(""));
-                        if let Some((old, tool)) = before
-                            .iter()
-                            .find(|(old, tool)| tool.id == one.tool.id && old.project.root() == dir)
-                        {
+                        let previous = before.iter().find(|(old, tool)| {
+                            tool.id == one.tool.id && old.project.root() == dir
+                        });
+                        self.cargo.errors.push(ImportError::new(
+                            &self.root,
+                            &manifest,
+                            e,
+                            previous.is_some(),
+                        ));
+                        if let Some((old, tool)) = previous {
                             self.cargo.model.projects.push(old.clone());
                             self.cargo.tools.push(tool.clone());
                             first = false;
@@ -702,12 +731,7 @@ impl Workspace {
                 self.cargo.tools.push(one.tool.clone());
             }
         }
-        let (error, notes) = read_status(&self.root, &errors, unread);
-        self.cargo.model.status = match error {
-            Some(e) => BuildStatus::Failed(leak(e)),
-            None => BuildStatus::Ready,
-        };
-        self.cargo.read_notes = notes;
+        (self.cargo.model.status, self.cargo.read_notes) = read_status(&self.cargo.errors, unread);
         self.push_build_model(cx);
     }
 
@@ -728,6 +752,9 @@ impl Workspace {
         self.rust_tools
             .cargo
             .update(cx, |tool, cx| tool.set_model(model, cx));
+        if self.in_front(|tab| tab.tool == Tool::BuildOutput) {
+            cx.notify();
+        }
     }
 
     /// Whether the project at `ix` is the one the settings keys and
@@ -1011,7 +1038,7 @@ impl Workspace {
             .collect();
         let anchor = coverage_anchor(&candidates, &self.root);
         let Some((tool, coverer, project, output, part)) = self.coverage_target(anchor, cx) else {
-            self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL), cx);
+            self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL.into()), cx);
             return;
         };
         let root = coverage_folder(&candidates, &self.root, &project, part);
@@ -1132,7 +1159,7 @@ impl Workspace {
                     tests_failed: coverage.tests_failed,
                 }
             }
-            Err(e) => CoverageStatus::Failed(leak(e)),
+            Err(e) => CoverageStatus::Failed(e),
         };
         let measured = matches!(
             status,
@@ -1554,22 +1581,44 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn import_errors_show_workspace_paths_with_native_separators() {
+        let message = r"failed: C:\src\project\app\Cargo.toml";
+        let root = Path::new(r"C:\src\project");
+        let error = ImportError::new(root, &root.join("app/Cargo.toml"), message.into(), false);
+        assert_eq!(error.display.as_ref(), r"failed: app\Cargo.toml");
+        assert_eq!(error.message.as_ref(), message);
+    }
+
+    #[test]
     fn a_read_says_its_first_error_and_what_it_left() {
         let w = Path::new("/w");
-        assert_eq!(read_status(w, &[], 0), (None, Vec::new()));
+        assert_eq!(read_status(&[], 0), (BuildStatus::Ready, Vec::new()));
         let errors = vec![
-            "error: failed to parse manifest at `/w/app/Cargo.toml`".to_string(),
-            "second".to_string(),
+            ImportError::new(
+                w,
+                &w.join("app/Cargo.toml"),
+                "error: failed to parse manifest at `/w/app/Cargo.toml`".into(),
+                false,
+            ),
+            ImportError::new(
+                w,
+                &w.join("web/package.json"),
+                "/w/web/package.json: second".into(),
+                false,
+            ),
         ];
-        let (error, notes) = read_status(w, &errors, 2);
+        let (status, notes) = read_status(&errors, 2);
         assert_eq!(
-            error.as_deref(),
-            Some("error: failed to parse manifest at `app/Cargo.toml`")
+            status,
+            BuildStatus::Failed("error: failed to parse manifest at `app/Cargo.toml`".into())
         );
+        assert_eq!(errors[1].display.as_ref(), "web/package.json: second");
+        assert_eq!(errors[1].message.as_ref(), "/w/web/package.json: second");
         assert_eq!(
             notes,
             ["2 more manifests not read (the first 8 of a build tool are)"]
         );
-        assert!(read_status(w, &[], 1).1[0].starts_with("1 more manifest not"));
+        assert!(read_status(&[], 1).1[0].starts_with("1 more manifest not"));
     }
 }

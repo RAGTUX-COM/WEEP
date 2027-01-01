@@ -15,11 +15,17 @@
 //! notification and the tool is not shown.
 
 use super::*;
-use crate::hierarchy_tool::{Direction, HierarchyEvent};
+use crate::hierarchy_tool::{Direction, HierarchyEvent, LoadError};
 use weep_lsp::hierarchy::{
     self as h, CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, TypeHierarchySubtypes,
     TypeHierarchySupertypes,
 };
+
+#[derive(Clone, Copy)]
+enum Hierarchy {
+    Calls,
+    Types,
+}
 
 /// The call hierarchy's actions on the workspace's root.
 pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
@@ -84,17 +90,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(server) = self.hierarchy_server() else {
-            tool.update(cx, |t, cx| t.loaded(generation, node, None, cx));
+            tool.update(cx, |t, cx| {
+                t.loaded(generation, node, Err(LoadError::Failed), cx)
+            });
             return;
         };
         let reply = move |_: &mut Workspace,
                           result: Result<Value, ResponseError>,
                           cx: &mut Context<Workspace>| {
-            let calls = result.ok().map(|v| match direction {
-                Direction::Callers => h::incoming(&v),
-                Direction::Callees => h::outgoing(&v),
-                Direction::Supertypes | Direction::Subtypes => h::type_rows(&v),
-            });
+            let calls = result
+                .map_err(|error| match error.code {
+                    -32601 => LoadError::Unsupported,
+                    _ => LoadError::Failed,
+                })
+                .map(|v| match direction {
+                    Direction::Callers => h::incoming(&v),
+                    Direction::Callees => h::outgoing(&v),
+                    Direction::Supertypes | Direction::Subtypes => h::type_rows(&v),
+                });
             tool.update(cx, |t, cx| t.loaded(generation, node, calls, cx));
         };
         match direction {
@@ -115,7 +128,8 @@ impl Workspace {
 
     /// `weep/type-hierarchy`: the subtypes of the type at the active
     /// editor's caret, in the tool.
-    fn type_hierarchy(&mut self, _: &TypeHierarchy, _: &mut Window, cx: &mut Context<Self>) {
+    fn type_hierarchy(&mut self, _: &TypeHierarchy, window: &mut Window, cx: &mut Context<Self>) {
+        self.smart.hierarchy_request += 1;
         const TITLE: &str = "Type Hierarchy";
         let Some(editor) = self.active_editor().cloned() else {
             return;
@@ -130,30 +144,13 @@ impl Workspace {
         let Some(located) = self.locate_at(server, &editor, None, cx) else {
             return;
         };
-        let s = &self.smart.servers[server];
-        let key = (s.row.id, s.root.clone());
-        self.request::<h::TypeHierarchyPrepare>(
-            server,
-            h::type_prepare_params(located.uri, located.position),
-            move |this, result, cx| {
-                let items = result.map(|v| h::types(&v)).unwrap_or_default();
-                let Some(item) = items.into_iter().next() else {
-                    let message = Some("No type at the caret".to_string());
-                    this.notify(Level::Info, TITLE, message, cx);
-                    return;
-                };
-                // Its supertypes and subtypes are asked of the same server.
-                this.smart.hierarchy = Some(key);
-                let tool = this.rust_tools.hierarchy.clone();
-                tool.update(cx, |t, cx| t.show_types(item, cx));
-                this.jump_to_tool_later(Tool::CallHierarchy, cx);
-            },
-        );
+        self.prepare_hierarchy(&editor, located, Hierarchy::Types, window, cx);
     }
 
     /// `weep/call-hierarchy`: the callers of the function at the active
     /// editor's caret, in the tool.
     fn call_hierarchy(&mut self, _: &CallHierarchy, window: &mut Window, cx: &mut Context<Self>) {
+        self.smart.hierarchy_request += 1;
         let Some(editor) = self.active_editor().cloned() else {
             self.jump_to_tool(Tool::CallHierarchy, window, cx);
             return;
@@ -175,28 +172,77 @@ impl Workspace {
             );
             return;
         }
+        self.prepare_hierarchy(&editor, located, Hierarchy::Calls, window, cx);
+    }
+
+    fn prepare_hierarchy(
+        &mut self,
+        editor: &Entity<EditorView>,
+        at: Located,
+        kind: Hierarchy,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let s = &self.smart.servers[at.server];
         let key = (s.row.id, s.root.clone());
-        self.request::<h::CallHierarchyPrepare>(
-            server,
-            h::prepare_params(located.uri, located.position),
-            move |this, result, cx| {
-                let items = result.map(|v| h::items(&v)).unwrap_or_default();
-                let Some(item) = items.into_iter().next() else {
-                    this.notify(
-                        Level::Info,
-                        "Call Hierarchy",
-                        Some("No function at the caret".into()),
-                        cx,
-                    );
-                    return;
-                };
-                // Its callers and callees are asked of the same server.
-                this.smart.hierarchy = Some(key);
-                let tool = this.rust_tools.hierarchy.clone();
-                tool.update(cx, |t, cx| t.show(item, Direction::Callers, cx));
-                this.jump_to_tool_later(Tool::CallHierarchy, cx);
-            },
-        );
+        let serial = self.smart.hierarchy_request;
+        let target = editor.entity_id();
+        let caret = editor.update(cx, |e, cx| e.caret(cx));
+        let focus = window.focused(cx);
+        let reply = move |this: &mut Workspace,
+                          result: Result<Value, ResponseError>,
+                          cx: &mut Context<Workspace>| {
+            let Some(editor) = this.active_editor() else {
+                return;
+            };
+            if serial != this.smart.hierarchy_request
+                || target != editor.entity_id()
+                || at.version != editor.read(cx).version(cx)
+                || caret != editor.update(cx, |e, cx| e.caret(cx))
+                || cx.with_window(target, |window, cx| window.focused(cx)) != Some(focus)
+            {
+                return;
+            }
+            let (title, empty) = match kind {
+                Hierarchy::Calls => ("Call Hierarchy", "No function at the caret"),
+                Hierarchy::Types => ("Type Hierarchy", "No type at the caret"),
+            };
+            let Ok(value) = result else {
+                this.notify(
+                    Level::Info,
+                    title,
+                    Some("Could not load hierarchy".into()),
+                    cx,
+                );
+                return;
+            };
+            let items = match kind {
+                Hierarchy::Calls => h::items(&value),
+                Hierarchy::Types => h::types(&value),
+            };
+            let Some(item) = items.into_iter().next() else {
+                this.notify(Level::Info, title, Some(empty.into()), cx);
+                return;
+            };
+            this.smart.hierarchy = Some(key);
+            this.rust_tools.hierarchy.update(cx, |tool, cx| match kind {
+                Hierarchy::Calls => tool.show(item, Direction::Callers, cx),
+                Hierarchy::Types => tool.show_types(item, cx),
+            });
+            this.jump_to_tool_later(Tool::CallHierarchy, cx);
+        };
+        match kind {
+            Hierarchy::Calls => self.request::<h::CallHierarchyPrepare>(
+                at.server,
+                h::prepare_params(at.uri, at.position),
+                reply,
+            ),
+            Hierarchy::Types => self.request::<h::TypeHierarchyPrepare>(
+                at.server,
+                h::type_prepare_params(at.uri, at.position),
+                reply,
+            ),
+        }
     }
 
     /// Shows `tool` after the current update (an answer has no window).

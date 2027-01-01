@@ -7838,6 +7838,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "imagesize",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -7880,6 +7881,7 @@ dependencies = [
  "weep-theme",
  "weep-toolchain",
  "weep-vim",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8265,6 +8267,7 @@ dependencies = [
  "ignore",
  "regex",
  "tempfile",
+ "weep-text",
  "windows-sys 0.61.2",
 ]
 

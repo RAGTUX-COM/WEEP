@@ -19,7 +19,9 @@ use std::collections::HashMap;
 use weep_keymap::{Keymap, Platform};
 
 const EDITOR: Option<&str> = Some("Editor");
+const DIFF_TEXT: Option<&str> = Some("DiffText");
 const WORKSPACE: Option<&str> = Some("Workspace");
+const FILE_EDIT: Option<&str> = Some("Workspace && !Input");
 /// Alt+2 is also `toggle-bottom-panel`; the Goto preview toggle applies only while
 /// a popup has the focus, as Fleet resolves it by context.
 const POPUP: Option<&str> = Some("Popup");
@@ -30,8 +32,7 @@ const TERMINAL: Option<&str> = Some("Terminal");
 /// Backspace and Delete for them would delete text anywhere else.
 const DEBUG_TOOL: Option<&str> = Some("DebugTool");
 const BREAKPOINTS_TOOL: Option<&str> = Some("BreakpointsTool");
-/// M10: the Search tool's own keys (its query history).
-const SEARCH_TOOL: Option<&str> = Some("SearchTool");
+const QUERY_HISTORY: Option<&str> = Some("SearchTool || FindQuery");
 /// M10: the open quick fixes popup in an editor (`editor/problems.rs`); its
 /// Ctrl+P is `goto/file` everywhere else.
 const QUICK_FIXES: Option<&str> = Some("QuickFixes");
@@ -42,6 +43,7 @@ const DATA_GRID: Option<&str> = Some("DataGrid");
 /// The Files tree (`file_tree.rs`): its Alt+Left and Alt+Right step through
 /// a compact folder's names there, and are `back` and `forward` elsewhere.
 const FILE_TREE: Option<&str> = Some("FileTree");
+const TREE_EDIT: Option<&str> = Some("FileTree && !Input");
 /// The Docker tool's tree (`docker_tool.rs`).
 const DOCKER_TOOL: Option<&str> = Some("DockerTool");
 /// A list's element (`list.rs`): every tool's rows.
@@ -126,7 +128,10 @@ fn component_bindings(action: &str) -> Vec<Bound> {
             Bound::new(focus::Press, STOP),
         ],
         "alternative-confirm" => vec![Bound::new(list::AlternativeConfirm, LIST)],
-        "open-in-tab" => vec![Bound::new(list::OpenInTab, LIST)],
+        "open-in-tab" => vec![
+            Bound::new(list::OpenInTab, LIST),
+            Bound::new(list::OpenInTab, Some("TextSearchPopup")),
+        ],
         "navigate/edit" => vec![Bound::new(list::NavigateEdit, LIST)],
         // A list's own menu, under its row; a list without one passes it on
         // to the workspace's (`show_context_menu`).
@@ -206,7 +211,7 @@ action_table! {
     "tabs/close-tabs-to-the-right" => CloseTabsToTheRight, WORKSPACE;
     "tabs/close-saved-tabs" => CloseSavedTabs, WORKSPACE;
     "tabs/reopen-closed-tab" => ReopenClosedTab, WORKSPACE;
-    "close-window" => CloseWindow, WORKSPACE;
+    "close-window" => CloseWindow, WORKSPACE + START_PAGE;
     "goto/go-to-next-tab" | "next-tab" | "tabs/next-tab" => NextTab, WORKSPACE;
     "goto/go-to-previous-tab" | "prev-tab" | "tabs/previous-tab" => PrevTab, WORKSPACE;
     // Ctrl+Tab's "Switch Files" (`switcher.rs`).
@@ -215,10 +220,11 @@ action_table! {
     "toggle-left-panel" => ToggleLeftPanel, WORKSPACE;
     "toggle-bottom-panel" => ToggleBottomPanel, WORKSPACE;
     "toggle-right-panel" => ToggleRightPanel, WORKSPACE;
+    "weep/maximize-editor" => MaximizeEditor, WORKSPACE;
     "hide-all-panels" => HideAllPanels, WORKSPACE;
     "hide-active-panel" => HideActivePanel, WORKSPACE;
     "focus-editor" => FocusEditor, WORKSPACE;
-    "new-file" => NewFile, WORKSPACE;
+    "new-file" => NewFile, WORKSPACE + START_PAGE;
     "split-right" => SplitRight, WORKSPACE;
     // Fleet's id (in its presets' keymaps, no chord in its own).
     "split-down" => SplitDown, WORKSPACE;
@@ -229,6 +235,8 @@ action_table! {
     "open-in-split" => OpenInSplit, WORKSPACE;
     "git/commit/jump-to-tool" | "git/commit/new-tool" => GitCommitJumpToTool, WORKSPACE;
     "git/file-history" => GitFileHistory, WORKSPACE;
+    "git/compare-with-branch" => GitCompareWithBranch, WORKSPACE;
+    "git/compare-with-commit" => GitCompareWithCommit, WORKSPACE;
     "git/history/jump-to-tool" | "git/history/new-tool" => GitHistoryJumpToTool, WORKSPACE;
     "git/toggle-blame" => GitToggleBlame, WORKSPACE;
     "git/push" => GitPush, WORKSPACE;
@@ -280,7 +288,7 @@ action_table! {
     // WEEP's own: a pack from a folder or a `.zip` (Fleet has no id).
     "weep/install-pack" => InstallPack, WORKSPACE;
     "quit" => Quit, WORKSPACE;
-    "find" => Find, WORKSPACE;
+    "find" => Find, WORKSPACE + START_PAGE;
     "replace" => Replace, WORKSPACE;
     "replace-one" => ReplaceOne, WORKSPACE;
     "replace-all" => ReplaceAll, WORKSPACE;
@@ -288,9 +296,10 @@ action_table! {
     "prev-occurrence" => PrevOccurrence, WORKSPACE;
     "find-in-path" => FindInPath, WORKSPACE;
     "replace-in-path" | "search/replace" => ReplaceInPath, WORKSPACE;
-    "search/jump-to-tool" | "search/new-tool" => SearchJumpToTool, WORKSPACE;
-    "go-to-prev-history-item" => GoToPrevHistoryItem, SEARCH_TOOL;
-    "go-to-next-history-item" => GoToNextHistoryItem, SEARCH_TOOL;
+    "search/jump-to-tool" => SearchJumpToTool, WORKSPACE;
+    "search/new-tool" => SearchNewTool, WORKSPACE;
+    "go-to-prev-history-item" => GoToPrevHistoryItem, QUERY_HISTORY;
+    "go-to-next-history-item" => GoToNextHistoryItem, QUERY_HISTORY;
     "files/jump-to-tool" | "files/new-tool" => FilesJumpToTool, WORKSPACE;
     "goto/line" => GotoLine, WORKSPACE;
     "goto/everything" => GotoEverything, WORKSPACE;
@@ -341,10 +350,10 @@ action_table! {
     "weep/markdown/toggle-bullet-list" => MdToggleBulletList, EDITOR;
     "weep/markdown/toggle-numbered-list" => MdToggleNumberedList, EDITOR;
     "weep/markdown/toggle-task-list" => MdToggleTaskList, EDITOR;
-    "files/rename" => RenameFile, WORKSPACE;
+    "files/rename" => RenameFile, FILE_EDIT;
     "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
     "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
-    "files/delete" => DeleteFile, WORKSPACE;
+    "files/delete" => DeleteFile, FILE_EDIT + TREE_EDIT;
     "files/new-folder" => NewFolder, WORKSPACE;
     "toggle-hidden-files" => ToggleHiddenFiles, WORKSPACE;
     "open-in-associated-application" => OpenInAssociatedApplication, WORKSPACE;
@@ -698,30 +707,30 @@ action_table! {
     "editor/previous-placeholder" => PreviousPlaceholder, EDITOR;
     "editor/drop-placeholder" => DropPlaceholder, EDITOR;
 
-    "arrow-up" => MoveUp, EDITOR;
-    "arrow-down" => MoveDown, EDITOR;
-    "arrow-left" => MoveLeft, EDITOR;
-    "arrow-right" => MoveRight, EDITOR;
-    "shift-arrow-up" => SelectUp, EDITOR;
-    "shift-arrow-down" => SelectDown, EDITOR;
-    "shift-arrow-left" => SelectLeft, EDITOR;
-    "shift-arrow-right" => SelectRight, EDITOR;
-    "home" => Home, EDITOR;
-    "end" => End, EDITOR;
-    "shift-home" => SelectHome, EDITOR;
-    "shift-end" => SelectEnd, EDITOR;
-    "page-up" => PageUp, EDITOR;
-    "page-down" => PageDown, EDITOR;
-    "shift-page-up" => SelectPageUp, EDITOR;
-    "shift-page-down" => SelectPageDown, EDITOR;
-    "editor/move-caret-to-start-of-document" => DocStart, EDITOR;
-    "editor/move-caret-to-end-of-document" => DocEnd, EDITOR;
-    "editor/move-caret-to-start-of-document-with-selection" => SelectDocStart, EDITOR;
-    "editor/move-caret-to-end-of-document-with-selection" => SelectDocEnd, EDITOR;
-    "editor/move-caret-to-previous-word" => WordLeft, EDITOR;
-    "editor/move-caret-to-next-word" => WordRight, EDITOR;
-    "editor/move-caret-to-previous-word-with-selection" => SelectWordLeft, EDITOR;
-    "editor/move-caret-to-next-word-with-selection" => SelectWordRight, EDITOR;
+    "arrow-up" => MoveUp, EDITOR + DIFF_TEXT;
+    "arrow-down" => MoveDown, EDITOR + DIFF_TEXT;
+    "arrow-left" => MoveLeft, EDITOR + DIFF_TEXT;
+    "arrow-right" => MoveRight, EDITOR + DIFF_TEXT;
+    "shift-arrow-up" => SelectUp, EDITOR + DIFF_TEXT;
+    "shift-arrow-down" => SelectDown, EDITOR + DIFF_TEXT;
+    "shift-arrow-left" => SelectLeft, EDITOR + DIFF_TEXT;
+    "shift-arrow-right" => SelectRight, EDITOR + DIFF_TEXT;
+    "home" => Home, EDITOR + DIFF_TEXT;
+    "end" => End, EDITOR + DIFF_TEXT;
+    "shift-home" => SelectHome, EDITOR + DIFF_TEXT;
+    "shift-end" => SelectEnd, EDITOR + DIFF_TEXT;
+    "page-up" => PageUp, EDITOR + DIFF_TEXT;
+    "page-down" => PageDown, EDITOR + DIFF_TEXT;
+    "shift-page-up" => SelectPageUp, EDITOR + DIFF_TEXT;
+    "shift-page-down" => SelectPageDown, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-start-of-document" => DocStart, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-end-of-document" => DocEnd, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-start-of-document-with-selection" => SelectDocStart, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-end-of-document-with-selection" => SelectDocEnd, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-previous-word" => WordLeft, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-next-word" => WordRight, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-previous-word-with-selection" => SelectWordLeft, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-next-word-with-selection" => SelectWordRight, EDITOR + DIFF_TEXT;
     "delete-backward" => Backspace, EDITOR;
     "delete-forward" => Delete, EDITOR;
     "delete-word-backward" => DeleteWordBackward, EDITOR;
@@ -758,14 +767,14 @@ action_table! {
     "remove-tab" => Outdent, EDITOR;
     "undo" => Undo, EDITOR;
     "redo" => Redo, EDITOR;
-    "copy" => Copy, EDITOR;
-    "cut" => Cut, EDITOR;
-    "paste" => Paste, EDITOR;
-    "select-all" => SelectAll, EDITOR;
+    "copy" => Copy, EDITOR + DIFF_TEXT + TREE_EDIT;
+    "cut" => Cut, EDITOR + TREE_EDIT;
+    "paste" => Paste, EDITOR + TREE_EDIT;
+    "select-all" => SelectAll, EDITOR + DIFF_TEXT;
     "comment-line" => CommentLine, EDITOR;
     "join-lines" => JoinLines, EDITOR;
     "complete-statement" => CompleteStatement, EDITOR;
-    "cancel" => Cancel, EDITOR;
+    "cancel" => Cancel, EDITOR + DIFF_TEXT + DATA_GRID;
 }
 
 /// Ids that are plain key names rather than commands; the Goto panel's
@@ -818,6 +827,7 @@ pub fn action_title(id: &str) -> String {
         "find-in-path" => Some("Find in Files"),
         "replace-in-path" => Some("Replace in Files"),
         "search/jump-to-tool" => Some("Search"),
+        "search/new-tool" => Some("New Search"),
         "files/jump-to-tool" => Some("Files"),
         "files/new-folder" => Some("New Folder"),
         "files/rename" => Some("Rename"),
@@ -856,6 +866,7 @@ pub fn action_title(id: &str) -> String {
         "notifications/clear-all" => Some("Clear All Notifications"),
         "weep/show-smart-mode" => Some("Smart Mode"),
         "weep/show-workspace-menu" => Some("Workspace Menu"),
+        "weep/maximize-editor" => Some("Maximize Editor / Restore Panels"),
         "weep/next-tool-tab" => Some("Next Tool Tab"),
         "weep/prev-tool-tab" => Some("Previous Tool Tab"),
         "weep/close-tool-tab" => Some("Close Tool Tab"),
@@ -866,6 +877,8 @@ pub fn action_title(id: &str) -> String {
         "git/history/jump-to-tool" => Some("History"),
         "git/history/new-tool" => Some("New History Tool"),
         "git/file-history" => Some("File History"),
+        "git/compare-with-branch" => Some("Compare with Branch..."),
+        "git/compare-with-commit" => Some("Compare with Commit..."),
         "git/new-branch" => Some("Create New Branch..."),
         "git/branches" => Some("Branches"),
         "git/interline-toolbar/show-diff" => Some("Show Diff"),
@@ -1512,6 +1525,7 @@ fn mac_chord(chord: &str) -> String {
         "escape" | "esc" => "⎋".to_string(),
         "tab" => "⇥".to_string(),
         "space" => "Space".to_string(),
+        "insert" => "Insert".to_string(),
         "up" => "↑".to_string(),
         "down" => "↓".to_string(),
         "left" => "←".to_string(),
@@ -1759,9 +1773,10 @@ mod tests {
         // M12: the Symbols tool's 2 switches (`weep/symbols-tree/`),
         // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
         // `weep/recent-locations`, `weep/recent-changed-locations` and the
-        // bookmarks' 4; the frame rate counter's toggle; the keyboard's 6
-        // (the lightning, the workspace menu, the gear's settings menu, a
-        // panel's tool tabs); Linux's desktop entry, installed and removed;
+        // bookmarks' 4; the frame rate counter's toggle; the keyboard's 7
+        // (the lightning, the workspace menu, the gear's settings menu,
+        // Maximize Editor and a panel's tool tabs); Linux's desktop entry
+        // (install and remove);
         // the tab row's menu's move and copy into a new window; vim mode's
         // vimrc, edited and reloaded; the gear's Configure Workspace...;
         // the Plugins tab's install.
@@ -1788,7 +1803,7 @@ mod tests {
         // Helix mode's second pass: `weep/smart/restart-servers`.
         // The databases' step 18: `weep/database/explain` and
         // `explain-analyze`.
-        assert_eq!(own.len(), 186);
+        assert_eq!(own.len(), 187);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
@@ -1833,9 +1848,10 @@ mod tests {
     /// Ctrl+9, as Fleet's own file does, which frees it for bookmark 9.
     fn intellij_own_expected(breakpoint_moved: bool) -> Vec<(Platform, String, String)> {
         let mut out = Vec::new();
-        for (platform, ret, recent, toggle, tool, chooser) in [
+        for (platform, maximize, ret, recent, toggle, tool, chooser) in [
             (
                 Platform::Linux,
+                "ctrl-shift-f12",
                 "ctrl-return",
                 "ctrl-shift-e",
                 "f11",
@@ -1844,6 +1860,7 @@ mod tests {
             ),
             (
                 Platform::Windows,
+                "ctrl-shift-f12",
                 "ctrl-return",
                 "ctrl-shift-e",
                 "f11",
@@ -1852,6 +1869,7 @@ mod tests {
             ),
             (
                 Platform::Mac,
+                "cmd-shift-f12",
                 "cmd-return",
                 "cmd-shift-e",
                 "f3",
@@ -1860,8 +1878,19 @@ mod tests {
             ),
         ] {
             let mut push = |chord: String, action: String| out.push((platform, chord, action));
+            push(maximize.into(), "weep/maximize-editor".into());
             // Fleet's own keymap's, in a SQL file's editor: every preset.
             push(ret.to_string(), "weep/database/run".to_string());
+            push(ret.into(), "weep/grid/submit".into());
+            push("alt-insert".into(), "weep/grid/add-row".into());
+            let modifier = if platform == Platform::Mac {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            for key in ["delete", "backspace"] {
+                push(format!("{modifier}-{key}"), "weep/grid/delete-rows".into());
+            }
             // The bookmarks' digits, in the bundled keymap where Fleet's
             // leaves the chord free: not Ctrl+Shift+7 (`comment-line`) and
             // 0 (`zoom-in`), Ctrl+0 (`reset-zoom`) and 9 (the breakpoint's
@@ -1993,6 +2022,91 @@ mod tests {
         Some(first.id.clone())
     }
 
+    #[test]
+    fn maximize_editor_works_in_the_workspace_and_find() {
+        let id = "weep/maximize-editor";
+        let map = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        assert_eq!(action_title(id), "Maximize Editor / Restore Panels");
+        for (platform, key, hint) in [
+            (Platform::Windows, "ctrl-shift-f12", "Ctrl+Shift+F12"),
+            (Platform::Linux, "ctrl-shift-f12", "Ctrl+Shift+F12"),
+            (Platform::Mac, "cmd-shift-f12", "⇧⌘F12"),
+        ] {
+            for stack in [
+                &["Workspace", "Editor"][..],
+                &["Workspace", "DiffText"],
+                &["Workspace", "FindQuery", "Input"],
+                &["Workspace", "FileTree"],
+                &["Workspace", "Terminal"],
+            ] {
+                let action = heard(platform, None, r#"{"keymap":[]}"#, key, stack);
+                assert_eq!(action.as_deref(), Some(id), "{platform:?} {stack:?}");
+            }
+            let binding = map
+                .resolved(platform)
+                .into_iter()
+                .find(|r| r.action == id)
+                .unwrap();
+            assert_eq!(presentable_on(&binding.chord, platform), hint);
+        }
+    }
+
+    #[test]
+    fn query_history_works_in_find_but_leaves_the_replace_field_alone() {
+        for (key, action) in [
+            ("alt-up", "go-to-prev-history-item"),
+            ("alt-down", "go-to-next-history-item"),
+        ] {
+            let first =
+                |stack: &[&str]| heard(Platform::Windows, None, r#"{"keymap":[]}"#, key, stack);
+            for context in ["SearchTool List", "FindQuery"] {
+                assert_eq!(
+                    first(&["Workspace", context, "Input"]).as_deref(),
+                    Some(action)
+                );
+            }
+            assert_ne!(first(&["Workspace", "Input"]).as_deref(), Some(action));
+        }
+    }
+
+    #[test]
+    fn clipboard_shortcuts_follow_tree_focus_and_leave_the_rename_field_alone() {
+        const NONE: &str = r#"{"keymap": []}"#;
+        for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+            let modifier = if platform == Platform::Mac {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            for (key, action) in [("x", "cut"), ("c", "copy"), ("v", "paste")] {
+                let chord = format!("{modifier}-{key}");
+                let first = |contexts: &[&str]| heard(platform, None, NONE, &chord, contexts);
+                assert_eq!(first(&["Workspace", "FileTree"]).as_deref(), Some(action));
+                assert_eq!(first(&["Workspace", "Editor"]).as_deref(), Some(action));
+                assert_eq!(first(&["Workspace", "FileTree", "Input"]), None);
+            }
+        }
+    }
+
+    #[test]
+    fn file_rename_and_delete_stop_at_a_focused_input() {
+        const NONE: &str = r#"{"keymap": []}"#;
+        for (platform, key, action) in [
+            (Platform::Windows, "shift-delete", "files/delete"),
+            (Platform::Linux, "shift-delete", "files/delete"),
+            (Platform::Mac, "cmd-backspace", "files/delete"),
+            (Platform::Windows, "f2", "files/rename"),
+            (Platform::Linux, "f2", "files/rename"),
+            (Platform::Mac, "ctrl-r", "files/rename"),
+        ] {
+            let first = |contexts: &[&str]| heard(platform, None, NONE, key, contexts);
+            assert_eq!(first(&["Workspace", "FileTree"]).as_deref(), Some(action));
+            assert_eq!(first(&["Workspace", "FileTree", "Input"]), None);
+            assert_eq!(first(&["Workspace", "BookmarksTool List", "Input"]), None);
+            assert_eq!(first(&["Workspace", "Input Multiline"]), None);
+        }
+    }
+
     /// A focused terminal's program gets every Ctrl+digit the terminal
     /// encodes: the bookmarks' jumps, bound in the whole workspace, are
     /// heard everywhere else.
@@ -2056,6 +2170,55 @@ mod tests {
     }
 
     #[test]
+    fn escape_reaches_the_grid_before_the_workspace() {
+        let grid = &["Workspace", "GridPage", "DataGrid"];
+        for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+            let first = |stack: &[&str]| heard(platform, None, r#"{"keymap":[]}"#, "escape", stack);
+            assert_eq!(first(grid).as_deref(), Some("cancel"));
+            assert_eq!(first(&["Workspace"]).as_deref(), Some("focus-editor"));
+        }
+    }
+
+    #[test]
+    fn grid_buttons_use_the_shortcuts_heard_in_the_grid() {
+        let grid = &["Workspace", "GridPage", "DataGrid"];
+        let map = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        for (platform, submit, add, delete) in [
+            (Platform::Mac, "⌘↩", "⌥Insert", "⌘⌦"),
+            (Platform::Windows, "Ctrl+Enter", "Alt+Insert", "Ctrl+Delete"),
+            (Platform::Linux, "Ctrl+Enter", "Alt+Insert", "Ctrl+Delete"),
+        ] {
+            let keys = map.resolved(platform);
+            for (action, hint) in [
+                ("weep/grid/submit", submit),
+                ("weep/grid/add-row", add),
+                ("weep/grid/delete-rows", delete),
+            ] {
+                let binding = keys.iter().find(|r| r.action == action).unwrap();
+                assert_eq!(presentable_on(&binding.chord, platform), hint);
+                let first = heard(platform, None, r#"{"keymap":[]}"#, &binding.keystroke, grid);
+                assert_eq!(first.as_deref(), Some(action));
+                assert_eq!(contexts_of(action), ["DataGrid"]);
+            }
+        }
+    }
+
+    #[test]
+    fn grid_hints_follow_removal_and_reassignment() {
+        let submit = "weep/grid/submit";
+        let mut keys = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        assert!(Hints::from_keymap(&keys).get(submit).is_some());
+        let remove = r#"{"keymap": [
+            {"mac": "cmd-return", "key": "ctrl-return", "action": "-weep/grid/submit"}
+        ]}"#;
+        keys.merge(Keymap::parse(remove).unwrap());
+        assert_eq!(Hints::from_keymap(&keys).get(submit), None);
+        let reassign = r#"{"keymap": [{"key": "f8", "action": "weep/grid/submit"}]}"#;
+        keys.merge(Keymap::parse(reassign).unwrap());
+        assert_eq!(Hints::from_keymap(&keys).get(submit), Some("F8"));
+    }
+
+    #[test]
     fn chords_per_platform() {
         assert_eq!(
             presentable_on("ctrl-shift-f", Platform::Windows),
@@ -2112,7 +2275,14 @@ mod tests {
         assert_eq!(chords(Platform::Linux), vec!["ctrl-f"]);
         assert_eq!(chords(Platform::Windows), vec!["ctrl-f"]);
         assert_eq!(chords(Platform::Mac), vec!["cmd-f"]);
-        assert_eq!(bindings("find").len(), 1);
+        assert_eq!(contexts_of("find"), ["Workspace", "StartPage"]);
+    }
+
+    #[test]
+    fn the_start_page_uses_workspace_shortcuts_for_its_actions() {
+        for id in ["open", "new-file", "close-window"] {
+            assert_eq!(contexts_of(id), ["Workspace", "StartPage"]);
+        }
     }
 
     /// The keyboard navigation lane's ids, with Fleet's chords per platform
@@ -2183,6 +2353,7 @@ mod tests {
         assert!(chords("navigate/edit").contains(&"ctrl-down".to_string()));
         assert!(chords("confirm-dialog").contains(&"ctrl-enter".to_string()));
         assert!(chords("open-in-tab").contains(&"ctrl-enter".to_string()));
+        assert_eq!(contexts_of("open-in-tab"), ["List", "TextSearchPopup"]);
         assert!(chords("alternative-confirm").contains(&"shift-enter".to_string()));
         assert_eq!(chords("focus-next"), ["tab"]);
         assert_eq!(chords("focus-prev"), ["shift-tab"]);

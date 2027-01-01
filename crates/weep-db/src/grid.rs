@@ -121,6 +121,41 @@ fn one_line(text: &str, max: usize) -> (String, bool) {
     (out, whole)
 }
 
+/// A single line around a match in the uncut text, with byte offsets.
+pub fn match_excerpt(text: &str, hit: Range<usize>, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let Some(found) = text.get(hit.clone()) else {
+        return one_line(text, width - 1).0;
+    };
+    let matched = found.chars().take(width).count();
+    let lead = width.saturating_sub(matched + 2) / 2;
+    let start = if text[..hit.end].chars().take(width).count() < width {
+        0
+    } else {
+        text[..hit.start]
+            .char_indices()
+            .rev()
+            .nth(lead)
+            .map_or(0, |(i, c)| i + c.len_utf8())
+    };
+    let dots = start > 0 && matched < width;
+    let capacity = width - usize::from(dots);
+    let mut line = one_line(&text[start..], capacity).0;
+    if line.chars().count() > capacity {
+        line.pop();
+        if capacity > matched.max(1) {
+            line.pop();
+            line.push('…');
+        }
+    }
+    if dots {
+        line.insert(0, '…');
+    }
+    line
+}
+
 /// What a cell shows of `value`.
 pub fn cell_text(value: &Value) -> CellText {
     match value {
@@ -1543,6 +1578,27 @@ mod tests {
         assert_eq!(vs(&grid), "bdac");
         grid.set_sort(Some((0, Direction::Descending)));
         assert_eq!(vs(&grid), "acbd");
+    }
+
+    #[test]
+    fn excerpts_reveal_a_match_past_the_cell_cutoff() {
+        let v = format!("{}Юг\tПриёмка\r\nворота 5", "Склад ".repeat(80));
+        let start = v.find("Приёмка").unwrap();
+        let hit = start..start + "Приёмка".len();
+        for width in 0..=50 {
+            let text = match_excerpt(&v, hit.clone(), width);
+            assert!(text.chars().count() <= width);
+            assert!(!text.contains(['\n', '\r', '\t']));
+            if width >= 7 {
+                assert!(text.contains("Приёмка"), "{text:?} at {width}");
+            }
+        }
+        let text = match_excerpt(&v, hit.clone(), 17);
+        assert!(text.starts_with('…') && text.contains("⇥Приёмка↵"));
+        assert_eq!(match_excerpt("Blue Moon", 0..4, 6), "Blue …");
+        assert_eq!(match_excerpt("Blue Moon", 5..9, 4), "Moon");
+        assert_eq!(match_excerpt("Blue Moon", 5..9, 5), "…Moon");
+        assert_eq!(match_excerpt("", 0..0, 3), "");
     }
 
     #[test]

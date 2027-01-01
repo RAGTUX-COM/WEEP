@@ -4,7 +4,7 @@
 //! `origin/HEAD` kept, and a branch row's "⋮" submenu: a new branch from it,
 //! Push, Fetch, Delete (and the toast's Restore).
 
-use crate::{git, git_report, parse_ahead_behind, AheadBehind, Repo};
+use crate::{git, git_command, git_report, AheadBehind, Repo};
 use anyhow::Result;
 
 /// A local branch as the branch menu shows it.
@@ -16,8 +16,11 @@ pub struct BranchRow {
     pub upstream: Option<String>,
     /// The upstream's remote and its branch there (`origin`, `main`).
     pub remote: Option<(String, String)>,
+    pub push_remote: Option<String>,
     /// Ahead of and behind the upstream; None without one.
     pub counts: Option<AheadBehind>,
+    /// Upstream counts cannot tell whether a different push target is up to date.
+    pub push_elsewhere: bool,
     /// The commit's committer time (unix seconds): the order of the
     /// branches never checked out.
     pub time: i64,
@@ -37,7 +40,7 @@ impl BranchRow {
     /// (Fleet then asks for the remote branch's name, more-05), else with
     /// commits to push (more-07: grey at ↑0).
     pub fn can_push(&self) -> bool {
-        self.upstream.is_none() || self.counts.is_some_and(|c| c.ahead > 0)
+        self.upstream.is_none() || self.push_elsewhere || self.counts.is_some_and(|c| c.ahead > 0)
     }
 
     /// Whether the row's Fetch does something: only with an upstream
@@ -86,33 +89,66 @@ pub fn order_branches(rows: &mut [BranchRow], recent: &[String]) {
     });
 }
 
-/// Parses `git for-each-ref refs/heads` printed with [`BRANCH_FORMAT`]
-/// (the counts are filled in afterwards).
+/// Git prints an empty track for an up-to-date branch and "gone" for a
+/// missing upstream. The query pins the messages to the C locale.
+fn tracking_counts(track: &str) -> Option<AheadBehind> {
+    let mut counts = AheadBehind::default();
+    for part in track.split(", ").filter(|s| !s.is_empty()) {
+        let (kind, n) = part.split_once(' ')?;
+        match kind {
+            "ahead" => counts.ahead = n.parse().ok()?,
+            "behind" => counts.behind = n.parse().ok()?,
+            _ => return None,
+        }
+    }
+    Some(counts)
+}
+
+/// Parses `git for-each-ref refs/heads` printed with [`BRANCH_FORMAT`].
 pub fn parse_branch_rows(out: &str) -> Vec<BranchRow> {
     out.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split('\0').collect();
-            let [name, head, upstream, remote, merge, time] = f.as_slice() else {
+            let [name, head, upstream, remote, merge, time, track @ ..] = f.as_slice() else {
                 return None;
             };
             if name.is_empty() {
                 return None;
             }
             let branch = merge.strip_prefix("refs/heads/").unwrap_or(merge);
+            let push_elsewhere = match track {
+                [_, push_remote, push_ref, ..] if !upstream.is_empty() => {
+                    (!push_remote.is_empty() && push_remote != remote)
+                        || (!push_ref.is_empty() && push_ref != merge)
+                }
+                _ => false,
+            };
             Some(BranchRow {
                 name: name.to_string(),
                 current: *head == "*",
                 upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
                 remote: (!remote.is_empty() && !branch.is_empty())
                     .then(|| (remote.to_string(), branch.to_string())),
-                counts: None,
+                push_remote: track
+                    .get(1)
+                    .filter(|r| !r.is_empty())
+                    .map(|r| r.to_string()),
+                counts: track
+                    .first()
+                    .filter(|_| !upstream.is_empty())
+                    .and_then(|s| tracking_counts(s)),
+                push_elsewhere,
                 time: time.trim().parse().unwrap_or(0),
             })
         })
         .collect()
 }
 
-const BRANCH_FORMAT: &str = "--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(committerdate:unix)";
+const BRANCH_FORMAT: &str = concat!(
+    "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:lstrip=2)%00",
+    "%(upstream:remotename)%00%(upstream:remoteref)%00%(committerdate:unix)%00",
+    "%(upstream:track,nobracket)%00%(push:remotename)%00%(push:remoteref)"
+);
 
 /// A remote branch row: `origin/main`, or `origin/HEAD` with the branch it
 /// points at.
@@ -127,11 +163,15 @@ pub struct RemoteBranch {
 }
 
 impl RemoteBranch {
+    pub fn resolved_name(&self) -> &str {
+        self.target.as_deref().unwrap_or(&self.name)
+    }
+
     /// The local branch a click checks out: `feature` for `origin/feature`,
     /// the target's for `origin/HEAD` (estimate: Fleet's click on it was
     /// not tried).
     pub fn local_name(&self) -> &str {
-        let name = self.target.as_deref().unwrap_or(&self.name);
+        let name = self.resolved_name();
         name.split_once('/').map_or(name, |(_, b)| b)
     }
 }
@@ -171,19 +211,42 @@ pub fn parse_remote_branches(out: &str) -> Vec<RemoteBranch> {
 const REMOTE_FORMAT: &str =
     "--format=%(refname:lstrip=2)%00%(symref:lstrip=2)%00%(committerdate:unix)";
 
+/// What Restore needs after `git branch -D` removes the branch's configuration.
+#[derive(Clone, Debug)]
+pub struct DeletedBranch {
+    pub name: String,
+    commit: String,
+    upstream: Option<String>,
+}
+
 impl Repo {
+    pub(crate) fn local_branch_rows(&self) -> Result<Vec<BranchRow>> {
+        self.branch_rows_for("refs/heads")
+    }
+
+    pub fn current_branch_row(&self, name: &str) -> Option<BranchRow> {
+        self.branch_rows_for(&format!("refs/heads/{name}"))
+            .ok()?
+            .into_iter()
+            .find(|row| row.current && row.name == name)
+    }
+
+    fn branch_rows_for(&self, pattern: &str) -> Result<Vec<BranchRow>> {
+        let out = git_command(&self.root, &["for-each-ref", BRANCH_FORMAT, pattern])
+            .env("LC_ALL", "C")
+            .output()?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "git for-each-ref: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(parse_branch_rows(&String::from_utf8_lossy(&out.stdout)))
+    }
+
     /// The local branches in Fleet's order, each with its upstream counts.
     pub fn branch_rows(&self) -> Result<Vec<BranchRow>> {
-        let out = git(&self.root, &["for-each-ref", BRANCH_FORMAT, "refs/heads"])?;
-        let mut rows = parse_branch_rows(&String::from_utf8_lossy(&out));
-        for row in &mut rows {
-            if row.upstream.is_some() {
-                let both = format!("refs/heads/{0}...refs/heads/{0}@{{u}}", row.name);
-                row.counts = git(&self.root, &["rev-list", "--left-right", "--count", &both])
-                    .ok()
-                    .and_then(|o| parse_ahead_behind(&String::from_utf8_lossy(&o)));
-            }
-        }
+        let mut rows = self.local_branch_rows()?;
         let reflog = git(
             &self.root,
             &["reflog", "show", "--format=%gs", "-n", "1000", "HEAD"],
@@ -201,58 +264,90 @@ impl Repo {
             .unwrap_or_default()
     }
 
+    /// Change tracking only. Choosing origin/HEAD follows its displayed target.
+    pub fn track_remote_branch(&self, local: &str, choice: &RemoteBranch) -> Result<String> {
+        let rows = self.remote_branch_rows();
+        let target = choice.resolved_name();
+        anyhow::ensure!(
+            rows.iter()
+                .any(|r| r.name == choice.name && r.target == choice.target)
+                && rows.iter().any(|r| r.name == target && r.target.is_none()),
+            "Remote branch changed. Choose it again."
+        );
+        // for-each-ref omits an upstream if its remote is no longer configured.
+        let merge = format!("branch.{local}.merge");
+        let configured = git_command(&self.root, &["config", "--get-all", &merge]).output()?;
+        anyhow::ensure!(
+            configured.status.code() == Some(1)
+                && self
+                    .current_branch_row(local)
+                    .is_some_and(|r| r.upstream.is_none() && r.remote.is_none()),
+            "Current branch or upstream changed. Choose the remote branch again."
+        );
+        let set = format!("--set-upstream-to=refs/remotes/{target}");
+        git_report(&self.root, &["branch", &set, "--", local])
+    }
+
     /// "New Branch from 'feature'": a branch at `start`, checked out, with
     /// git's report.
     pub fn create_branch_from(&self, name: &str, start: &str) -> Result<String> {
         self.check_branch_name(name)?;
-        git_report(&self.root, &["checkout", "-b", name, start, "--"])
-            .map(|report| {
-                report
-                    .lines()
-                    .find(|l| l.starts_with("Switched"))
-                    .unwrap_or("")
-                    .to_string()
-            })
-            .map_err(crate::conflict::sentence)
+        anyhow::ensure!(self.branch_exists(start), "No local branch '{start}'");
+        let start = format!("refs/heads/{start}");
+        self.switch_branch(&["-c", name, "--no-guess", "--", &start])
     }
 
     /// The commit a local branch points at.
     pub fn branch_commit(&self, name: &str) -> Result<String> {
+        Ok(self.branch_snapshot(name)?.commit)
+    }
+
+    fn branch_snapshot(&self, name: &str) -> Result<DeletedBranch> {
         let full = format!("refs/heads/{name}");
-        let out = git(&self.root, &["rev-parse", "--verify", "--quiet", &full])?;
-        Ok(String::from_utf8_lossy(&out).trim().to_string())
+        let format = "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)";
+        let out = git(&self.root, &["for-each-ref", format, &full])?;
+        let fields: Vec<_> = std::str::from_utf8(&out)?.trim_end().split('\0').collect();
+        let [reference, commit, upstream, ""] = fields.as_slice() else {
+            anyhow::bail!("Missing or symbolic local branch '{name}'");
+        };
+        // A for-each-ref pattern can also match children of a missing branch.
+        anyhow::ensure!(*reference == full, "No local branch '{name}'");
+        Ok(DeletedBranch {
+            name: name.into(),
+            commit: commit.to_string(),
+            upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
+        })
     }
 
     /// The row's Delete: `git branch -D`, merged or not, as Fleet's did
-    /// (more-04: no question, the toast offers Restore). Returns the commit
-    /// it pointed at, which [`Repo::restore_branch`] takes.
-    pub fn delete_branch(&self, name: &str) -> Result<String> {
-        let commit = self.branch_commit(name)?;
-        git_report(&self.root, &["branch", "-D", name]).map_err(crate::conflict::sentence)?;
-        Ok(commit)
+    /// (more-04: no question, the toast offers Restore).
+    pub fn delete_branch(&self, name: &str) -> Result<DeletedBranch> {
+        self.check_branch_name(name)?;
+        let deleted = self.branch_snapshot(name)?;
+        git_report(&self.root, &["branch", "-D", "--", name]).map_err(crate::conflict::sentence)?;
+        Ok(deleted)
     }
 
-    /// The toast's Restore: the branch again at its commit.
-    pub fn restore_branch(&self, name: &str, commit: &str) -> Result<()> {
-        git_report(&self.root, &["branch", name, commit])
-            .map(|_| ())
-            .map_err(crate::conflict::sentence)
-    }
-
-    /// A row's Push: to its upstream, or, without one, to `remote_name` on
-    /// `origin` with the upstream set ("Push to a New Remote Branch").
-    pub fn push_branch(&self, row: &BranchRow, remote_name: &str) -> Result<String> {
-        match &row.remote {
-            Some((remote, branch)) => {
-                let spec = format!("refs/heads/{}:refs/heads/{branch}", row.name);
-                git_report(&self.root, &["push", remote, &spec])
-            }
-            None => {
-                let spec = format!("refs/heads/{}:refs/heads/{remote_name}", row.name);
-                git_report(&self.root, &["push", "--set-upstream", "origin", &spec])
-            }
-        }
-        .map_err(crate::conflict::sentence)
+    /// A vanished upstream must not prevent recovery of the local commits.
+    /// Returns a warning if tracking could not be restored.
+    pub fn restore_branch(&self, deleted: &DeletedBranch) -> Result<Option<String>> {
+        let name = &deleted.name;
+        self.check_branch_name(name)?;
+        git_report(
+            &self.root,
+            &["branch", "--no-track", "--", name, &deleted.commit],
+        )
+        .map_err(crate::conflict::sentence)?;
+        let Some(upstream) = &deleted.upstream else {
+            return Ok(None);
+        };
+        let set = format!("--set-upstream-to={upstream}");
+        // Without an exact match, Git could accept a local branch named
+        // "refs/remotes/..." in place of a vanished remote-tracking ref.
+        Ok(git(&self.root, &["show-ref", "--verify", upstream])
+            .and_then(|_| git_report(&self.root, &["branch", &set, "--", name]))
+            .err()
+            .map(|e| format!("Could not restore upstream '{upstream}'. {e}")))
     }
 
     /// A row's Fetch: its upstream's branch from its remote (the
@@ -261,7 +356,8 @@ impl Repo {
         let Some((remote, branch)) = &row.remote else {
             anyhow::bail!("'{}' has no upstream", row.name);
         };
-        git_report(&self.root, &["fetch", remote, branch]).map_err(crate::conflict::sentence)
+        let source = format!("refs/heads/{branch}");
+        git_report(&self.root, &["fetch", "--", remote, &source]).map_err(crate::conflict::sentence)
     }
 }
 
@@ -336,8 +432,122 @@ impl Repo {
 }
 
 #[cfg(test)]
+pub(super) fn with_branches(test: impl FnOnce(&Repo)) {
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repo = Repo::init(root).unwrap();
+    git(root, &["config", "user.email", "weep@example.com"]).unwrap();
+    git(root, &["config", "user.name", "WEEP Test"]).unwrap();
+    git(root, &["config", "commit.gpgsign", "false"]).unwrap();
+    git(root, &["checkout", "-b", "trunk"]).unwrap();
+    std::fs::write(root.join("note"), "original").unwrap();
+    git(root, &["add", "note"]).unwrap();
+    git(root, &["commit", "-m", "base"]).unwrap();
+    git(root, &["init", "-q", "--bare", "origin.git"]).unwrap();
+    git(root, &["remote", "add", "origin", "./origin.git"]).unwrap();
+    test(&repo);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpublished_commits_exclude_every_remote_but_keep_the_total_beyond_the_page() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            let (total, local) = repo.unpublished_commits(1).unwrap();
+            assert_eq!(total, 1);
+            assert_eq!(local[0].summary, "base");
+            run(&["push", "origin", "trunk"]);
+            run(&["checkout", "-b", "review"]);
+            for name in ["one", "two"] {
+                run(&["commit", "--allow-empty", "-m", name]);
+            }
+            let (total, local) = repo.unpublished_commits(1).unwrap();
+            assert_eq!(total, 2);
+            assert_eq!(local.len(), 1);
+            assert_eq!(local[0].summary, "two");
+            run(&["remote", "add", "second", "."]);
+            run(&[
+                "fetch",
+                "second",
+                "refs/heads/review:refs/remotes/second/seen",
+            ]);
+            let (total, local) = repo.unpublished_commits(20).unwrap();
+            assert_eq!(total, 0);
+            assert!(local.is_empty());
+            assert_eq!(repo.history(None, 1).unwrap()[0].summary, "two");
+            assert!(repo.upstream().is_none());
+        });
+    }
+
+    #[test]
+    fn tracking_a_remote_head_changes_only_the_local_upstream() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["push", "origin", "trunk:team/shared"]);
+            run(&["remote", "set-head", "origin", "team/shared"]);
+            run(&["commit", "--allow-empty", "-m", "local"]);
+            std::fs::write(repo.root.join("note"), "staged").unwrap();
+            run(&["add", "note"]);
+            std::fs::write(repo.root.join("note"), "working").unwrap();
+            let before = || {
+                (
+                    run(&["show-ref"]),
+                    run(&["write-tree"]),
+                    run(&["ls-remote", "origin"]),
+                )
+            };
+            let snapshot = before();
+            let alias = repo
+                .remote_branch_rows()
+                .into_iter()
+                .find(|r| r.name == "origin/HEAD")
+                .unwrap();
+            repo.track_remote_branch("trunk", &alias).unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("origin/team/shared"));
+            assert_eq!(before(), snapshot);
+            assert_eq!(
+                std::fs::read_to_string(repo.root.join("note")).unwrap(),
+                "working"
+            );
+            assert_eq!(repo.ahead_behind().unwrap().ahead, 1);
+        });
+    }
+
+    #[test]
+    fn a_stale_remote_picker_cannot_retarget_a_branch() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["push", "origin", "trunk:one", "trunk:two"]);
+            run(&["remote", "set-head", "origin", "one"]);
+            let rows = repo.remote_branch_rows();
+            let alias = rows.iter().find(|r| r.name == "origin/HEAD").unwrap();
+            let one = rows.iter().find(|r| r.name == "origin/one").unwrap();
+            run(&["remote", "set-head", "origin", "two"]);
+            assert!(repo.track_remote_branch("trunk", alias).is_err());
+            run(&["checkout", "-b", "other"]);
+            assert!(repo.track_remote_branch("trunk", one).is_err());
+            assert!(repo.upstream().is_none());
+            run(&["checkout", "trunk"]);
+            assert!(repo.upstream().is_none());
+            run(&["config", "branch.trunk.remote", "vanished"]);
+            run(&["config", "branch.trunk.merge", "refs/heads/old"]);
+            assert!(repo.track_remote_branch("trunk", one).is_err());
+            assert_eq!(run(&["config", "branch.trunk.remote"]), b"vanished\n");
+            run(&["branch", "--set-upstream-to=origin/two", "trunk"]);
+            assert!(repo.track_remote_branch("trunk", one).is_err());
+            assert_eq!(repo.upstream().as_deref(), Some("origin/two"));
+        });
+    }
 
     #[test]
     fn goto_lists_local_branches_then_remote_ones_without_a_remote_head() {
@@ -361,7 +571,9 @@ mod tests {
             current,
             upstream: None,
             remote: None,
+            push_remote: None,
             counts: None,
+            push_elsewhere: false,
             time,
         }
     }
@@ -393,9 +605,10 @@ mod tests {
 
     #[test]
     fn rows_and_remotes_parse() {
-        let out = "feature\x00 \x00origin/feature\x00origin\x00refs/heads/feature\x00100\n\
-                   main\x00*\x00origin/main\x00origin\x00refs/heads/main\x00200\n\
-                   local\x00 \x00\x00\x00\x00300\n";
+        let out =
+            "feature\x00 \x00origin/feature\x00origin\x00refs/heads/feature\x00100\x00behind 2\n\
+                   main\x00*\x00origin/main\x00origin\x00refs/heads/main\x00200\x00gone\n\
+                   local\x00 \x00\x00\x00\x00300\x00\n";
         let rows = parse_branch_rows(out);
         assert_eq!(rows.len(), 3);
         assert!(rows[1].current);
@@ -404,13 +617,9 @@ mod tests {
             Some(("origin".to_string(), "feature".to_string()))
         );
         assert!(rows[2].upstream.is_none() && rows[2].can_push() && !rows[2].can_fetch());
-        let mut synced = rows[0].clone();
-        synced.counts = Some(AheadBehind {
-            ahead: 0,
-            behind: 2,
-        });
-        assert!(!synced.can_push() && synced.can_fetch());
-        assert_eq!(synced.counts_text(), "↑0 ↓2");
+        assert!(!rows[0].can_push() && rows[0].can_fetch());
+        assert_eq!(rows[0].counts_text(), "↑0 ↓2");
+        assert_eq!(rows[1].counts, None);
         assert_eq!(rows[2].counts_text(), "↑0 ↓0");
 
         let remotes = parse_remote_branches(
@@ -420,6 +629,551 @@ mod tests {
         assert_eq!(names, ["origin/HEAD", "origin/main", "origin/feature"]);
         assert_eq!(remotes[0].local_name(), "main");
         assert_eq!(remotes[2].local_name(), "feature");
+    }
+
+    #[test]
+    fn stale_menu_cannot_sync_the_new_current_branch_even_on_the_same_commit() {
+        with_branches(|repo| {
+            git(&repo.root, &["config", "push.default", "simple"]).unwrap();
+            git(&repo.root, &["switch", "-c", "other"]).unwrap();
+            for err in [
+                repo.prepare_push_on("trunk").unwrap_err(),
+                repo.pull_on("trunk").unwrap_err(),
+                repo.pull_for_push_on("trunk").unwrap_err(),
+            ] {
+                assert!(err.to_string().contains("current branch changed"), "{err}");
+            }
+            assert_eq!(repo.prepare_push_on("other").unwrap().branch, "other");
+        });
+    }
+
+    #[test]
+    fn an_up_to_date_upstream_does_not_disable_publishing_to_a_fork() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["config", "push.default", "simple"]);
+            run(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+            run(&["branch", "--set-upstream-to=origin/trunk", "trunk"]);
+            let current = || repo.current_branch_row("trunk").unwrap();
+            assert!(!current().can_push());
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&["config", "remote.pushDefault", "fork"]);
+            let row = current();
+            assert_eq!(row.counts.unwrap().ahead, 0);
+            assert!(row.can_push());
+            assert_eq!(repo.prepare_push_on("trunk").unwrap().remote, "fork");
+            run(&["config", "branch.trunk.pushRemote", "origin"]);
+            assert!(!current().can_push());
+            run(&[
+                "config",
+                "remote.origin.push",
+                "refs/heads/trunk:refs/heads/publish",
+            ]);
+            assert!(current().can_push());
+        });
+    }
+
+    #[test]
+    fn branch_rows_count_both_sides_of_each_upstream() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+            run(&["branch", "--set-upstream-to=origin/topic", "trunk"]);
+            run(&["branch", "--track", "behind", "origin/topic"]);
+            let current = || repo.branch_rows().unwrap().remove(0);
+            assert_eq!(current().counts, Some(AheadBehind::default()));
+            run(&["commit", "--allow-empty", "-m", "local"]);
+            assert_eq!(current().counts_text(), "↑1 ↓0");
+            assert!(current().can_push());
+            run(&["checkout", "-b", "other", "behind"]);
+            run(&["commit", "--allow-empty", "-m", "remote"]);
+            run(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+            run(&["tag", "trunk"]);
+            let rows = repo.branch_rows().unwrap();
+            let row = |name| rows.iter().find(|r| r.name == name).unwrap();
+            assert_eq!(row("trunk").counts_text(), "↑1 ↓1");
+            assert!(row("trunk").can_push());
+            assert_eq!(row("behind").counts_text(), "↑0 ↓1");
+            assert!(!row("behind").can_push());
+            assert_eq!(row("other").counts, None);
+        });
+    }
+
+    #[test]
+    fn a_missing_branch_never_restores_a_file_or_detaches_at_a_tag() {
+        with_branches(|repo| {
+            let note = repo.root.join("note");
+            std::fs::write(&note, "unsaved").unwrap();
+            assert!(repo.checkout_report("note").is_err());
+            assert!(repo.checkout_local("note").is_err());
+            assert_eq!(std::fs::read_to_string(note).unwrap(), "unsaved");
+            git(&repo.root, &["tag", "missing"]).unwrap();
+            git(&repo.root, &["tag", "refs/heads/missing"]).unwrap();
+            assert!(repo.checkout_report("missing").is_err());
+            assert!(repo.checkout_local("missing").is_err());
+            assert!(repo.create_branch_from("copy", "missing").is_err());
+            assert!(repo.branch_commit("missing").is_err());
+            assert!(repo.push_branch(&row("missing", false, 0), "copy").is_err());
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+        });
+    }
+
+    #[test]
+    fn creating_a_branch_preserves_an_unfinished_merge() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["checkout", "-b", "topic"]);
+            std::fs::write(repo.root.join("note"), "merged").unwrap();
+            run(&["commit", "-am", "topic"]);
+            run(&["checkout", "trunk"]);
+            run(&["merge", "--no-ff", "--no-commit", "topic"]);
+            let pending = run(&["rev-parse", "--verify", "MERGE_HEAD"]);
+            assert!(repo.create_branch("new").is_err());
+            assert!(repo.create_branch_from("copy", "topic").is_err());
+            assert_eq!(run(&["rev-parse", "--verify", "MERGE_HEAD"]), pending);
+            assert_eq!(run(&["show", ":note"]), b"merged");
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_packed_branch_cannot_be_shadowed_by_a_different_case() {
+        with_branches(|repo| {
+            git(&repo.root, &["branch", "Topic"]).unwrap();
+            git(&repo.root, &["branch", "Тема"]).unwrap();
+            assert!(repo.checkout_local("topic").is_err());
+            git(&repo.root, &["pack-refs", "--all"]).unwrap();
+            assert!(repo.create_branch("topic").is_err());
+            assert!(repo.create_branch("тема").is_err());
+            assert!(repo.create_branch_from("topic", "trunk").is_err());
+            assert!(!repo.branch_exists("topic"));
+            repo.checkout_local("Topic").unwrap();
+            assert_eq!(repo.branch().as_deref(), Some("Topic"));
+        });
+    }
+
+    #[test]
+    fn current_push_is_limited_to_the_configured_branch_even_after_pruning() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&["branch", "other"]);
+            run(&["push", "-u", "fork", "trunk:review", "other"]);
+            let old = run(&["rev-parse", "HEAD"]);
+            run(&["config", "push.default", "upstream"]);
+            run(&["commit", "--allow-empty", "-m", "next"]);
+            run(&["branch", "-f", "other", "HEAD"]);
+            run(&["update-ref", "-d", "refs/remotes/fork/review"]);
+            repo.push().unwrap();
+            let remote = |name| run(&["--git-dir=fork.git", "rev-parse", name]);
+            assert_eq!(remote("refs/heads/review"), run(&["rev-parse", "HEAD"]));
+            run(&["commit", "--allow-empty", "-m", "again"]);
+            run(&["config", "push.default", "matching"]);
+            assert!(repo.push().is_err());
+            assert_eq!(remote("refs/heads/review"), run(&["rev-parse", "HEAD~"]));
+            assert_eq!(remote("refs/heads/other"), old);
+            assert_eq!(repo.upstream().as_deref(), Some("fork/review"));
+            assert!(run(&["--git-dir=origin.git", "for-each-ref"]).is_empty());
+        });
+    }
+
+    #[test]
+    fn push_confirmation_is_for_one_branch_tip_and_destination() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["init", "-q", "--bare", "fork.git"]);
+            let plan = repo.prepare_push().unwrap();
+            assert_eq!(plan.branch, "trunk");
+            assert_eq!(plan.id, repo.head_id().unwrap());
+            assert_eq!(plan.remote, "origin");
+            assert_eq!(plan.destination, "trunk");
+            assert_eq!(plan.commits, None);
+            run(&["switch", "-c", "other"]);
+            assert!(repo.push_prepared(&plan).is_err());
+            run(&["switch", "trunk"]);
+            run(&["config", "remote.origin.pushurl", "./fork.git"]);
+            assert!(repo.push_prepared(&plan).is_err());
+            run(&["config", "--unset", "remote.origin.pushurl"]);
+            run(&[
+                "config",
+                "remote.origin.push",
+                "refs/heads/trunk:refs/heads/review",
+            ]);
+            assert!(repo.push_prepared(&plan).is_err());
+            run(&["config", "--unset", "remote.origin.push"]);
+            run(&["commit", "--allow-empty", "-m", "new"]);
+            assert!(repo.push_prepared(&plan).is_err());
+            assert!(run(&["--git-dir=origin.git", "for-each-ref"]).is_empty());
+            assert!(run(&["--git-dir=fork.git", "for-each-ref"]).is_empty());
+        });
+    }
+
+    #[test]
+    fn named_push_pins_the_commit_even_when_a_branch_and_tag_have_its_id() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            let topic = repo.head_id().unwrap();
+            run(&["branch", "topic"]);
+            run(&["tag", "-a", "-m", "extra", "extra"]);
+            run(&["config", "push.followTags", "true"]);
+            run(&[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/vendor/*",
+            ]);
+            run(&["commit", "--allow-empty", "-m", "other"]);
+            run(&["branch", &topic]);
+            run(&["tag", &topic]);
+            let row = || {
+                repo.branch_rows()
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.name == "topic")
+                    .unwrap()
+            };
+            let plan = repo.prepare_push_branch(&row(), "incoming").unwrap();
+            assert_eq!(plan.id, topic);
+            assert_eq!(plan.destination, "incoming");
+            repo.push_prepared(&plan).unwrap();
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+            assert_eq!(row().upstream.as_deref(), Some("vendor/incoming"));
+            let remote = || {
+                run(&[
+                    "--git-dir=origin.git",
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                ])
+            };
+            assert_eq!(
+                String::from_utf8(remote()).unwrap().trim(),
+                format!("refs/heads/incoming {topic}")
+            );
+            run(&["config", "push.default", "upstream"]);
+            let plan = repo.prepare_push_branch(&row(), "topic").unwrap();
+            assert_eq!(plan.commits, Some(0));
+            run(&["branch", "-f", "topic", "HEAD"]);
+            assert!(repo.push_prepared(&plan).is_err());
+            assert_eq!(
+                String::from_utf8(remote()).unwrap().trim(),
+                format!("refs/heads/incoming {topic}")
+            );
+        });
+    }
+
+    #[test]
+    fn creating_a_remote_branch_must_not_advance_an_existing_one() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["push", "-u", "origin", "trunk"]);
+            let old = run(&["rev-parse", "trunk"]);
+            run(&["switch", "-c", "topic"]);
+            run(&["commit", "--allow-empty", "-m", "topic"]);
+            run(&["switch", "trunk"]);
+            let row = repo.branch_rows().unwrap().remove(1);
+            assert_eq!(row.name, "topic");
+            assert!(row.remote.is_none());
+            let plan = repo.prepare_push_branch(&row, "fresh").unwrap();
+            run(&[
+                "--git-dir=origin.git",
+                "update-ref",
+                "refs/heads/fresh",
+                "refs/heads/trunk",
+            ]);
+            // Git reports success for an existing branch at the same tip.
+            run(&["push", "origin", "topic:already-there"]);
+            for (name, result) in [
+                ("fresh", repo.push_prepared(&plan)),
+                ("trunk", repo.push_branch(&row, "trunk")),
+                ("already-there", repo.push_branch(&row, "already-there")),
+            ] {
+                let error = result.unwrap_err().to_string();
+                let reason = format!("'origin/{name}' already exists");
+                assert!(error.contains(&reason), "{error}");
+            }
+            for name in ["refs/heads/fresh", "refs/heads/trunk"] {
+                assert_eq!(run(&["--git-dir=origin.git", "rev-parse", name]), old);
+            }
+            assert!(repo.branch_rows().unwrap()[1].remote.is_none());
+        });
+    }
+
+    #[test]
+    fn push_reports_the_branch_and_tip_without_the_url_or_refspec() {
+        with_branches(|repo| {
+            let created = repo.push().unwrap();
+            assert_eq!(created, "Created 'origin/trunk'.");
+            let same = repo.push().unwrap();
+            assert_eq!(same, "'origin/trunk' is up to date.");
+            git(&repo.root, &["commit", "--allow-empty", "-m", "change"]).unwrap();
+            let id = repo.head_id().unwrap();
+            let advanced = repo.push().unwrap();
+            assert_eq!(advanced, format!("Pushed {} to 'origin/trunk'.", &id[..7]));
+            git(&repo.root, &["switch", "-c", "fruit/груши"]).unwrap();
+            assert_eq!(repo.push().unwrap(), "Created 'origin/fruit/груши'.");
+            git(&repo.root, &["branch", "-f", "trunk", "HEAD^"]).unwrap();
+            git(&repo.root, &["switch", "trunk"]).unwrap();
+            let refused = repo.push().unwrap_err().to_string();
+            assert!(refused.contains("origin/trunk"), "{refused}");
+            assert!(!refused.contains("origin.git"), "{refused}");
+        });
+    }
+
+    #[test]
+    fn publication_uses_the_shown_remote_and_rechecks_its_url() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&["config", "remote.pushDefault", "origin"]);
+            let row = repo.current_branch_row("trunk").unwrap();
+            assert_eq!(row.push_remote.as_deref(), Some("origin"));
+            assert_eq!(repo.remote_names().unwrap(), ["fork", "origin"]);
+            let plan = repo.prepare_publish(&row, "fork", "review/fruit").unwrap();
+            assert_eq!(plan.remote, "fork");
+            run(&["remote", "set-url", "--push", "fork", "./origin.git"]);
+            assert!(repo.push_prepared(&plan).is_err());
+            assert!(repo.upstream().is_none());
+            assert!(run(&["--git-dir=fork.git", "for-each-ref"]).is_empty());
+            run(&["remote", "set-url", "--push", "fork", "./fork.git"]);
+            repo.push_prepared(&plan).unwrap();
+            assert!(run(&["--git-dir=origin.git", "for-each-ref"]).is_empty());
+            assert_eq!(
+                run(&["--git-dir=fork.git", "rev-parse", "refs/heads/review/fruit"]),
+                run(&["rev-parse", "HEAD"])
+            );
+            assert_eq!(repo.upstream().as_deref(), Some("fork/review/fruit"));
+            let tracked = repo.current_branch_row("trunk").unwrap();
+            assert!(repo.prepare_publish(&tracked, "origin", "other").is_err());
+        });
+    }
+
+    #[test]
+    fn publication_never_substitutes_another_remote_or_overrides_its_push_rule() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&[
+                "config",
+                "remote.fork.push",
+                "refs/heads/trunk:refs/heads/restricted",
+            ]);
+            let row = repo.current_branch_row("trunk").unwrap();
+            assert!(repo.prepare_publish(&row, "fork", "other").is_err());
+            assert!(repo.prepare_publish(&row, "not-a-remote", "topic").is_err());
+            let plan = repo.prepare_publish(&row, "origin", "topic").unwrap();
+            run(&["remote", "rename", "origin", "previous"]);
+            assert!(repo.push_prepared(&plan).is_err());
+            assert!(run(&["--git-dir=origin.git", "for-each-ref"]).is_empty());
+            assert!(run(&["--git-dir=fork.git", "for-each-ref"]).is_empty());
+        });
+    }
+
+    #[test]
+    fn first_push_sets_tracking_but_does_not_guess_between_remotes() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            repo.create_branch("fresh").unwrap();
+            repo.push().unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("origin/fresh"));
+            run(&["remote", "rename", "origin", "primary"]);
+            repo.create_branch("second").unwrap();
+            run(&["config", "push.default", "current"]);
+            repo.push().unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("primary/second"));
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            repo.create_branch("third").unwrap();
+            assert!(repo.push().is_err());
+            assert!(run(&["--git-dir=fork.git", "for-each-ref"]).is_empty());
+            run(&["config", "remote.pushDefault", "fork"]);
+            let row = repo.branch_rows().unwrap().remove(0);
+            repo.push_branch(&row, "publish").unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("fork/publish"));
+            repo.create_branch("auto").unwrap();
+            run(&["config", "push.default", "upstream"]);
+            run(&["config", "push.autoSetupRemote", "true"]);
+            assert!(repo.push().is_err());
+            run(&["config", "branch.auto.remote", "fork"]);
+            repo.push().unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("fork/auto"));
+        });
+    }
+
+    #[test]
+    fn a_remote_without_a_url_cannot_push_to_a_same_named_directory() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["config", "--unset", "remote.origin.url"]);
+            run(&["init", "-q", "--bare", "origin"]);
+            assert!(repo.push().is_err());
+            assert!(run(&["--git-dir=origin", "for-each-ref"]).is_empty());
+        });
+    }
+
+    #[test]
+    fn push_respects_default_modes_and_does_not_change_the_upstream() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["push", "-u", "origin", "trunk:review"]);
+            let old = run(&["rev-parse", "HEAD"]);
+            run(&["commit", "--allow-empty", "-m", "next"]);
+            assert!(repo.push().is_err());
+            for mode in ["simple", "nothing"] {
+                run(&["config", "push.default", mode]);
+                assert!(repo.push().is_err());
+            }
+            run(&["config", "push.default", "current"]);
+            repo.push().unwrap();
+            let remote = |name| run(&["--git-dir=origin.git", "rev-parse", name]);
+            assert_eq!(remote("refs/heads/review"), old);
+            assert_eq!(remote("refs/heads/trunk"), run(&["rev-parse", "HEAD"]));
+            assert_eq!(repo.upstream().as_deref(), Some("origin/review"));
+            run(&["config", "push.default", "upstream"]);
+            run(&["config", "--add", "branch.trunk.merge", "refs/heads/review"]);
+            assert!(repo.push().is_err());
+            assert_eq!(remote("refs/heads/review"), old);
+        });
+    }
+
+    #[test]
+    fn row_push_uses_its_own_remote_and_respects_an_explicit_destination() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&["push", "-u", "origin", "trunk"]);
+            run(&["switch", "-c", "topic"]);
+            run(&["push", "-u", "origin", "topic:review"]);
+            let old = run(&["rev-parse", "HEAD"]);
+            run(&["commit", "--allow-empty", "-m", "topic"]);
+            let tip = run(&["rev-parse", "HEAD"]);
+            run(&["switch", "trunk"]);
+            let row = repo.branch_rows().unwrap().remove(1);
+            assert_eq!(row.name, "topic");
+            run(&["config", "remote.pushDefault", "fork"]);
+            run(&["config", "push.default", "upstream"]);
+            assert!(repo.push_branch(&row, "topic").is_err());
+            run(&["config", "push.default", "simple"]);
+            repo.push_branch(&row, "topic").unwrap();
+            assert_eq!(
+                run(&["--git-dir=fork.git", "rev-parse", "refs/heads/topic"]),
+                tip
+            );
+            assert_eq!(
+                run(&["--git-dir=origin.git", "rev-parse", "refs/heads/review"]),
+                old
+            );
+            run(&["config", "branch.topic.pushRemote", "origin"]);
+            run(&[
+                "config",
+                "remote.origin.push",
+                "refs/heads/trunk:refs/heads/other",
+            ]);
+            assert!(repo.push_branch(&row, "topic").is_err());
+            run(&[
+                "config",
+                "remote.origin.push",
+                "refs/heads/topic:refs/heads/patch",
+            ]);
+            run(&["config", "push.default", "nothing"]);
+            repo.push_branch(&row, "topic").unwrap();
+            assert_eq!(
+                run(&["--git-dir=origin.git", "rev-parse", "refs/heads/patch"]),
+                tip
+            );
+            run(&[
+                "config",
+                "--add",
+                "remote.origin.push",
+                "refs/heads/topic:refs/heads/second",
+            ]);
+            assert!(repo.push_branch(&row, "topic").is_err());
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+        });
+    }
+
+    #[test]
+    fn push_and_fetch_name_the_branch_even_with_a_matching_tag() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["tag", "trunk"]);
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+            assert_eq!(repo.branches().unwrap()[0].name, "trunk");
+            run(&["config", "push.default", "nothing"]);
+            assert!(repo.push().is_err());
+            run(&["config", "push.default", "simple"]);
+            repo.push().unwrap();
+            run(&["push", "origin", "refs/tags/trunk"]);
+            run(&["update-ref", "-d", "refs/remotes/origin/trunk"]);
+            repo.fetch_branch(&repo.branch_rows().unwrap()[0]).unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("origin/trunk"));
+
+            run(&["switch", "--detach"]);
+            let short = repo.branch().unwrap();
+            run(&["branch", &short]);
+            assert!(repo.push().is_err());
+            assert!(repo.branches().unwrap().iter().all(|b| !b.current));
+        });
+    }
+
+    #[test]
+    fn restore_recovers_tracking_or_warns_and_keeps_the_local_commits() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["branch", "copy"]);
+            run(&["push", "-u", "origin", "copy:review"]);
+            let deleted = repo.delete_branch("copy").unwrap();
+            assert!(repo.restore_branch(&deleted).unwrap().is_none());
+            assert_eq!(run(&["rev-parse", "copy@{u}"]), run(&["rev-parse", "HEAD"]));
+            assert!(repo.restore_branch(&deleted).is_err());
+            let deleted = repo.delete_branch("copy").unwrap();
+            run(&["update-ref", "-d", "refs/remotes/origin/review"]);
+            run(&["branch", "refs/remotes/origin/review"]);
+            assert!(repo.restore_branch(&deleted).unwrap().is_some());
+            assert_eq!(repo.branch_commit("copy").unwrap(), deleted.commit);
+            assert!(git(&repo.root, &["rev-parse", "--verify", "copy@{u}"]).is_err());
+        });
+    }
+
+    #[test]
+    fn remote_checkout_keeps_the_chosen_remote_and_refuses_a_name_collision() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["remote", "add", "backup", "."]);
+            run(&["update-ref", "refs/remotes/origin/team/topic", "HEAD"]);
+            assert!(repo.checkout_local("team/topic").is_err());
+            run(&["commit", "--allow-empty", "-m", "backup"]);
+            run(&["update-ref", "refs/remotes/backup/team/topic", "HEAD"]);
+            run(&[
+                "symbolic-ref",
+                "refs/remotes/backup/HEAD",
+                "refs/remotes/backup/team/topic",
+            ]);
+            let remotes = repo.remote_branch_rows();
+            let row = |name| remotes.iter().find(|r| r.name == name).unwrap();
+            repo.checkout_remote(row("backup/HEAD")).unwrap();
+            assert_eq!(repo.branch().as_deref(), Some("team/topic"));
+            assert_eq!(repo.upstream().as_deref(), Some("backup/team/topic"));
+            assert_eq!(
+                repo.branch_commit("trunk").unwrap(),
+                repo.branch_commit("team/topic").unwrap()
+            );
+            repo.checkout_local("trunk").unwrap();
+            assert!(repo.checkout_remote(row("origin/team/topic")).is_err());
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+            repo.checkout_remote(row("backup/team/topic")).unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("backup/team/topic"));
+            run(&[
+                "symbolic-ref",
+                "refs/remotes/backup/HEAD",
+                "refs/remotes/origin/team/topic",
+            ]);
+            assert!(repo.checkout_remote(row("backup/HEAD")).is_err());
+        });
     }
 
     /// Against the real git: order, push to a new remote branch, fetch,
@@ -488,9 +1242,10 @@ mod tests {
         assert!(remotes.contains(&"origin/scratch".to_string()));
 
         // Delete an unmerged branch, then Restore.
-        let commit = repo.delete_branch("unmerged").expect("delete");
+        let commit = repo.branch_commit("unmerged").unwrap();
+        let deleted = repo.delete_branch("unmerged").expect("delete");
         assert!(!repo.branch_exists("unmerged"));
-        repo.restore_branch("unmerged", &commit).expect("restore");
+        assert!(repo.restore_branch(&deleted).expect("restore").is_none());
         assert_eq!(repo.branch_commit("unmerged").unwrap(), commit);
 
         // New Branch from 'unmerged': checked out at its commit.

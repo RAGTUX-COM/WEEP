@@ -410,6 +410,9 @@ impl StructureTool {
 }
 
 impl crate::list::ListKeys for StructureTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.rows().len()
     }

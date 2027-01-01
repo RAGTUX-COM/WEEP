@@ -471,7 +471,15 @@ middle of a read is built and not tested.
   with counts (Tables, Views, Routines, Sequences), a table's parts (Columns, Keys, Foreign Keys,
   Indexes, Checks, Triggers) and their rows, in the file tree's row form. A right-click menu and
   the file tree's keys; a double click or Enter on a closed connection opens it, on a table or a
-  view shows its rows (step 5).
+  view shows its rows (step 5). Right opens a branch, then moves to its first child.
+  Left folds it or returns to its parent. In the Fleet skin, Collapse All keeps the current
+  connection selected. More Actions holds the connections file, import and paste commands.
+  The arrow at the end of a table or view row opens its data without changing which columns
+  are expanded. Open Data is also in the row menu (Shift+F10). Hover over a column for its
+  constraints, default and key roles, or over a connection for the server and link details.
+  With no connections, click a driver to start a connection or move through the choices
+  with the arrows or Tab, then press Enter or Space. The last two choices open the
+  connections file or import from DataGrip.
 - **Actions**: Connect, Disconnect, Refresh, Cancel, Test Connection (a notification: what
   answered and how fast), Copy Name, Copy Qualified Name (quoted, after its schema and DuckDB's
   database; a column after its table; a key, a check or a trigger has none; tested), Open
@@ -1668,10 +1676,10 @@ showed once they met, and the pass over both.
   while it is open, so an agent's `create_connection` (or a paste, or a hand edit) no longer
   leaves it on "No connection"; a file opened afterwards is not guessed for, and the memory goes
   with the file's last editor (a preview tab another file replaces is closed).
-- **The tree's note of an open connection is short** (`database_tool.rs`' `short_link`,
-  `connection_tip`): "PostgreSQL 17.12, TLS, SSH" in the row, "vault via bastion: PostgreSQL
-  17.12, TLS 1.3, SSH bastion" in its tooltip; the tui skin's rows got the tooltip too (a note
-  its cells cut, or one that says less than the whole).
+- **Connection details** (`database_tool.rs`, `connection_row`). The Fleet skin shows
+  “TLS, SSH” on the row. The TUI also shows the server name and version. Hover for
+  the TLS version and SSH host in either skin. If reading the catalog fails, the
+  tooltip shows the error before the link details.
 - **`import_file` and `list_objects` by a schema's name**: on PostgreSQL and DuckDB a schema's
   key is `database:schema`; a tool given `public` read no schema and found its tables missing,
   so `import_file` into an existing table said "there is no table" (found by the test below). A

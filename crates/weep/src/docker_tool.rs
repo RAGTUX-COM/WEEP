@@ -29,8 +29,8 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter,
-    FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Pixels, Point, Render, ScrollHandle,
-    SharedString, Window,
+    FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, Render, ScrollHandle, SharedString,
+    Window,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -77,7 +77,7 @@ pub enum DockerToolEvent {
     Shell(Key),
     Inspect(Key),
     Menu {
-        at: Point<Pixels>,
+        at: crate::menu::Origin,
         entries: Rc<RefCell<Vec<MenuEntry>>>,
     },
 }
@@ -401,7 +401,7 @@ impl DockerTool {
     }
 
     /// The row menu (WEEP's words, but for Fleet's id behind Delete).
-    fn menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn menu(&mut self, ix: usize, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
         self.select(ix, cx);
         let (Some(key), Some(snapshot)) = (self.selected.clone(), &self.snapshot) else {
             return;
@@ -468,7 +468,7 @@ impl DockerTool {
             return;
         }
         cx.emit(DockerToolEvent::Menu {
-            at,
+            at: at.into(),
             entries: Rc::new(RefCell::new(entries)),
         });
     }
@@ -614,6 +614,9 @@ fn find(label: &str, query: &str) -> Option<Vec<usize>> {
 }
 
 impl crate::list::ListKeys for DockerTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.rows().len()
     }
@@ -674,7 +677,7 @@ impl crate::list::ListKeys for DockerTool {
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected_index(&self.rows()) {
-            let at = self.shell.anchor.at(window.mouse_position());
+            let at = self.shell.anchor.menu(window.mouse_position());
             self.menu(ix, at, cx);
         }
     }
@@ -701,13 +704,9 @@ impl Render for DockerTool {
         let rows = self.rows();
         if rows.is_empty() {
             let state = self.empty_state(cx);
-            return root.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(self.shell.empty(state, cx)),
-            );
+            return self
+                .shell
+                .empty_actions(root, state, Vec::new(), window, cx);
         }
         let selected = self.selected_index(&rows);
         let marks: HashMap<usize, Vec<usize>> = self.matches(&rows).into_iter().collect();
@@ -866,8 +865,8 @@ impl DockerTool {
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .font(theme.ui_font.clone())
+            .text_size(gpui::rems(1.))
             .children(children)
             .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
             .into_any_element()

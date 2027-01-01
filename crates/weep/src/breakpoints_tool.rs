@@ -55,20 +55,21 @@
 use crate::actions::{DebugRemoveBreakpoint, DebugToggleEnabledBreakpoint};
 use crate::assets::icon;
 use crate::breakpoints::{BreakpointStore, ExceptionBreakpoint, LineBreakpoint, Look, Properties};
+use crate::checkbox::{checkbox, CheckState};
 use crate::debug_tool::{relative_path, section_title, DebugViewEvent, Follow};
 use crate::debugger::{access_label, DataBreakpointEntry};
 use crate::empty_state::EmptyState;
-use crate::git_tool::{checkbox, tui_list, CheckState};
+use crate::git_tool::tui_list;
 use crate::input::{InputEvent, TextInput};
+use crate::label::{fitted, name_and_detail};
 use crate::skin::{self, Cell, FrameBars, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle,
-    SharedString, Subscription, Window,
+    Focusable, FontWeight, MouseButton, MouseDownEvent, Render, ScrollHandle, SharedString,
+    Subscription, Window,
 };
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -608,7 +609,7 @@ impl BreakpointsTool {
     fn row_menu(
         &mut self,
         ix: usize,
-        position: Point<Pixels>,
+        position: impl Into<crate::menu::Origin>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -622,10 +623,7 @@ impl BreakpointsTool {
         if entries.is_empty() {
             return;
         }
-        cx.emit(DebugViewEvent::Menu {
-            position,
-            entries: Rc::new(RefCell::new(entries)),
-        });
+        cx.emit(DebugViewEvent::menu(position, entries));
     }
 }
 
@@ -741,6 +739,9 @@ impl Render for BreakpointsTool {
 }
 
 impl crate::list::ListKeys for BreakpointsTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.items(cx).len()
     }
@@ -764,7 +765,7 @@ impl crate::list::ListKeys for BreakpointsTool {
         self.toggle_enabled(&DebugToggleEnabledBreakpoint, window, cx);
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.anchor.at(window.mouse_position());
+        let at = self.anchor.menu(window.mouse_position());
         self.row_menu(self.selected, at, window, cx);
     }
 }
@@ -786,7 +787,7 @@ impl BreakpointsTool {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         if items.is_empty() {
             let empty = no_breakpoints().fleet(&theme, &m);
             return self
@@ -805,14 +806,6 @@ impl BreakpointsTool {
         let n_lines = rows.len();
         let n_data = items.iter().filter(|i| matches!(i, Item::Data(_))).count();
         let n_exceptions = items.len() - n_lines - n_data;
-        let tooltips: Vec<Option<String>> = rows
-            .iter()
-            .map(|r| {
-                self.line_text(&r.path, r.line, cx)
-                    .map(|t| t.trim().to_string())
-                    .filter(|t| !t.is_empty())
-            })
-            .collect();
         if self.reveal {
             self.reveal = false;
             // The groups' titles are children of the list too.
@@ -831,10 +824,12 @@ impl BreakpointsTool {
                 .pr(px(m.git_checkbox_right))
                 .flex()
                 .items_center()
-                .child(section_title(text, &theme, &m))
+                .child(section_title(text, &theme))
                 .child(
                     div()
                         .ml(px(m.breakpoints_count_gap))
+                        .mr(px(m.breakpoints_count_gap))
+                        .flex_shrink_0()
                         .text_color(theme.text_secondary)
                         .child(SharedString::from(count.to_string())),
                 )
@@ -854,11 +849,7 @@ impl BreakpointsTool {
         let selected_ix = self.selected;
         // A row: the wash, the 16 px box holding `mark`, the text, then
         // the row's check box at the right.
-        let row = |ix: usize,
-                   id: &'static str,
-                   mark: AnyElement,
-                   text: Vec<AnyElement>,
-                   item: Item| {
+        let row = |ix: usize, id: &'static str, mark: AnyElement, text: gpui::Div, item: Item| {
             let selected = ix == selected_ix;
             let anchor = self.anchor.clone();
             let click = entity.clone();
@@ -903,7 +894,7 @@ impl BreakpointsTool {
                                 .justify_center()
                                 .child(mark),
                         )
-                        .children(text)
+                        .child(text)
                         .child(
                             checkbox(
                                 ElementId::NamedInteger(format!("{id}-check").into(), ix as u64),
@@ -919,16 +910,7 @@ impl BreakpointsTool {
                 )
         };
         let mut children: Vec<AnyElement> = Vec::new();
-        for (ix, (item, tooltip)) in items
-            .into_iter()
-            .zip(
-                tooltips
-                    .into_iter()
-                    .map(Some)
-                    .chain(std::iter::repeat(None)),
-            )
-            .enumerate()
-        {
+        for (ix, item) in items.into_iter().enumerate() {
             if ix == n_lines && n_exceptions > 0 {
                 children.push(
                     title(EXCEPTIONS, n_exceptions)
@@ -952,23 +934,28 @@ impl BreakpointsTool {
                         // Estimate: the gutter's ring.
                         Look::Disabled => ring(dot, d * 0.15).border_color(theme.breakpoint),
                     });
-                    let text = vec![
-                        div()
-                            .flex_shrink_0()
-                            .text_color(theme.list_text)
-                            .child(SharedString::from(r.name.clone()))
-                            .into_any_element(),
-                        div()
-                            .ml(px(m.breakpoints_folder_gap - m.debug_chevron_gap))
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_color(theme.list_text_secondary)
-                            .child(SharedString::from(r.folder.clone()))
-                            .into_any_element(),
-                    ];
-                    row(ix, "bp-row", dot.into_any_element(), text, item.clone())
-                        .when_some(tooltip.flatten(), |d, text| d.tooltip(Tooltip::text(text)))
+                    let detail = (!r.folder.is_empty())
+                        .then(|| fitted(r.folder.clone()).middle().vanishing());
+                    let label = name_and_detail(
+                        r.name.clone(),
+                        detail,
+                        false,
+                        m.breakpoints_folder_gap,
+                        &theme,
+                    );
+                    let tool = entity.clone();
+                    let location = format!("{}:{}", relative_path(&r.path, &self.root), r.line + 1);
+                    let path = r.path.clone();
+                    let line = r.line;
+                    row(ix, "bp-row", dot.into_any_element(), label, item.clone())
+                        .tooltip(move |window, cx| {
+                            let text = tool.update(cx, |this, cx| this.line_text(&path, line, cx));
+                            let tip = match text.as_deref().map(str::trim) {
+                                Some(text) if !text.is_empty() => format!("{location}\n{text}"),
+                                _ => location.clone(),
+                            };
+                            Tooltip::text(tip)(window, cx)
+                        })
                         .into_any_element()
                 }
                 Item::Exception(e) => {
@@ -978,13 +965,12 @@ impl BreakpointsTool {
                     } else {
                         "expui/breakpoints/breakpointExceptionDisabled"
                     };
-                    let text = vec![div()
+                    let text = div()
                         .min_w_0()
                         .flex_1()
                         .truncate()
                         .text_color(theme.list_text)
-                        .child(SharedString::from(e.label.clone()))
-                        .into_any_element()];
+                        .child(SharedString::from(e.label.clone()));
                     let mark = icon(glyph, m.icon_size, theme.breakpoint).into_any_element();
                     row(ix, "bp-exc-row", mark, text, item.clone())
                         .tooltip(Tooltip::text(e.filter.clone()))
@@ -1005,21 +991,13 @@ impl BreakpointsTool {
                         ring(square, size * 0.15).border_color(color)
                     };
                     let (name, access) = data_row_text(d);
-                    let text = vec![
-                        div()
-                            .flex_shrink_0()
-                            .text_color(theme.list_text)
-                            .child(SharedString::from(name))
-                            .into_any_element(),
-                        div()
-                            .ml(px(m.breakpoints_folder_gap - m.debug_chevron_gap))
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_color(theme.list_text_secondary)
-                            .child(SharedString::from(access))
-                            .into_any_element(),
-                    ];
+                    let text = name_and_detail(
+                        name,
+                        Some(fitted(access).vanishing()),
+                        false,
+                        m.breakpoints_folder_gap,
+                        &theme,
+                    );
                     row(
                         ix,
                         "bp-data-row",
@@ -1143,7 +1121,7 @@ impl BreakpointsTool {
                                 .flex()
                                 .items_center()
                                 .whitespace_nowrap()
-                                .text_size(px(m.ui_font_size))
+                                .text_size(gpui::rems(1.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
                                 .child(SharedString::from(name)),

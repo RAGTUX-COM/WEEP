@@ -26,9 +26,50 @@ use std::rc::Rc;
 /// The key context a list's element carries beside its own name.
 pub const CONTEXT: &str = "List";
 
-/// The rows PageUp and PageDown move (the Tests tool's since M9; an
-/// estimate: Fleet's tree fit its view in the probe).
+/// Fallback for lists without a measured viewport.
 pub const PAGE: usize = 10;
+
+pub(crate) fn page_rows(height: Pixels, row: f32) -> usize {
+    (f32::from(height) / row.max(1.)).floor().max(1.) as usize
+}
+
+pub(crate) fn page_items(
+    cursor: Option<usize>,
+    len: usize,
+    mv: Move,
+    mut room: usize,
+    height: impl Fn(usize) -> usize,
+) -> usize {
+    let Some(at) = cursor.filter(|&i| i < len) else {
+        return 1;
+    };
+    let mut next = at;
+    while let Some(to) = step(Some(next), len, mv, 1).filter(|&to| to != next) {
+        let Some(left) = room.checked_sub(height(next.min(to)).max(1)) else {
+            break;
+        };
+        room = left;
+        next = to;
+    }
+    at.abs_diff(next).max(1)
+}
+
+pub(crate) fn scroll_page(scroll: &ScrollHandle, cx: &App) -> usize {
+    if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+        return PAGE;
+    }
+    let Some(row) = scroll.bounds_for_item(0) else {
+        return PAGE;
+    };
+    page_rows(scroll.bounds().size.height, row.size.height.into())
+}
+
+pub(crate) fn uniform_page(scroll: &gpui::UniformListScrollHandle, row: f32, cx: &App) -> usize {
+    if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+        return PAGE;
+    }
+    page_rows(scroll.0.borrow().base_handle.bounds().size.height, row)
+}
 
 gpui::actions!(
     list,
@@ -59,6 +100,22 @@ gpui::actions!(
 pub struct Anchor(Rc<Cell<Bounds<Pixels>>>);
 
 impl Anchor {
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn bounds(&self) -> Bounds<Pixels> {
+        self.0.get()
+    }
+
+    pub(crate) fn overlay(&self, menu: impl IntoElement, border: Pixels) -> impl IntoElement {
+        let trigger = self.clone();
+        crate::menu_placement::overlay(menu, move |slot, viewport, _| {
+            trigger.0.set(slot.dilate(border));
+            viewport
+        })
+    }
+
     /// The child that records its row's place.
     pub fn child(&self) -> impl IntoElement {
         crate::focus_cycle::bounds(self.0.clone())
@@ -70,6 +127,24 @@ impl Anchor {
         let b = self.0.get();
         if b.size.height > px(0.) {
             b.bottom_left()
+        } else {
+            fallback
+        }
+    }
+
+    pub fn menu(&self, fallback: Point<Pixels>) -> crate::menu::Origin {
+        let row = self.bounds();
+        if row.size.height > px(0.) {
+            crate::menu::Origin::Row(row)
+        } else {
+            fallback.into()
+        }
+    }
+
+    pub fn beside(&self, fallback: Point<Pixels>) -> Point<Pixels> {
+        let b = self.0.get();
+        if b.size.height > px(0.) {
+            b.top_right()
         } else {
             fallback
         }
@@ -254,9 +329,15 @@ pub trait ListKeys: Sized + 'static {
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize>;
     /// Selects row `ix` (and scrolls it into view).
     fn list_set_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>);
-    /// The rows a page moves.
-    fn list_page(&self) -> usize {
+    /// Page height in rows, or pixels for cards of different heights.
+    fn list_page(&self, _: &Window, _: &App) -> usize {
         PAGE
+    }
+    fn list_page_items(&self, _: Move, rows: usize, _: &App) -> usize {
+        rows
+    }
+    fn list_step(&self, at: Option<usize>, len: usize, mv: Move, page: usize) -> Option<usize> {
+        step(at, len, mv, page)
     }
     /// The list's own focus, for a list whose element holds other things
     /// that take keys (an embedded editor, a grid): the list's keys act
@@ -395,16 +476,13 @@ fn vim_key<T: ListKeys>(
     let id = cx.entity_id();
     let pending = G_PENDING.with(|g| g.take()) == Some(id);
     let helix = crate::helix::enabled(cx);
-    let Some(key) = modal_list_key(&event.keystroke, pending, this.list_page(), helix) else {
+    let Some(key) = modal_list_key(&event.keystroke, pending, this.list_page(window, cx), helix)
+    else {
         return;
     };
     match key {
         VimListKey::G => G_PENDING.with(|g| g.set(Some(id))),
-        VimListKey::Move(mv, times) => {
-            for _ in 0..times {
-                moved(this, mv, window, cx);
-            }
-        }
+        VimListKey::Move(mv, times) => moved(this, mv, times, window, cx),
         VimListKey::Search => {
             if !this.list_search(window, cx) {
                 return;
@@ -414,10 +492,23 @@ fn vim_key<T: ListKeys>(
     cx.stop_propagation();
 }
 
-fn moved<T: ListKeys>(this: &mut T, mv: Move, window: &mut Window, cx: &mut Context<T>) {
+fn moved<T: ListKeys>(
+    this: &mut T,
+    mv: Move,
+    times: usize,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
     let len = this.list_len(cx);
     let at = this.list_cursor(cx);
-    if let Some(to) = step(at, len, mv, this.list_page()) {
+    let (page, times) = match mv {
+        Move::PageUp | Move::PageDown => {
+            (this.list_page_items(mv, this.list_page(window, cx), cx), 1)
+        }
+        _ if times > 1 => (PAGE, this.list_page_items(mv, times, cx)),
+        _ => (PAGE, times),
+    };
+    if let Some(to) = (0..times).fold(at, |at, _| this.list_step(at, len, mv, page)) {
         this.list_set_cursor(to, window, cx);
     }
 }
@@ -445,13 +536,13 @@ fn on<T: ListKeys, A: gpui::Action>(
 /// caller gives it the key context ([`context`]) and the focus.
 pub fn keys<T: ListKeys, E: InteractiveElement>(element: E, cx: &mut Context<T>) -> E {
     element
-        .on_action(cx.listener(on::<T, Up>(|t, w, cx| moved(t, Move::Up, w, cx))))
-        .on_action(cx.listener(on::<T, Down>(|t, w, cx| moved(t, Move::Down, w, cx))))
-        .on_action(cx.listener(on::<T, Home>(|t, w, cx| moved(t, Move::Home, w, cx))))
-        .on_action(cx.listener(on::<T, End>(|t, w, cx| moved(t, Move::End, w, cx))))
-        .on_action(cx.listener(on::<T, PageUp>(|t, w, cx| moved(t, Move::PageUp, w, cx))))
+        .on_action(cx.listener(on::<T, Up>(|t, w, cx| moved(t, Move::Up, 1, w, cx))))
+        .on_action(cx.listener(on::<T, Down>(|t, w, cx| moved(t, Move::Down, 1, w, cx))))
+        .on_action(cx.listener(on::<T, Home>(|t, w, cx| moved(t, Move::Home, 1, w, cx))))
+        .on_action(cx.listener(on::<T, End>(|t, w, cx| moved(t, Move::End, 1, w, cx))))
+        .on_action(cx.listener(on::<T, PageUp>(|t, w, cx| moved(t, Move::PageUp, 1, w, cx))))
         .on_action(cx.listener(on::<T, PageDown>(|t, w, cx| {
-            moved(t, Move::PageDown, w, cx)
+            moved(t, Move::PageDown, 1, w, cx)
         })))
         .on_action(cx.listener(on::<T, Left>(T::list_left)))
         .on_action(cx.listener(on::<T, Right>(T::list_right)))
@@ -477,6 +568,38 @@ mod tests {
         assert_eq!(step(Some(2), 5, Move::Up, PAGE), Some(1));
         assert_eq!(step(Some(2), 5, Move::Home, PAGE), Some(0));
         assert_eq!(step(Some(2), 5, Move::End, PAGE), Some(4));
+    }
+
+    #[test]
+    fn page_keys_count_expanded_cards_on_the_way_up_and_down() {
+        let spans = [46, 46, 640, 46, 46, 46, 46, 46];
+        let step = |at, mv, room| page_items(Some(at), spans.len(), mv, room, |i| spans[i]);
+        assert_eq!(step(0, Move::PageDown, 150), 2);
+        assert_eq!(step(2, Move::PageDown, 150), 1);
+        assert_eq!(step(3, Move::PageUp, 150), 1);
+        assert_eq!(step(3, Move::PageDown, 150), 3);
+        assert_eq!(step(6, Move::PageUp, 150), 3);
+        assert_eq!(step(6, Move::Up, 75), 1);
+        assert_eq!(step(3, Move::Down, 92), 2);
+        assert_eq!(step(3, Move::Down, 91), 1);
+        assert_eq!(step(3, Move::Up, 32), 1);
+        assert_eq!(step(3, Move::Down, 0), 1);
+    }
+
+    #[test]
+    fn page_keys_follow_the_viewport_and_the_row_height() {
+        for (height, row, count) in [
+            (0., 26., 1),
+            (17., 42., 1),
+            (313., 52., 6),
+            (313., 26., 12),
+            (769., 30., 25),
+        ] {
+            let page = page_rows(px(height), row);
+            let down = step(Some(3), 64, Move::PageDown, page);
+            assert_eq!(down, Some(3 + count));
+            assert_eq!(step(down, 64, Move::PageUp, page), Some(3));
+        }
     }
 
     #[test]

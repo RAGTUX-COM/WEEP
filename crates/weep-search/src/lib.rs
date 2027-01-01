@@ -25,11 +25,13 @@
 //!   or renames show in the tree and in Goto.
 
 pub mod counterpart;
+pub mod edit_file;
 pub mod everywhere;
 pub mod files;
 pub mod followed;
 pub mod fuzzy;
 pub mod grep;
+mod mask;
 pub mod position;
 pub mod todo;
 pub mod tool;
@@ -37,5 +39,7 @@ pub mod watch;
 
 pub use files::FileIndex;
 pub use fuzzy::{fuzzy_match, FuzzyMatch};
-pub use grep::{match_chars, scope_text, FileMatches, GrepOptions, GrepQuery, LineMatch, Results};
-pub use tool::{counter, match_window, result_rows, QueryHistory, ResultRow, Widen};
+pub use grep::{
+    match_chars, scope_text, FileMatches, GrepOptions, GrepQuery, LineMatch, Replacement, Results,
+};
+pub use tool::{counter, match_window, result_rows, QueryHistory, ResultLayout, ResultRow, Widen};

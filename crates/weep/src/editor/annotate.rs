@@ -170,7 +170,6 @@ pub fn coverage_color(covered: Covered, theme: &Theme) -> Hsla {
 
 use super::EditorView;
 use crate::annotations::{CoverageStore, FileCoverage};
-use crate::breakpoints::BreakpointStore;
 use crate::document::Document;
 use crate::tooltip::Tooltip;
 use gpui::{div, prelude::*, AnyElement, App, Context, Entity};
@@ -196,26 +195,22 @@ impl EditorView {
         }
     }
 
-    /// The gutter marks' tooltips: a spot over each mark in view that says
-    /// the mark's words under the pointer (a breakpoint on the row hides
-    /// the mark, and so its words).
+    /// A breakpoint hides the mark's tooltip only when it takes the same spot.
     pub(super) fn render_mark_tips(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if !self.options.gutter_marks || self.gutter_marks.is_empty() {
             return Vec::new();
         }
-        let breakpoints: Vec<usize> = match self.document.read(cx).path.as_deref() {
-            Some(path) if self.options.show_breakpoints => BreakpointStore::global(cx)
-                .read(cx)
-                .in_file(path)
-                .iter()
-                .map(|b| b.line)
-                .collect(),
-            _ => Vec::new(),
+        let breakpoints = if self.options.show_breakpoints
+            && (self.tm.cell.is_some() || !self.options.run_after_numbers)
+        {
+            self.breakpoint_rows(cx)
+        } else {
+            Vec::new()
         };
         let lh = self.line_height();
         let height = self.last_bounds.size.height;
         let sticky = lh * self.sticky_rows.len() as f32;
-        let x = self.text_offset() + self.run_icon_left();
+        let x = self.text_offset() + gpui::px(self.tm.run_icon_x);
         let width = gpui::px(self.tm.icon_size);
         self.gutter_marks
             .iter()

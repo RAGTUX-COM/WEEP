@@ -1614,9 +1614,6 @@ impl Settings {
 /// Fleet reading the same file clamps what is past its 2.0).
 pub const ZOOM_MIN: f32 = 0.7;
 pub const ZOOM_MAX: f32 = 3.0;
-/// One `zoom-in` or `zoom-out` step. Estimate: Fleet's step is not documented
-/// and the probe has not measured it yet (`docs/fleet-probe.md`).
-pub const ZOOM_STEP: f32 = 0.1;
 
 /// Fleet's value for `terminal.fontFamily` and `terminal.caretShape` that
 /// follows the editor's, as its Settings page writes it.

@@ -16,9 +16,8 @@
 //!   Repository..., Clone.... Sync, Push, Pull and Fetch are grey without a
 //!   remote, Push also with nothing to push, Toggle Git Blame without an
 //!   editor focused and "Create Git Repository..." inside a repository, as
-//!   in Fleet (the menu lanes' probe, 2026-12-18); the two Compare rows and
-//!   Clone... are grey until WEEP has them (`git/compare-with-branch`,
-//!   `git/compare-with-commit`, `git/clone`).
+//!   in Fleet (the menu lanes' probe, 2026-12-18). Current File comparisons
+//!   use the open document (`git_compare.rs`). Clone... is not implemented.
 //! - `git/fetch`, `git/pull-and-push` (Sync) and `git/init` ("Create Git
 //!   Repository...", `git init` in the workspace's folder), plain git
 //!   through `weep-git`.
@@ -26,9 +25,8 @@
 use super::*;
 use crate::actions::{GitFetch, GitInit, GitPullAndPush};
 use crate::git_tool::{AuthorFilter, HistoryChip};
-use crate::menu::{ContextMenu, MenuEntry, MenuEvent, SearchFn};
+use crate::menu::{ContextMenu, MenuEntry, MenuEvent, MenuSearch};
 
-/// The most rows the path chip's search lists.
 const PATH_RESULTS: usize = 50;
 
 impl Workspace {
@@ -38,8 +36,9 @@ impl Workspace {
         let tool = self.git_tool.read(cx);
         crate::main_menu::GitState {
             repo: self.repo.is_some(),
+            comparable_file: self.comparison_file(cx).is_some(),
             can_push: tool.can_push(),
-            remote: tool.has_remote(),
+            remote: !tool.remotes().is_empty(),
         }
     }
 
@@ -55,7 +54,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_git("Sync", |repo| repo.pull_and_push(), cx);
+        self.pull_current(true, cx);
     }
 
     /// `git/init` ("Create Git Repository..."): `git init` in the
@@ -87,87 +86,162 @@ impl Workspace {
         .detach();
     }
 
-    /// A History tool chip's filter menu, hung at `at` (under the chip).
     pub(super) fn show_history_chip(
         &mut self,
         which: HistoryChip,
         at: Point<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let tool = self.history_tool.clone();
-        let (entries, placeholder, search): (Vec<MenuEntry>, &str, Option<SearchFn>) = match which {
-            HistoryChip::Branch => {
-                let entries = repo
-                    .history_refs()
-                    .unwrap_or_default()
+        let placeholder = match which {
+            HistoryChip::Branch => "Branch",
+            HistoryChip::Scope => "Path",
+            HistoryChip::Author => "Author",
+        };
+        let menu = cx.new(|cx| {
+            ContextMenu::loading("Loading…", at, cx).with_filter(placeholder, window, cx)
+        });
+        self.history_tool
+            .update(cx, |t, cx| t.set_open_chip(Some(which), cx));
+        cx.subscribe(&menu, |this, menu, _: &MenuEvent, cx| {
+            if this.menu.as_ref() == Some(&menu) {
+                this.history_tool
+                    .update(cx, |t, cx| t.set_open_chip(None, cx));
+            }
+        })
+        .detach();
+        cx.observe_release(&menu, |this, _, cx| {
+            // The old menu can be released after the next chip opens.
+            if !this
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.read(cx).boxed_filter())
+            {
+                this.history_tool
+                    .update(cx, |t, cx| t.set_open_chip(None, cx));
+            }
+        })
+        .detach();
+        let id = menu.entity_id();
+        self.show_menu(menu, cx);
+        let branch = self
+            .history_tool
+            .read(cx)
+            .chosen_branch()
+            .map(str::to_owned);
+        cx.spawn(async move |this, cx| {
+            let (root, branch, loaded) = cx
+                .background_spawn(async move {
+                    let loaded = ChipRows::load(&repo, which, branch.as_deref());
+                    (repo.root, branch, loaded)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(menu) = this.menu.as_ref().filter(|m| m.entity_id() == id) else {
+                    return;
+                };
+                let result = if this.repo.as_ref().is_none_or(|repo| repo.root != root) {
+                    Err("Repository changed")
+                } else if which == HistoryChip::Scope
+                    && this.history_tool.read(cx).chosen_branch() != branch.as_deref()
+                {
+                    Err("Branch changed")
+                } else {
+                    loaded.map(|rows| rows.entries(root, &this.history_tool, cx))
+                };
+                menu.update(cx, |menu, cx| match result {
+                    Ok((entries, search)) => menu.finish_filter_loading(entries, search, cx),
+                    Err(message) => menu.finish_loading(vec![MenuEntry::disabled(message)], cx),
+                });
+            });
+        })
+        .detach();
+    }
+}
+
+enum ChipRows {
+    Branches(Vec<weep_git::HistoryRef>),
+    Paths(TrackedPaths),
+    Author(Option<String>),
+}
+
+impl ChipRows {
+    fn load(
+        repo: &weep_git::Repo,
+        which: HistoryChip,
+        branch: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        match which {
+            HistoryChip::Branch => repo
+                .history_refs()
+                .map(Self::Branches)
+                .map_err(|_| "Cannot load branches"),
+            HistoryChip::Scope => repo
+                .tracked_files(branch)
+                .map(|files| Self::Paths(TrackedPaths::new(files)))
+                .map_err(|_| "Cannot list tracked files"),
+            HistoryChip::Author => Ok(Self::Author(repo.user_name())),
+        }
+    }
+
+    fn entries(
+        self,
+        root: PathBuf,
+        tool: &Entity<HistoryTool>,
+        cx: &App,
+    ) -> (Vec<MenuEntry>, Option<MenuSearch>) {
+        match self {
+            Self::Branches(refs) => {
+                let entries = refs
                     .into_iter()
                     .map(|r| {
                         let tool = tool.clone();
-                        let name = r.name.clone();
+                        let name = r.history_ref();
                         MenuEntry::custom(r.label(), move |_, cx| {
-                            let chosen = Some(name.clone());
-                            tool.update(cx, |t, cx| t.set_branch(chosen, cx));
+                            tool.update(cx, |t, cx| t.set_branch(Some(name.clone()), cx));
                         })
                     })
                     .collect();
-                (entries, "Branch", None)
+                (entries, None)
             }
-            HistoryChip::Scope => {
-                let scope_row = |scope: Option<PathBuf>| {
-                    let label = match &scope {
+            Self::Paths(paths) => {
+                let mut entries = vec![MenuEntry::Section("Recent".into())];
+                entries.extend(tool.read(cx).recent_scopes().iter().map(|scope| {
+                    let label = match scope {
                         Some(path) => path
-                            .strip_prefix(&repo.root)
+                            .strip_prefix(&root)
                             .unwrap_or(path)
                             .to_string_lossy()
                             .replace('\\', "/"),
-                        None => crate::git_tool::git_root_label(&repo.root),
+                        None => crate::git_tool::git_root_label(&root),
                     };
-                    let tool = tool.clone();
-                    MenuEntry::custom(label, move |_, cx| {
-                        let scope = scope.clone();
-                        tool.update(cx, |t, cx| t.set_file(scope, cx));
-                    })
+                    scope_row(tool, label, scope.clone())
+                }));
+                let tool = tool.clone();
+                let search = MenuSearch {
+                    find: Arc::new(move |query| paths.search(query)),
+                    add: Rc::new(move |entries, label| {
+                        let path = root.join(label.trim_end_matches('/'));
+                        let folder = label.ends_with('/');
+                        let row = scope_row(&tool, label, Some(path));
+                        if folder {
+                            entries.insert(0, row);
+                        } else {
+                            entries.push(row);
+                        }
+                    }),
                 };
-                let mut entries = vec![MenuEntry::Section("Recent".into())];
-                entries.extend(
-                    tool.read(cx)
-                        .recent_scopes()
-                        .iter()
-                        .cloned()
-                        .map(&scope_row),
-                );
-                // Typing searches the tracked files, read once as the menu opens.
-                let files = Rc::new(repo.tracked_files().unwrap_or_default());
-                let root = repo.root.clone();
-                let search_tool = tool.clone();
-                let search: SearchFn = Rc::new(move |query: &str| {
-                    let query = query.trim().to_lowercase();
-                    files
-                        .iter()
-                        .filter(|f| f.to_lowercase().contains(&query))
-                        .take(PATH_RESULTS)
-                        .map(|f| {
-                            let path = root.join(f);
-                            let tool = search_tool.clone();
-                            MenuEntry::custom(f.clone(), move |_, cx| {
-                                let file = Some(path.clone());
-                                tool.update(cx, |t, cx| t.set_file(file, cx));
-                            })
-                        })
-                        .collect()
-                });
-                (entries, "Path", Some(search))
+                (entries, Some(search))
             }
-            HistoryChip::Author => {
+            Self::Author(me) => {
                 let all = tool.clone();
                 let mut entries = vec![MenuEntry::custom("all users", move |_, cx| {
                     all.update(cx, |t, cx| t.set_author(None, cx));
                 })];
-                if let Some(me) = repo.user_name() {
+                if let Some(me) = me {
                     let tool = tool.clone();
                     entries.push(MenuEntry::custom("me", move |_, cx| {
                         let me = Some(AuthorFilter::Me(me.clone()));
@@ -182,23 +256,108 @@ impl Workspace {
                         tool.update(cx, |t, cx| t.set_author(author, cx));
                     }));
                 }
-                (entries, "Author", None)
+                (entries, None)
             }
-        };
-        let menu =
-            cx.new(|cx| ContextMenu::with_filter(entries, placeholder, search, at, None, cx));
-        // The chip shows its menu open until the menu goes.
-        tool.update(cx, |t, cx| t.set_open_chip(Some(which), cx));
-        let closed = tool.clone();
-        cx.subscribe(&menu, move |_, _, _: &MenuEvent, cx| {
-            closed.update(cx, |t, cx| t.set_open_chip(None, cx));
-        })
-        .detach();
-        let released = tool.clone();
-        cx.observe_release(&menu, move |_, _, cx| {
-            released.update(cx, |t, cx| t.set_open_chip(None, cx));
-        })
-        .detach();
-        self.show_menu(menu, cx);
+        }
+    }
+}
+
+fn scope_row(tool: &Entity<HistoryTool>, label: String, scope: Option<PathBuf>) -> MenuEntry {
+    let tool = tool.clone();
+    MenuEntry::custom(label, move |_, cx| {
+        tool.update(cx, |t, cx| t.set_file(scope.clone(), cx));
+    })
+}
+
+/// Fold paths once on the worker. Two contiguous buffers also make closing
+/// a menu cheap in a large checkout. Git paths cannot contain NUL.
+struct TrackedPaths {
+    names: String,
+    folded: String,
+}
+
+impl TrackedPaths {
+    fn new(files: Vec<String>) -> Self {
+        let names = files.join("\0");
+        let folded = names.to_lowercase();
+        Self { names, folded }
+    }
+
+    fn search(&self, query: &str) -> Vec<String> {
+        let query = query
+            .trim()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+            .to_lowercase();
+        let query = query.strip_prefix("./").unwrap_or(&query);
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let prefix = format!("{}/", query.trim_end_matches('/'));
+        let mut folder = None;
+        let mut hits = Vec::new();
+        for (name, folded) in self.names.split('\0').zip(self.folded.split('\0')) {
+            if folder.is_none() && folded.starts_with(&prefix) {
+                // Unicode case conversion can change byte counts. Take the
+                // corresponding slash from the original spelling.
+                let depth = prefix.matches('/').count();
+                folder = name
+                    .match_indices('/')
+                    .nth(depth - 1)
+                    .map(|(i, _)| name[..=i].to_owned());
+            }
+            if hits.len() < PATH_RESULTS && folded.contains(query) {
+                hits.push(name.to_owned());
+            }
+            if hits.len() == PATH_RESULTS && folder.is_some() {
+                break;
+            }
+        }
+        if let Some(folder) = folder {
+            hits.insert(0, folder);
+        }
+        hits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_search_preserves_literal_matches_and_selects_exact_folders() {
+        let paths = TrackedPaths::new(
+            [
+                "src.txt",
+                "src/main.rs",
+                "src/Ui/[a].RS",
+                "src/ui-test/a.rs",
+                "sub/main.rs",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert_eq!(paths.search(" MAIN "), ["src/main.rs", "sub/main.rs"]);
+        assert_eq!(paths.search("[a].rs"), ["src/Ui/[a].RS"]);
+        assert_eq!(
+            paths.search("SRC/ui"),
+            ["src/Ui/", "src/Ui/[a].RS", "src/ui-test/a.rs"]
+        );
+        assert_eq!(paths.search("./src/ui/"), ["src/Ui/", "src/Ui/[a].RS"]);
+        #[cfg(windows)]
+        assert_eq!(paths.search(r"src\ui\"), ["src/Ui/", "src/Ui/[a].RS"]);
+        assert!(paths.search("not-tracked/").is_empty());
+        assert!(paths.search("  ").is_empty());
+    }
+
+    #[test]
+    fn folder_keeps_original_spelling_and_the_full_file_budget() {
+        let mut files: Vec<_> = (0..PATH_RESULTS).map(|i| format!("a{i}/İz/m")).collect();
+        files.push("İz/Мир/имя.txt".to_string());
+        let paths = TrackedPaths::new(files);
+        let hits = paths.search("İz");
+        assert_eq!(hits.len(), PATH_RESULTS + 1);
+        assert_eq!(hits[0], "İz/");
+        assert_eq!(hits[1], "a0/İz/m");
+        assert_eq!(paths.search("İz/мир"), ["İz/Мир/", "İz/Мир/имя.txt"]);
     }
 }

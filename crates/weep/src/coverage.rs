@@ -22,7 +22,9 @@ use crate::annotations::{CoverageStore, Covered, FileCoverage};
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
+use crate::label::{fitted, name_and_detail};
 use crate::rust_tools::{ToolEvent, ToolShell};
+use crate::scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
@@ -47,8 +49,7 @@ pub enum CoverageStatus {
     },
     /// The user stopped the run of this; what the one before measured stays.
     Stopped(String),
-    /// The run could not go (leaked once per error, for the empty tool).
-    Failed(&'static str),
+    Failed(String),
 }
 
 /// A row of the table.
@@ -128,7 +129,7 @@ pub fn table<'a>(
 const NO_FILE: &str = "The last run measured no file of this workspace. Put the caret in a test to cover what it runs";
 
 /// The empty tool's title and words for `status`.
-fn empty_words(status: &CoverageStatus) -> (&'static str, &'static str) {
+fn empty_words(status: &CoverageStatus) -> (&'static str, &str) {
     match status {
         CoverageStatus::Failed(e) => ("Coverage cannot run", e),
         CoverageStatus::Done { .. } => ("Coverage", NO_FILE),
@@ -139,13 +140,13 @@ fn empty_words(status: &CoverageStatus) -> (&'static str, &'static str) {
     }
 }
 
-fn nothing(status: &CoverageStatus) -> EmptyState {
+fn nothing(status: &CoverageStatus) -> EmptyState<String> {
     let (title, description) = empty_words(status);
     EmptyState {
         icon: "weep/coverage",
         glyph: "▌",
         title,
-        description,
+        description: description.to_owned(),
         button: Some(EmptyButton {
             id: "coverage-run-empty",
             label: "Run with Coverage",
@@ -196,6 +197,10 @@ impl CoverageTool {
     }
 
     pub fn set_status(&mut self, status: CoverageStatus, cx: &mut Context<Self>) {
+        if status == CoverageStatus::Idle {
+            self.selected = 0;
+            self.reveal = true;
+        }
         self.status = status;
         cx.notify();
     }
@@ -243,10 +248,7 @@ impl CoverageTool {
                 ..
             } => {
                 let first = why.lines().next().unwrap_or("");
-                Some((
-                    format!("Tests failed; the table covers what ran. {first}"),
-                    theme.text_dangerous,
-                ))
+                Some((format!("Tests failed · {first}"), theme.text_dangerous))
             }
             CoverageStatus::Stopped(what) => {
                 Some((format!("{what} was stopped"), theme.text_secondary))
@@ -265,6 +267,9 @@ impl CoverageTool {
 }
 
 impl crate::list::ListKeys for CoverageTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.table(cx).0.len()
     }
@@ -286,8 +291,9 @@ impl Render for CoverageTool {
         let root = crate::list::keys(self.shell.list_root("CoverageTool", cx), cx);
         let (rows, totals) = self.table(cx);
         if rows.is_empty() && !matches!(self.status, CoverageStatus::Running(_)) {
-            let empty = self.shell.empty(nothing(&self.status), cx);
-            return root.child(empty);
+            return self
+                .shell
+                .empty_actions(root, nothing(&self.status), Vec::new(), window, cx);
         }
         if self.selected >= rows.len() {
             self.selected = rows.len().saturating_sub(1);
@@ -295,9 +301,34 @@ impl Render for CoverageTool {
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(rows, totals, window, cx)
         } else {
-            self.render_fleet(rows, totals, window, cx)
+            let tool = cx.entity();
+            gpui::container_query(move |size, window, cx| {
+                tool.update(cx, |this, cx| {
+                    this.render_fleet(rows, totals, size, window, cx)
+                })
+            })
+            .size_full()
+            .into_any_element()
         };
         root.child(body)
+    }
+}
+
+struct TableLayout {
+    show_counts: bool,
+    inline_status: bool,
+}
+
+impl TableLayout {
+    fn fit(width: f32, height: f32, numbers: f32, name: f32, m: &Metrics) -> Self {
+        let inset = 2. * (m.panel_pad_x + m.debug_row_pad);
+        let header = 2. * m.run_tool_button + m.debug_chevron_gap + m.tree_row_height;
+        let row = m.icon_size + 2. * m.debug_chevron_gap + name;
+        Self {
+            show_counts: width >= inset + numbers + header.max(row),
+            inline_status: height
+                < m.breakpoints_top + m.breakpoints_header + 2. * m.tree_row_height,
+        }
     }
 }
 
@@ -306,6 +337,7 @@ impl CoverageTool {
         &mut self,
         rows: Vec<TableRow>,
         totals: (usize, usize),
+        size: gpui::Size<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -331,32 +363,66 @@ impl CoverageTool {
                 .tooltip(Tooltip::text(tip))
                 .child(crate::assets::icon(path, m.icon_size, theme.icon_primary))
         };
-        // The numbers' columns, right-aligned (estimate: the mono font's
-        // width of `9999/9999` and `100.0%`).
-        let lines_w = px(m.ui_font_size * 5.);
-        let pct_w = px(m.ui_font_size * 3.6);
+        let pct_w = theme.ui_text_width("88.8%", window).ceil() + m.debug_chevron_gap;
+        let count_w = theme
+            .ui_text_width(&format!("{0}/{0}", totals.1), window)
+            .ceil();
+        let name_w = theme.ui_text_width("00000…00.ext", window).ceil();
+        let layout = TableLayout::fit(
+            size.width.into(),
+            size.height.into(),
+            count_w + pct_w,
+            name_w,
+            &m,
+        );
         let numbers = |ran: usize, total: usize, bold: bool| {
-            let p = percent(ran, total);
             div()
                 .flex()
                 .flex_shrink_0()
+                .whitespace_nowrap()
+                .when(layout.show_counts, |d| {
+                    d.child(
+                        div()
+                            .text_color(theme.list_text_secondary)
+                            .child(SharedString::from(format!("{ran}/{total}"))),
+                    )
+                })
                 .child(
                     div()
-                        .w(lines_w)
+                        .min_w(px(pct_w))
                         .flex()
                         .justify_end()
-                        .text_color(theme.list_text_secondary)
-                        .child(SharedString::from(format!("{ran}/{total}"))),
-                )
-                .child(
-                    div()
-                        .w(pct_w)
-                        .flex()
-                        .justify_end()
-                        .text_color(Self::grade_color(p, &theme))
+                        .text_color(Self::grade_color(percent(ran, total), &theme))
                         .when(bold, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                         .child(SharedString::from(percent_text(ran, total))),
                 )
+        };
+        let mut status = self.status_line(&theme).map(|(text, color)| {
+            let short = match &self.status {
+                CoverageStatus::Running(_) => Some("Running…"),
+                CoverageStatus::Stopped(_) => Some("Stopped"),
+                CoverageStatus::Done {
+                    tests_failed: Some(_),
+                    ..
+                } => Some(if layout.inline_status {
+                    "Failed"
+                } else {
+                    "Tests failed"
+                }),
+                _ => None,
+            };
+            div()
+                .id("coverage-status")
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(color)
+                .tooltip(Tooltip::text(text.clone()))
+                .child(fitted(text).compact(short.map(Into::into)))
+        });
+        let heading = if layout.inline_status {
+            status.take()
+        } else {
+            None
         };
         let header = div()
             .flex_shrink_0()
@@ -367,9 +433,25 @@ impl CoverageTool {
             .pr(px(m.debug_row_pad))
             .flex()
             .items_center()
-            .child(section_title("Coverage", &theme, &m))
-            .child(div().flex_1())
-            .child(numbers(totals.0, totals.1, true))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .mr(px(m.debug_chevron_gap))
+                    .child(heading.map_or_else(
+                        || section_title("Lines", &theme).into_any_element(),
+                        |message| message.into_any_element(),
+                    )),
+            )
+            .child(
+                div()
+                    .id("coverage-total")
+                    .tooltip(Tooltip::text(format!(
+                        "{} of {} lines covered",
+                        totals.0, totals.1
+                    )))
+                    .child(numbers(totals.0, totals.1, true)),
+            )
             .child(div().w(px(m.debug_chevron_gap)))
             .child(
                 tool_button("coverage-run", "expui/run/rerun", "Run with Coverage")
@@ -379,14 +461,10 @@ impl CoverageTool {
                 tool_button("coverage-clear", "expui/general/delete", "Clear Coverage")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(CoverageClear), cx)),
             );
-        let status = self.status_line(&theme).map(|(text, color)| {
-            div()
-                .flex_shrink_0()
+        let status = status.map(|d| {
+            d.flex_shrink_0()
                 .mx(px(m.panel_pad_x))
                 .px(px(m.debug_section_pad_x))
-                .truncate()
-                .text_color(color)
-                .child(SharedString::from(text))
         });
         let children: Vec<AnyElement> = rows
             .into_iter()
@@ -402,7 +480,10 @@ impl CoverageTool {
                     .on_click(move |_, window, cx| {
                         click.update(cx, |this, cx| this.click(ix, window, cx));
                     })
-                    .tooltip(Tooltip::text(row.path.display().to_string()))
+                    .tooltip(Tooltip::with_detail(
+                        row.path.display().to_string(),
+                        format!("{} of {} lines covered", row.ran, row.total),
+                    ))
                     .child(
                         div()
                             .size_full()
@@ -423,25 +504,25 @@ impl CoverageTool {
                                 m.icon_size,
                                 theme.icon_secondary,
                             ))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(theme.list_text)
-                                    .child(SharedString::from(row.name.clone())),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_color(theme.list_text_secondary)
-                                    .child(SharedString::from(row.folder.clone())),
-                            )
+                            .child(name_and_detail(
+                                row.name,
+                                (!row.folder.is_empty()).then(|| fitted(row.folder).vanishing()),
+                                false,
+                                m.debug_chevron_gap,
+                                &theme,
+                            ))
                             .child(numbers(row.ran, row.total, false)),
                     )
                     .into_any_element()
             })
             .collect();
+        let list = div()
+            .id("coverage-list")
+            .flex_1()
+            .px(px(m.panel_pad_x))
+            .flex()
+            .flex_col()
+            .children(children);
         div()
             .size_full()
             .flex()
@@ -449,17 +530,16 @@ impl CoverageTool {
             .child(header)
             .children(status)
             .child(
-                div()
-                    .id("coverage-list")
+                scrollbar::scrolling_list(list, &self.scroll)
                     .flex_1()
-                    .min_h_0()
-                    .px(px(m.panel_pad_x))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .flex()
-                    .flex_col()
-                    .children(children)
-                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m)),
+                    .child(scrollbar::top_fade(&self.scroll, &theme, &m))
+                    .child(scrollbar::scrollbar(
+                        "coverage-scroll",
+                        &self.scroll,
+                        m.scrollbar_thumb,
+                        &theme,
+                        &m,
+                    )),
             )
             .into_any_element()
     }
@@ -637,7 +717,7 @@ mod tests {
         let idle = empty_words(&CoverageStatus::Idle);
         assert_ne!(idle.1, NO_FILE);
         assert_eq!(
-            empty_words(&CoverageStatus::Failed("no")),
+            empty_words(&CoverageStatus::Failed("no".into())),
             ("Coverage cannot run", "no")
         );
     }
@@ -654,6 +734,17 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_small_table_keeps_percentages_and_room_for_a_file() {
+        for zoom in [0.8, 1., 1.6, 2.] {
+            let m = Metrics::at(zoom);
+            let wide = TableLayout::fit(320. * zoom, 200. * zoom, 120. * zoom, 90. * zoom, &m);
+            assert!(wide.show_counts && !wide.inline_status);
+            let narrow = TableLayout::fit(200. * zoom, 66. * zoom, 80. * zoom, 90. * zoom, &m);
+            assert!(!narrow.show_counts && narrow.inline_status);
+        }
     }
 
     #[test]

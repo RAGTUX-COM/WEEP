@@ -382,34 +382,13 @@ pub(crate) fn step(starts: &[usize], head: usize, forward: bool) -> Option<usize
     }
 }
 
-/// How far in from the view's right edge the counters' row ends: as far as
-/// puts its last button (Next, `button` wide) centred over the scroll bar's
-/// column (`column` wide at the edge), as RustRover's chevron sits over its
-/// error stripe, and never past the edge. With WEEP's bar narrower than the
-/// button that is 0: the button's right edge on the island's.
-pub(crate) fn row_right(column: f32, button: f32) -> f32 {
-    ((column - button) / 2.).max(0.)
-}
-
-/// How far in from the view's right edge what hangs under the counters
-/// (their popup, Reload Projects) ends: under the counters' own end, the
-/// previous and next buttons (`button` wide, `gap` apart and from the
-/// counters) left over the bar, as RustRover's popup keeps off its stripe.
-/// Compact View has no buttons.
+/// Align the popup and Reload Projects with the counters, before the
+/// previous and next buttons. Compact View has no buttons.
 pub(crate) fn under_right(row_right: f32, buttons: bool, button: f32, gap: f32) -> f32 {
     match buttons {
         true => row_right + 2. * (button + gap),
         false => row_right,
     }
-}
-
-/// Where the scroll bar's track starts below the view's top while the
-/// counters' row lies over its column: under the row (`row_bottom`), as
-/// RustRover's error stripe starts under its inspection widget, so the
-/// thumb, its marks and the bar's pointer zone never lie under the row.
-/// Never more than the view's `height`, nothing with no row.
-pub(crate) fn track_top(row_bottom: Option<f32>, height: f32) -> f32 {
-    row_bottom.map_or(0., |b| b.clamp(0., height.max(0.)))
 }
 
 /// How long the popup waits, once the pointer has left the counters and
@@ -617,9 +596,7 @@ impl EditorView {
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
                 this.corner_hover.1 = *over;
                 if *over {
-                    this.problem_hovered = None;
-                    this.typo_hovered = None;
-                    this.problem_tooltip_shown = false;
+                    this.hide_problem_hover();
                 }
                 this.corner_close_later(cx);
                 cx.notify();
@@ -631,8 +608,7 @@ impl EditorView {
             .border_1()
             .border_color(theme.popup_border)
             .shadow(super::problems::shadow(theme, m))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
             .flex()
             .flex_col()
@@ -852,33 +828,17 @@ mod tests {
     }
 
     #[test]
-    fn next_sits_over_the_bar_and_never_past_the_edge() {
-        // WEEP's bar column (12) is narrower than the 20 px button: the
-        // row ends on the edge, the button over the whole column.
-        assert_eq!(row_right(12., 20.), 0.);
-        // A column as wide as the button or wider: centred over it.
-        assert_eq!(row_right(20., 20.), 0.);
-        assert_eq!(row_right(28., 20.), 4.);
-        let (right, button, column) = (row_right(28., 20.), 20., 28.);
-        assert_eq!(right + button / 2., column / 2.);
-    }
-
-    #[test]
     fn the_popup_hangs_under_the_counters() {
-        // Two 20 px buttons, 6 apart and 6 from the counters.
-        assert_eq!(under_right(0., true, 20., 6.), 52.);
-        // Compact View: the icon alone ends the row.
-        assert_eq!(under_right(0., false, 20., 6.), 0.);
-        assert_eq!(under_right(4., false, 20., 6.), 4.);
-    }
-
-    #[test]
-    fn the_track_starts_under_the_row() {
-        assert_eq!(track_top(None, 600.), 0.);
-        assert_eq!(track_top(Some(32.), 600.), 32.);
-        // A view shorter than the row: no track left, never a negative one.
-        assert_eq!(track_top(Some(32.), 20.), 20.);
-        assert_eq!(track_top(Some(32.), -1.), 0.);
+        let m = Metrics::at(1.);
+        let right = crate::editor::overlay_gutter(&m, false) + 1.5 * m.file_status_margin;
+        assert_eq!(
+            under_right(right, true, m.file_status_size, m.corner_gap),
+            73.
+        );
+        assert_eq!(
+            under_right(right, false, m.file_status_size, m.corner_gap),
+            21.
+        );
     }
 
     #[test]

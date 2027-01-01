@@ -506,7 +506,7 @@ impl Workspace {
                 let place = |e: &mut EditorView, cx: &mut Context<EditorView>| {
                     e.select_range(*offset..*offset, cx)
                 };
-                if let Some(handle) = this.open_at(path, false, cx, place) {
+                if let Some(handle) = this.open_at(path, cx, place) {
                     this.focus_later(handle, cx);
                 }
             }

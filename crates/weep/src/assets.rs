@@ -48,13 +48,15 @@ bundle!(
     "icons/weep/terminal.svg",
     "icons/weep/user-add.svg",
     "icons/weep/git-branch.svg",
+    "icons/weep/git-dot.svg",
+    "icons/weep/git-plus.svg",
+    "icons/weep/git-minus.svg",
+    "icons/weep/switch-branch.svg",
     "icons/weep/caption-minimize.svg",
     "icons/weep/caption-maximize.svg",
     "icons/weep/caption-restore.svg",
     "icons/weep/caption-close.svg",
-    "icons/weep/panel-left-24.svg",
-    "icons/weep/panel-bottom-24.svg",
-    "icons/weep/panel-right-24.svg",
+    "icons/weep/open-tool.svg",
     "icons/weep/breakpoint.svg",
     "icons/weep/console.svg",
     "icons/weep/diff.svg",
@@ -92,6 +94,9 @@ bundle!(
     // M10 (search-forms): the Search tool's outlined sliders and folder, and
     // the Notifications popup's crossed bell (WEEP's own drawings).
     "icons/weep/sliders-outline.svg",
+    "icons/weep/search-context.svg",
+    "icons/weep/open-in-panel.svg",
+    "icons/weep/replace-text.svg",
     "icons/weep/keyboard.svg", // the settings menu and the Keymap tab
     "icons/weep/sort-precedence.svg", // the Keymap table's Sort by Precedence
     "icons/weep/theme.svg",    // the settings menu
@@ -352,29 +357,37 @@ impl AssetSource for Assets {
     }
 }
 
-/// The static faces registered at startup, so both families resolve on a
-/// machine that has neither installed.
-pub fn fonts() -> Vec<Cow<'static, [u8]>> {
-    vec![
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Italic.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-BoldItalic.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
-        Cow::Borrowed(include_bytes!(
-            "../assets/fonts/JetBrainsMono-BoldItalic.ttf"
-        )),
-    ]
-}
-
+#[cfg(target_os = "windows")]
+pub const UI_FONT: &str = "Inter Variable Text";
+#[cfg(not(target_os = "windows"))]
 pub const UI_FONT: &str = "Inter";
 pub const MONO_FONT: &str = "JetBrains Mono";
+
+pub fn fonts() -> Vec<Cow<'static, [u8]>> {
+    #[cfg(target_os = "windows")]
+    let ui: &[&[u8]] = &[
+        include_bytes!("../assets/fonts/InterVariable.ttf"),
+        include_bytes!("../assets/fonts/InterVariable-Italic.ttf"),
+    ];
+    #[cfg(not(target_os = "windows"))]
+    let ui: &[&[u8]] = &[
+        include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+        include_bytes!("../assets/fonts/Inter-Italic.ttf"),
+        include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+        include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+        include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+        include_bytes!("../assets/fonts/Inter-BoldItalic.ttf"),
+    ];
+    let mono: &[&[u8]] = &[
+        include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+    ];
+    ui.iter().chain(mono).copied().map(Cow::Borrowed).collect()
+}
 
 /// Bundled themes by the name `--theme` takes.
 pub const THEMES: &[(&str, &str)] = &[
@@ -466,6 +479,10 @@ const fn colour(path: &'static str, dark: bool) -> ColourIcon {
 /// file's lines, WEEP's own outlines) are one shape in one fill and stay
 /// masks in the caller's colour, as Fleet's grey gear and lines do.
 pub static COLOUR_ICONS: &[ColourIcon] = &[
+    colour("expui/status/info", false),
+    colour("expui/status/warning", false),
+    colour("expui/status/error", false),
+    colour("expui/status/success", false),
     colour("expui/fileTypes/toml", true),
     colour("expui/fileTypes/json", true),
     colour("expui/fileTypes/markdown", true),
@@ -658,6 +675,30 @@ pub fn extension(name: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn directwrite_resolves_the_bundled_ui_weights() {
+        use gpui::{FontStyle, FontWeight};
+
+        let platform = gpui_platform::current_platform(false);
+        let text = platform.text_system();
+        text.add_fonts(fonts()).unwrap();
+        for style in [FontStyle::Normal, FontStyle::Italic] {
+            let advance = |weight| {
+                let mut font = gpui::font(UI_FONT);
+                font.style = style;
+                font.weight = weight;
+                let id = text.font_id(&font).unwrap();
+                let glyph = text.glyph_for_char(id, 'a').unwrap();
+                assert!(text.glyph_for_char(id, 'Я').is_some());
+                text.advance(id, glyph).unwrap().width
+            };
+            let medium = advance(FontWeight::MEDIUM);
+            assert!(advance(FontWeight::NORMAL) < medium);
+            assert!(medium < advance(FontWeight::SEMIBOLD));
+        }
+    }
+
     #[test]
     fn file_icons_follow_the_language_table() {
         for (name, icon) in [
@@ -767,6 +808,17 @@ mod tests {
         // Rust's gear and the text lines are masks, as Fleet's grey ones.
         for mask in ["expui/language/rust", TEXT_FILE_ICON, "weep/file-react"] {
             assert!(COLOUR_ICONS.iter().all(|c| c.path != mask), "{mask}");
+        }
+    }
+
+    #[test]
+    fn status_symbols_keep_the_white_glyph_over_their_fill() {
+        for name in ["info", "warning", "error", "success"] {
+            let path = format!("expui/status/{name}");
+            assert!(
+                matches!(icon(&path, 16., gpui::black()), Icon::Colour(_)),
+                "{path}"
+            );
         }
     }
 

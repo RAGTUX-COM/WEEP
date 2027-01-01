@@ -439,6 +439,9 @@ impl PackTool {
 }
 
 impl crate::list::ListKeys for PackTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        crate::list::scroll_page(&self.scroll, cx)
+    }
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
         self.shown().len()
     }
@@ -531,13 +534,9 @@ impl Render for PackTool {
         let rows = self.shown();
         if rows.is_empty() {
             let state = self.empty_state(cx);
-            return root.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(self.shell.empty(state, cx)),
-            );
+            return self
+                .shell
+                .empty_actions(root, state, Vec::new(), window, cx);
         }
         let selected = self.selected_index(&rows);
         let marks: HashMap<usize, Vec<usize>> = self.matches(&rows).into_iter().collect();
@@ -698,8 +697,7 @@ impl PackTool {
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .children(children)
             .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
             .into_any_element()

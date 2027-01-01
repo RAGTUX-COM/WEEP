@@ -19,16 +19,16 @@
 use crate::actions::{PopupCancel, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp};
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
+use crate::list::Move;
 use crate::scrollbar::{menu_scrollbar, popup_list, scrolling_list};
 use crate::skin::{self, Cell, Skin};
-use crate::theme::{Metrics, Theme};
+use crate::theme::{metrics::POPUP_BORDER, Metrics, Theme};
 use std::rc::Rc;
 
 use gpui::{
     deferred, div, point, prelude::*, px, Action, AnyElement, App, Bounds, BoxShadow, Context,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle,
-    FontWeight, Hsla, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Size, Subscription,
-    TextRun, WeakEntity, Window,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Pixels, Point, ScrollEvent,
+    ScrollHandle, SharedString, Size, Subscription, TextRun, WeakEntity, Window,
 };
 
 /// What a data row runs when chosen.
@@ -45,7 +45,13 @@ pub struct MenuItem {
     /// run and debug icons, twenty-fourth pass).
     pub icon: Option<MenuIcon>,
     /// What else the row carries (the branch menu's rows).
-    pub extra: RowExtra,
+    pub extra: Rc<RowExtra>,
+}
+
+impl MenuItem {
+    pub fn extra_mut(&mut self) -> &mut RowExtra {
+        Rc::make_mut(&mut self.extra)
+    }
 }
 
 /// What a row carries besides its label (M10, the branch-menu lane: the
@@ -54,7 +60,7 @@ pub struct MenuItem {
 pub struct RowExtra {
     /// Text after the label in `text.secondary` (a branch's "↑0 ↓0").
     pub detail: Option<SharedString>,
-    /// A dot in the icon's place (the current branch, 4.67 px), or, with
+    /// A dot in the icon's place (the current branch), or, with
     /// `icon_room`, an empty icon place keeping the labels in a column.
     pub dot: Option<Hsla>,
     pub icon_room: bool,
@@ -70,6 +76,27 @@ pub struct RowExtra {
     /// Ctrl+Alt+W"): label and chord in `text.secondary`, never selected
     /// (the row is made disabled).
     pub title: bool,
+    /// An action above the results, such as Fetch in Remote Branches.
+    pub hide_on_search: bool,
+    pub alias: Option<SharedString>,
+    pub matches: Vec<std::ops::Range<usize>>,
+}
+
+impl RowExtra {
+    fn highlights(
+        &self,
+        theme: &Theme,
+    ) -> impl Iterator<Item = (std::ops::Range<usize>, gpui::HighlightStyle)> + '_ {
+        let style = gpui::HighlightStyle {
+            color: Some(theme.search_match_text),
+            background_color: Some(theme.search_match_bg),
+            ..Default::default()
+        };
+        self.matches
+            .iter()
+            .cloned()
+            .map(move |range| (range, style))
+    }
 }
 
 /// A row's icon: an asset (`expui/run/run`) in `color`, 16 px at the row's
@@ -117,7 +144,7 @@ impl MenuEntry {
             enabled: true,
             on_select: None,
             icon: None,
-            extra: RowExtra::default(),
+            extra: Default::default(),
         }))
     }
 
@@ -133,7 +160,7 @@ impl MenuEntry {
             enabled: true,
             on_select: Some(Rc::new(f)),
             icon: None,
-            extra: RowExtra::default(),
+            extra: Default::default(),
         })
     }
 
@@ -155,7 +182,7 @@ impl MenuEntry {
             enabled: false,
             on_select: None,
             icon: None,
-            extra: RowExtra::default(),
+            extra: Default::default(),
         })
     }
 
@@ -184,7 +211,7 @@ impl MenuEntry {
     /// The row's extras, when it is a row.
     pub fn extra_mut(&mut self) -> Option<&mut RowExtra> {
         match self {
-            MenuEntry::Item(i) => Some(&mut i.extra),
+            MenuEntry::Item(i) => Some(i.extra_mut()),
             _ => None,
         }
     }
@@ -241,26 +268,39 @@ impl MenuEntry {
 /// holds it (ignoring case), a section while a row under it stays, and no
 /// separators or hints once something is typed. An empty query keeps all.
 pub fn filter_entries(all: &[MenuEntry], query: &str) -> Vec<MenuEntry> {
-    let query = query.trim().to_lowercase();
+    let query = query.trim();
     if query.is_empty() {
         return all.iter().map(MenuEntry::clone_entry).collect();
     }
+    let Ok(search) = weep_search::GrepQuery::new(query, Default::default()) else {
+        return Vec::new();
+    };
     let mut out: Vec<MenuEntry> = Vec::new();
     let mut section: Option<&MenuEntry> = None;
     for entry in all {
         match entry {
             MenuEntry::Section(_) => section = Some(entry),
             MenuEntry::Separator | MenuEntry::Hint(_) => {}
+            MenuEntry::Item(item) if item.extra.hide_on_search => {}
             _ => {
-                if entry
-                    .label()
-                    .is_some_and(|l| l.to_lowercase().contains(&query))
+                let Some(label) = entry.label() else { continue };
+                let matches = search.find_in_line(label);
+                if matches.is_empty()
+                    && !matches!(entry, MenuEntry::Item(row)
+                    if row.extra.alias.as_deref().is_some_and(|alias| !search.find_in_line(alias).is_empty()))
                 {
-                    if let Some(head) = section.take() {
-                        out.push(head.clone_entry());
-                    }
-                    out.push(entry.clone_entry());
+                    continue;
                 }
+                if let Some(head) = section.take() {
+                    out.push(head.clone_entry());
+                }
+                let mut row = entry.clone_entry();
+                if let MenuEntry::Item(item) = &mut row {
+                    if item.extra.matches != matches {
+                        item.extra_mut().matches = matches;
+                    }
+                }
+                out.push(row);
             }
         }
     }
@@ -298,15 +338,23 @@ fn offset_of(
         .sum()
 }
 
-/// What a query adds to a filter menu's rows (the path chip: the tracked
-/// files that match).
-pub type SearchFn = Rc<dyn Fn(&str) -> Vec<MenuEntry>>;
+type MatchLabels = std::sync::Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+type AppendMatch = Rc<dyn Fn(&mut Vec<MenuEntry>, String)>;
+
+/// Search a large list off the UI thread. Only the matching labels cross
+/// back to the menu, where their actions can capture views.
+pub(crate) struct MenuSearch {
+    pub find: MatchLabels,
+    pub add: AppendMatch,
+}
 
 /// A filter menu's field and every row it filters.
 struct MenuFilter {
     input: Entity<TextInput>,
     all: Vec<MenuEntry>,
-    search: Option<SearchFn>,
+    awaiting_rows: bool,
+    search: Option<MenuSearch>,
+    search_task: Option<gpui::Task<()>>,
     /// Whether any row sits in a section (the frame then ends closer).
     sections: bool,
     /// The search row's form (a magnifier, the text, a rule under it; the
@@ -325,12 +373,66 @@ pub enum MenuEvent {
     Activated,
 }
 
+#[derive(Default)]
+struct PendingSelection(Option<isize>);
+
+impl PendingSelection {
+    fn for_query(query: &str) -> Self {
+        Self((!query.trim().is_empty()).then_some(0))
+    }
+
+    fn step(&mut self, mv: Move) {
+        self.0 = Some(match mv {
+            Move::Down => self.0.map_or(0, |row| row + 1),
+            Move::Up => self.0.unwrap_or(0) - 1,
+            Move::Home => 0,
+            Move::End => -1,
+            Move::PageUp | Move::PageDown => return,
+        });
+    }
+
+    fn resolve(self, rows: &[usize]) -> Option<usize> {
+        if rows.is_empty() {
+            return None;
+        }
+        Some(rows[self.0?.rem_euclid(rows.len() as isize) as usize])
+    }
+}
+
+fn menu_selection(rows: &[usize], selected: Option<usize>, mv: Move, page: usize) -> Option<usize> {
+    if matches!(mv, Move::Up | Move::Down) {
+        return crate::list::wrap_among(rows, selected, mv == Move::Down);
+    }
+    let at = selected.and_then(|ix| rows.binary_search(&ix).ok());
+    crate::list::step(at, rows.len(), mv, page).map(|ix| rows[ix])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Origin {
+    Point(Point<Pixels>),
+    Row(Bounds<Pixels>),
+}
+
+impl From<Point<Pixels>> for Origin {
+    fn from(p: Point<Pixels>) -> Self {
+        Self::Point(p)
+    }
+}
+
+impl Origin {
+    fn point(self) -> Point<Pixels> {
+        match self {
+            Self::Point(p) => p,
+            Self::Row(bounds) => bounds.bottom_left(),
+        }
+    }
+}
+
 pub struct ContextMenu {
     entries: Vec<MenuEntry>,
-    /// Where the menu's top-left corner goes, in window coordinates; moved
-    /// inside the window when it would not fit.
-    position: Point<Pixels>,
+    origin: Origin,
     selected: Option<usize>,
+    loading: Option<PendingSelection>,
     focus_handle: FocusHandle,
     /// The view to give the focus back to, and to dispatch the action on.
     return_focus: Option<FocusHandle>,
@@ -339,26 +441,24 @@ pub struct ContextMenu {
     /// Where the last frame put the menu, for placing a submenu and for
     /// telling a click on the submenu from a click outside.
     laid: Bounds<Pixels>,
-    /// The frame's border as of the last frame (`theme::popup_border`).
-    border: f32,
     /// The window's device pixels per pixel as of the last frame: rows are
     /// laid on whole device pixels (`offset_of`).
     scale: f32,
     /// The rows, which scroll when the menu is cut to the window's height.
     scroll: ScrollHandle,
+    tui_scroll: skin::RowScroll,
     /// A submenu's parent menu and the row it opened from: the Fleet skin
     /// places the submenu beside that row each frame, and the parent gets
     /// the keys back when the submenu closes from the keyboard.
     parent: Option<(WeakEntity<ContextMenu>, usize)>,
     /// A filter menu's field (`with_filter`).
     filter: Option<MenuFilter>,
-    /// The open child is the row's "⋮" menu, not a submenu row's.
-    child_is_more: bool,
     /// The most the frame grows to (`with_max_width`); a row's detail is
     /// cut with "..." to fit (the workspace menu's recent paths).
     max_width: Option<f32>,
     /// The frame's width whatever its rows (`with_width`, unzoomed).
     width: Option<f32>,
+    dropdown: Option<Dropdown>,
     /// The position is the menu's top-right corner (the toolbar gear's
     /// menu, its right edge on the gear's).
     from_right: bool,
@@ -366,6 +466,26 @@ pub struct ContextMenu {
     /// main menu and its submenus (View 288.5 wide from its soft wrap row's
     /// label + 40 + 28, the 2026-12-18 Linux pass). Kept by the submenus.
     chord_room: bool,
+    /// An options menu follows the live settings and stays open after a
+    /// toggle. The model determines both the checks and the enabled rows.
+    options: Option<Options>,
+}
+
+struct Dropdown {
+    trigger: crate::list::Anchor,
+    kind: DropdownKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropdownKind {
+    Options,
+    PanelTab,
+    OpenTool,
+}
+
+struct Options {
+    _subscription: Subscription,
+    beside: Option<crate::list::Anchor>,
 }
 
 impl EventEmitter<MenuEvent> for ContextMenu {}
@@ -384,30 +504,131 @@ impl Focusable for ContextMenu {
 impl ContextMenu {
     pub fn new(
         entries: Vec<MenuEntry>,
-        position: Point<Pixels>,
+        position: impl Into<Origin>,
         return_focus: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Fleet's menus start with no row selected; the first arrow key selects.
         ContextMenu {
             entries,
-            position,
+            origin: position.into(),
             selected: None,
+            loading: None,
             focus_handle: cx.focus_handle(),
             return_focus,
             child: None,
             laid: Bounds::default(),
-            border: 1.,
             scale: 1.,
             scroll: ScrollHandle::new(),
+            tui_scroll: skin::RowScroll::default(),
             parent: None,
             filter: None,
-            child_is_more: false,
             max_width: None,
             width: None,
+            dropdown: None,
             from_right: false,
             chord_room: false,
+            options: None,
         }
+    }
+
+    pub(crate) fn options<T: 'static>(
+        model: &Entity<T>,
+        position: impl Into<Origin>,
+        beside: Option<crate::list::Anchor>,
+        rows: impl Fn(Entity<T>, &App) -> Vec<MenuEntry> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut menu = Self::new(rows(model.clone(), cx), position, None, cx);
+        let subscription = cx.observe(model, move |menu, model, cx| {
+            menu.entries = rows(model, cx);
+            if menu.entries.is_empty() {
+                cx.emit(MenuEvent::Dismissed);
+                return;
+            }
+            menu.selected = menu.selected.filter(|i| *i < menu.entries.len());
+            cx.notify();
+        });
+        menu.options = Some(Options {
+            _subscription: subscription,
+            beside,
+        });
+        menu
+    }
+
+    /// Only arrows carry over to the live menu. Never run Enter on an
+    /// action the user couldn't see when they pressed it.
+    pub(crate) fn loading(
+        label: &'static str,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut menu = Self::new(vec![MenuEntry::disabled(label)], position, None, cx);
+        menu.loading = Some(PendingSelection::default());
+        menu
+    }
+
+    pub(crate) fn finish_loading(&mut self, entries: Vec<MenuEntry>, cx: &mut Context<Self>) {
+        let Some(pending) = self.loading.take() else {
+            return;
+        };
+        self.entries = entries;
+        self.selected = pending.resolve(&self.selectable_indices());
+        if let Some(ix) = self.selected {
+            self.scroll.scroll_to_item(ix);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn with_dropdown(
+        mut self,
+        trigger: crate::list::Anchor,
+        index: Option<usize>,
+    ) -> Self {
+        self.dropdown = Some(Dropdown {
+            trigger,
+            kind: DropdownKind::Options,
+        });
+        self.with_selection(index)
+    }
+
+    pub(crate) fn with_selection(mut self, index: Option<usize>) -> Self {
+        self.selected = index.filter(|i| self.entries.get(*i).is_some_and(MenuEntry::selectable));
+        self
+    }
+
+    pub(crate) fn tab_picker(
+        entries: Vec<MenuEntry>,
+        trigger: crate::list::Anchor,
+        button_focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kind = if button_focus.is_some() {
+            DropdownKind::OpenTool
+        } else {
+            DropdownKind::PanelTab
+        };
+        let mut menu = Self::new(entries, Point::default(), button_focus, cx);
+        menu.dropdown = Some(Dropdown { trigger, kind });
+        let menu = menu.with_filter("Search", window, cx);
+        cx.on_blur(&menu.focus_handle(cx), window, |_, _, cx| {
+            cx.emit(MenuEvent::Dismissed);
+        })
+        .detach();
+        menu
+    }
+
+    fn tools_dropdown(&self) -> Option<&Dropdown> {
+        self.dropdown
+            .as_ref()
+            .filter(|d| d.kind != DropdownKind::Options)
+    }
+
+    pub(crate) fn opened_from(&self, anchor: &crate::list::Anchor) -> bool {
+        self.dropdown
+            .as_ref()
+            .is_some_and(|d| d.trigger.same_as(anchor))
     }
 
     /// The position names the menu's top-right corner, not its top-left.
@@ -436,65 +657,55 @@ impl ContextMenu {
         self
     }
 
-    /// A menu that starts with a field whose `placeholder` names what it
-    /// filters ("Branch", "Path", "Author"); `search` adds rows for a query.
-    pub fn with_filter(
-        entries: Vec<MenuEntry>,
+    /// History chips use a boxed field. A submenu (Remote Branches)
+    /// uses Fleet's search row. Both receive keys in their own window.
+    pub(crate) fn with_filter(
+        mut self,
         placeholder: impl Into<SharedString>,
-        search: Option<SearchFn>,
-        position: Point<Pixels>,
-        return_focus: Option<FocusHandle>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::filtered(
-            entries,
-            placeholder,
-            search,
-            false,
-            position,
-            return_focus,
-            cx,
-        )
-    }
-
-    /// A filter menu with its field as a boxed field (`with_filter`) or as
-    /// Fleet's search row (`search_row`).
-    fn filtered(
-        entries: Vec<MenuEntry>,
-        placeholder: impl Into<SharedString>,
-        search: Option<SearchFn>,
-        search_row: bool,
-        position: Point<Pixels>,
-        return_focus: Option<FocusHandle>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| TextInput::new(placeholder, cx));
-        let subscription =
-            cx.subscribe(
-                &input,
-                |this: &mut Self, _, event: &InputEvent, cx| match event {
-                    InputEvent::Changed => this.refilter(cx),
-                    InputEvent::Submit { .. } => this.submit_from_field(cx),
-                    InputEvent::Cancel => this.dismiss_from_field(cx),
-                    InputEvent::Tab { .. } => {}
-                },
-            );
-        let sections = entries.iter().any(|e| matches!(e, MenuEntry::Section(_)));
-        let mut menu = ContextMenu::new(
-            entries.iter().map(MenuEntry::clone_entry).collect(),
-            position,
-            return_focus,
-            cx,
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Changed => this.refilter(cx),
+                InputEvent::Submit { .. } => this.submit_from_field(window, cx),
+                InputEvent::Cancel => this.dismiss_from_field(window, cx),
+                InputEvent::Tab { .. } => {}
+            },
         );
-        menu.filter = Some(MenuFilter {
+        self.filter = Some(MenuFilter {
             input,
-            all: entries,
-            search,
-            sections,
-            search_row,
+            all: self.entries.iter().map(MenuEntry::clone_entry).collect(),
+            awaiting_rows: self.loading.is_some(),
+            search: None,
+            search_task: None,
+            sections: self
+                .entries
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Section(_))),
+            search_row: self.parent.is_some() || self.tools_dropdown().is_some(),
             _subscription: subscription,
         });
-        menu
+        self
+    }
+
+    pub(crate) fn finish_filter_loading(
+        &mut self,
+        entries: Vec<MenuEntry>,
+        search: Option<MenuSearch>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(filter) = &mut self.filter else {
+            return;
+        };
+        filter.sections = entries.iter().any(|e| matches!(e, MenuEntry::Section(_)));
+        filter.all = entries;
+        filter.awaiting_rows = false;
+        filter.search = search;
+        self.apply_filter(cx);
     }
 
     /// Whether the keys are with this menu (its frame or its field).
@@ -512,46 +723,68 @@ impl ContextMenu {
         let Some(filter) = &self.filter else {
             return;
         };
-        let query = filter.input.read(cx).text().to_string();
-        let mut entries = filter_entries(&filter.all, &query);
-        if let Some(search) = &filter.search {
-            if !query.trim().is_empty() {
-                entries.extend(search(&query));
-            }
-        }
+        self.loading = Some(PendingSelection::for_query(filter.input.read(cx).text()));
         self.close_child(cx);
         self.scroll.set_offset(Point::default());
-        self.entries = entries;
-        self.selected = if query.trim().is_empty() {
-            None
-        } else {
-            self.selectable_indices().first().copied()
+        self.tui_scroll.reset();
+        self.apply_filter(cx);
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(filter) = &mut self.filter else {
+            return;
         };
+        if filter.awaiting_rows {
+            return;
+        }
+        // Dropping the old task cancels its reply, including when the field
+        // is cleared or the menu closes.
+        filter.search_task = None;
+        let query = filter.input.read(cx).text().trim();
+        let mut entries = filter_entries(&filter.all, query);
+        if entries.is_empty() && self.dropdown.is_some() {
+            entries.push(MenuEntry::disabled("Nothing found"));
+        }
+        let Some(search) = filter.search.as_ref().filter(|_| !query.is_empty()) else {
+            self.finish_loading(entries, cx);
+            return;
+        };
+        let query = query.to_owned();
+        let find = search.find.clone();
+        let add = search.add.clone();
+        self.entries = vec![MenuEntry::disabled("Searching…")];
+        self.selected = None;
+        filter.search_task = Some(cx.spawn(async move |menu, cx| {
+            let hits = cx.background_spawn(async move { find(&query) }).await;
+            let _ = menu.update(cx, |menu, cx| {
+                for label in hits {
+                    if !entries
+                        .iter()
+                        .any(|e| e.label().is_some_and(|l| l.as_ref() == label.as_str()))
+                    {
+                        add(&mut entries, label);
+                    }
+                }
+                menu.finish_loading(entries, cx);
+            });
+        }));
         cx.notify();
     }
 
     /// Enter in the field: the selected row, else the first.
-    fn submit_from_field(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self
+    fn submit_from_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self
             .selected
-            .or_else(|| self.selectable_indices().first().copied())
-        else {
-            return;
-        };
-        let entity = cx.entity();
-        cx.defer(move |cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, cx| {
-                    entity.update(cx, |this, cx| this.activate(ix, window, cx));
-                });
-            }
-        });
+            .or_else(|| self.entries.iter().position(MenuEntry::selectable))
+        {
+            self.activate(ix, window, cx);
+        }
     }
 
     /// Escape in the field closes the menu. A search row with text clears
     /// it first, and a second Escape closes every menu in the chain (Fleet,
     /// remote-03, remote-05).
-    fn dismiss_from_field(&mut self, cx: &mut Context<Self>) {
+    fn dismiss_from_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(filter) = self.filter.as_ref().filter(|f| f.search_row) {
             if !filter.input.read(cx).is_empty() {
                 // The row selected stays selected (remote-03).
@@ -571,28 +804,56 @@ impl ContextMenu {
                 return;
             }
             if self.parent.is_some() {
-                let entity = cx.entity();
-                cx.defer(move |cx| {
-                    if let Some(window) = cx.active_window() {
-                        let _ = window.update(cx, |_, window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.restore_focus(window, cx);
-                                cx.emit(MenuEvent::Activated);
-                            });
-                        });
-                    }
-                });
+                self.close_chain(window, cx);
                 return;
             }
         }
+        self.dismiss(window, cx);
+    }
+
+    fn frame(
+        &self,
+        frame: gpui::Div,
+        page: usize,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let frame = frame
+            .id("context-menu")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(move |this, _: &PopupUp, _, cx| this.step(Move::Up, page, cx)))
+            .on_action(
+                cx.listener(move |this, _: &PopupDown, _, cx| this.step(Move::Down, page, cx)),
+            )
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_mouse_down_out(
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if !this.contains(event.position, cx) {
+                        this.dismiss(window, cx);
+                    }
+                }),
+            )
+            .occlude();
+        if self.dropdown.is_none() && self.filter.is_some() {
+            return frame.key_context("Popup");
+        }
         let entity = cx.entity();
-        cx.defer(move |cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, cx| {
-                    entity.update(cx, |this, cx| this.dismiss(window, cx));
-                });
-            }
-        });
+        let frame = frame
+            .key_context(crate::list::context("Popup"))
+            .on_action(cx.listener(|this, _: &crate::list::Left, window, cx| {
+                this.left(&PopupLeft, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::list::Right, window, cx| {
+                this.right(&PopupRight, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::list::Confirm, window, cx| {
+                this.confirm(&PopupConfirm, window, cx)
+            }));
+        crate::list::scroll_keys(frame, None, move |mv, _, cx| {
+            entity.update(cx, |this, cx| this.step(mv, page, cx));
+        })
     }
 
     fn selectable_indices(&self) -> Vec<usize> {
@@ -606,9 +867,13 @@ impl ContextMenu {
 
     /// Fleet's menu: no row at first, the first Down the first row, Up
     /// from the first the last (the lists' wrapping, `list.rs`).
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn step(&mut self, mv: Move, page: usize, cx: &mut Context<Self>) {
+        if let Some(pending) = &mut self.loading {
+            pending.step(mv);
+            return;
+        }
         let rows = self.selectable_indices();
-        let Some(next) = crate::list::wrap_among(&rows, self.selected, forward) else {
+        let Some(next) = menu_selection(&rows, self.selected, mv, page) else {
             return;
         };
         self.selected = Some(next);
@@ -617,22 +882,12 @@ impl ContextMenu {
         cx.notify();
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(false, cx);
-    }
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(true, cx);
-    }
     /// Enter on a submenu row opens it as Right does (Fleet, the menu lane:
     /// the submenu takes the keys with its first row selected); on any
     /// other row it runs the row.
     fn confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected {
-            if matches!(self.entries.get(ix), Some(MenuEntry::Submenu { .. })) {
-                self.open_into(ix, window, cx);
-            } else {
-                self.activate(ix, window, cx);
-            }
+            self.activate(ix, window, cx);
         }
     }
     /// Escape closes a root menu; in a submenu it closes every menu in the
@@ -655,32 +910,23 @@ impl ContextMenu {
     /// Row `ix`'s submenu or "⋮" menu open at once, holding the keys with
     /// its first row selected (a filter menu's field takes them instead).
     fn open_into(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let opened = match self.entries.get(ix) {
-            Some(MenuEntry::Submenu { .. }) => {
-                self.open_child(ix, cx);
-                true
-            }
-            Some(MenuEntry::Item(i)) if i.extra.more.is_some() => {
-                self.open_more(ix, cx);
-                true
-            }
-            _ => false,
+        self.open_child(ix, window, cx);
+        let Some((owner, child, _)) = &self.child else {
+            return;
         };
-        if opened {
-            if let Some((_, child, _)) = &self.child {
-                child.update(cx, |c, cx| {
-                    if c.filter.is_none() {
-                        c.selected = c.selectable_indices().first().copied();
-                        if let Some(first) = c.selected {
-                            c.scroll.scroll_to_item(first);
-                        }
-                    }
-                    cx.notify();
-                });
-                let handle = child.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-            }
+        if *owner != ix {
+            return;
         }
+        child.update(cx, |c, cx| {
+            if c.filter.is_none() {
+                c.selected = c.selectable_indices().first().copied();
+                if let Some(first) = c.selected {
+                    c.scroll.scroll_to_item(first);
+                }
+            }
+            cx.notify();
+        });
+        child.read(cx).focus_handle(cx).focus(window, cx);
     }
     /// Left closes a submenu and goes back to its parent.
     fn left(&mut self, _: &PopupLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -698,16 +944,14 @@ impl ContextMenu {
     }
 
     /// The pointer on row `ix`: the row is selected and its submenu opens
-    /// at once, or another row's closes (a row's "more" menu stays while the
-    /// pointer crosses other rows). A submenu that held the keys gives them
-    /// back to this menu.
+    /// at once, or another row's closes.
     fn hover_row(&mut self, ix: usize, submenu: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected != Some(ix) {
             self.selected = Some(ix);
             cx.notify();
         }
         let open = self.child.as_ref().map(|(o, _, _)| *o);
-        if open == Some(ix) && !self.child_is_more {
+        if open == Some(ix) {
             return;
         }
         let focused = self
@@ -715,8 +959,8 @@ impl ContextMenu {
             .as_ref()
             .is_some_and(|(_, c, _)| c.read(cx).chain_focused(window, cx));
         if submenu {
-            self.open_child(ix, cx);
-        } else if self.child_is_more || open.is_none() {
+            self.open_child(ix, window, cx);
+        } else if open.is_none() {
             return;
         } else {
             self.close_child(cx);
@@ -774,23 +1018,23 @@ impl ContextMenu {
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.entries.get(ix) {
             Some(MenuEntry::Item(item)) if item.enabled => {
-                let action = item.action.boxed_clone();
-                let custom = item.on_select.clone();
+                if let (Some(_), Some(toggle)) = (&self.options, &item.on_select) {
+                    return toggle(window, cx);
+                }
                 self.restore_focus(window, cx);
-                match custom {
+                match &item.on_select {
                     Some(f) => f(window, cx),
-                    None => window.dispatch_action(action, cx),
+                    None => window.dispatch_action(item.action.boxed_clone(), cx),
                 }
                 cx.emit(MenuEvent::Activated);
             }
-            Some(MenuEntry::Submenu { .. }) => self.open_child(ix, cx),
+            Some(MenuEntry::Submenu { .. }) => self.open_into(ix, window, cx),
             _ => {}
         }
     }
 
     fn close_child(&mut self, cx: &mut Context<Self>) {
         if self.child.take().is_some() {
-            self.child_is_more = false;
             cx.notify();
         }
     }
@@ -804,42 +1048,29 @@ impl ContextMenu {
         }
     }
 
-    /// Opens row `ix`'s "⋮" menu beside it, as a submenu.
-    fn open_more(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.child_is_more && self.child.as_ref().is_some_and(|(o, _, _)| *o == ix) {
+    fn open_child(&mut self, ix: usize, window: &Window, cx: &mut Context<Self>) {
+        if self
+            .child
+            .as_ref()
+            .is_some_and(|(owner, _, _)| *owner == ix)
+        {
             return;
         }
-        let Some(MenuEntry::Item(item)) = self.entries.get(ix) else {
-            return;
-        };
-        let Some(more) = item.extra.more.clone() else {
-            return;
-        };
-        let entries = more.iter().map(MenuEntry::clone_entry).collect();
-        self.child.take();
-        self.spawn_child(ix, entries, None, cx);
-        self.child_is_more = true;
-    }
-
-    /// Opens row `ix`'s submenu beside it (its top at the row's top, its
-    /// left where this menu ends).
-    fn open_child(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some((open_ix, _, _)) = &self.child {
-            if *open_ix == ix && !self.child_is_more {
-                return;
+        let (entries, filter) = match self.entries.get(ix) {
+            Some(MenuEntry::Submenu {
+                entries, filter, ..
+            }) => (entries, filter.clone()),
+            Some(MenuEntry::Item(item)) if item.enabled => {
+                let Some(entries) = item.extra.more.as_deref() else {
+                    return;
+                };
+                (entries, None)
             }
-        }
-        let Some(MenuEntry::Submenu {
-            entries, filter, ..
-        }) = self.entries.get(ix)
-        else {
-            return;
+            _ => return,
         };
-        let entries: Vec<MenuEntry> = entries.iter().map(MenuEntry::clone_entry).collect();
-        let filter = filter.clone();
+        let entries = entries.iter().map(MenuEntry::clone_entry).collect();
         self.child.take();
-        self.child_is_more = false;
-        self.spawn_child(ix, entries, filter, cx);
+        self.spawn_child(ix, entries, filter, window, cx);
     }
 
     /// A child menu for row `ix` beside it: a plain one, or a filter menu
@@ -850,6 +1081,7 @@ impl ContextMenu {
         ix: usize,
         entries: Vec<MenuEntry>,
         filter: Option<SharedString>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         // The tui skin places the submenu once, on cells: its first row
@@ -857,9 +1089,11 @@ impl ContextMenu {
         // Fleet skin places it each frame from this menu (`placement`).
         let position = if Skin::current(cx) == Skin::Tui {
             let cell = Cell::current(cx);
+            let row =
+                ix.saturating_sub(self.tui_scroll.top) + if self.filter.is_some() { 2 } else { 0 };
             let position = point(
                 self.laid.origin.x + self.laid.size.width - px(cell.w),
-                self.laid.origin.y + cell.rows(ix),
+                self.laid.origin.y + cell.rows(row),
             );
             match &filter {
                 Some(_) => position - point(px(0.), cell.rows(2)),
@@ -872,27 +1106,18 @@ impl ContextMenu {
         let parent = cx.weak_entity();
         let chord_room = self.chord_room;
         let child = cx.new(|cx| {
-            let mut menu = match filter {
-                Some(placeholder) => ContextMenu::filtered(
-                    entries,
-                    placeholder,
-                    None,
-                    true,
-                    position,
-                    return_focus,
-                    cx,
-                ),
-                None => ContextMenu::new(entries, position, return_focus, cx),
-            };
+            let mut menu = ContextMenu::new(entries, position, return_focus, cx);
             menu.parent = Some((parent, ix));
             menu.chord_room = chord_room;
-            menu
+            match filter {
+                Some(placeholder) => menu.with_filter(placeholder, window, cx),
+                None => menu,
+            }
         });
         let subscription = cx.subscribe(&child, |this, _, event: &MenuEvent, cx| match event {
             MenuEvent::Activated => cx.emit(MenuEvent::Activated),
             MenuEvent::Dismissed => {
                 this.child = None;
-                this.child_is_more = false;
                 cx.notify();
             }
         });
@@ -912,7 +1137,7 @@ impl ContextMenu {
             &self.entries,
             ix,
             row,
-            self.separator_line(),
+            POPUP_BORDER,
             self.scale,
             m,
         ))
@@ -925,7 +1150,7 @@ impl ContextMenu {
         if filter.search_row {
             // remote-01: the frame's pad, the 24 px row, the pad, a rule,
             // the pad, then the rows; the pad under them.
-            let top = 3. * m.popup_pad + m.popup_field_height + 1.;
+            let top = 3. * m.popup_pad + m.popup_field_height + POPUP_BORDER;
             return Some((top, m.popup_pad));
         }
         let top = m.filter_menu_pad + m.filter_menu_field_height + m.filter_menu_field_gap;
@@ -938,55 +1163,35 @@ impl ContextMenu {
     }
 
     /// A filter menu with the boxed field (the History chips' form).
-    fn boxed_filter(&self) -> bool {
+    pub(crate) fn boxed_filter(&self) -> bool {
         self.filter.as_ref().is_some_and(|f| !f.search_row)
     }
 
-    /// How far the frame's own edge adds to the pads, from its outer edge
-    /// to the rows: on Linux nothing, Fleet's rows sitting `POPUP_PAD` in
-    /// from the frame's outer edge, its border one device px inside that
-    /// (the gear menu: the first row 6 under the frame's top, the hover
-    /// wash 6 in at each side, 2026-12-14; borders 0.5, 2026-12-18);
-    /// elsewhere the 1 px border outside the pads, as the Windows passes
-    /// left it.
     fn edge(&self) -> f32 {
-        if cfg!(target_os = "linux") {
+        if self.filter.is_none() || self.tools_dropdown().is_some() {
             0.
         } else {
-            1.
+            POPUP_BORDER
         }
     }
 
-    /// A separator's line: one device px on Linux (`theme::popup_border`,
-    /// as of the last frame), 1 px elsewhere (`MENU_SEPARATOR_PAD`).
-    fn separator_line(&self) -> f32 {
-        if cfg!(target_os = "linux") {
-            self.border
-        } else {
-            1.
-        }
-    }
-
-    /// The separator's ends in from the rows' column: on Linux
-    /// `MENU_SEPARATOR_INSET` from the frame's outer edge; elsewhere none.
     fn separator_inset(&self, m: &Metrics) -> f32 {
-        if cfg!(target_os = "linux") {
-            m.menu_separator_inset - m.popup_pad - self.edge()
-        } else {
-            0.
-        }
+        (m.menu_separator_inset - m.popup_pad - self.edge()).max(0.)
     }
 
     /// The menu's height at the current metrics, its frame included, to
     /// keep it inside the window.
     fn height(&self, m: &Metrics) -> Pixels {
-        let bottom = match self.filter_pads(m) {
+        self.row_inset(m) + self.offset_of(self.entries.len(), m) + self.bottom_inset(m)
+    }
+
+    fn bottom_inset(&self, m: &Metrics) -> Pixels {
+        px(match self.filter_pads(m) {
             // The boxed field's pads are taken from the frame's outer edges.
             Some((_, bottom)) if self.boxed_filter() => bottom,
             Some((_, bottom)) => bottom + self.edge(),
             None => m.popup_pad + self.edge(),
-        };
-        self.row_inset(m) + self.offset_of(self.entries.len(), m) + px(bottom)
+        })
     }
 
     /// The first row's offset from the frame's outer top edge.
@@ -1009,6 +1214,35 @@ impl ContextMenu {
         m: &Metrics,
         cx: &App,
     ) -> Bounds<Pixels> {
+        if let Some(dropdown) = &self.dropdown {
+            let frame = crate::menu_placement::inside(viewport, px(m.island_margin));
+            let mut trigger = dropdown.trigger.bounds();
+            if dropdown.kind == DropdownKind::Options {
+                return crate::menu_placement::dropdown(
+                    trigger,
+                    desired,
+                    frame,
+                    px(m.settings_options_gap),
+                );
+            }
+            if dropdown.kind == DropdownKind::PanelTab {
+                trigger.origin.x += px(m.popup_offset_x);
+            }
+            let all = self.filter.as_ref().map_or(0, |f| f.all.len());
+            let full =
+                self.row_inset(m) + px(all as f32 * m.menu_row_height) + self.bottom_inset(m);
+            return crate::menu_placement::filtered_dropdown(
+                trigger,
+                desired,
+                full.min(px(m.popup_max_height)),
+                frame,
+                px(m.popup_offset_y + m.focus_outline),
+            );
+        }
+        if let Origin::Row(row) = self.origin {
+            let frame = crate::menu_placement::inside(viewport, px(m.island_margin));
+            return crate::menu_placement::row_menu(row, desired, frame);
+        }
         let parent = self.parent.as_ref().and_then(|(menu, ix)| {
             let menu = menu.upgrade()?;
             let menu = menu.read(cx);
@@ -1016,7 +1250,12 @@ impl ContextMenu {
                 - self.row_inset(m);
             Some((menu.laid, offset))
         });
-        let mut position = self.position;
+        let origin = self.origin.point();
+        let mut position = self
+            .options
+            .as_ref()
+            .and_then(|options| options.beside.as_ref())
+            .map_or(origin, |button| button.beside(origin));
         if self.from_right && parent.is_none() {
             position.x -= desired.width;
         }
@@ -1037,6 +1276,10 @@ impl ContextMenu {
     pub fn contains(&self, position: Point<Pixels>, cx: &App) -> bool {
         self.laid.contains(&position)
             || self
+                .dropdown
+                .as_ref()
+                .is_some_and(|dropdown| dropdown.trigger.bounds().contains(&position))
+            || self
                 .child
                 .as_ref()
                 .is_some_and(|(_, c, _)| c.read(cx).contains(position, cx))
@@ -1053,17 +1296,10 @@ impl ContextMenu {
 
     /// The widest row: label, the gap, and the shortcut or the chevron.
     fn content_width(&self, theme: &Theme, m: &Metrics, window: &Window) -> Pixels {
-        let font = Font {
-            family: theme.ui_font.clone(),
-            features: FontFeatures::default(),
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
-            fallbacks: None,
-        };
         let measure = |text: &SharedString| -> Pixels {
             let run = TextRun {
                 len: text.len(),
-                font: font.clone(),
+                font: theme.ui_font.clone(),
                 color: theme.text_primary,
                 background_color: None,
                 underline: None,
@@ -1071,7 +1307,7 @@ impl ContextMenu {
             };
             window
                 .text_system()
-                .shape_line(text.clone(), px(m.ui_font_size), &[run], None)
+                .shape_line(text.clone(), window.rem_size(), &[run], None)
                 .width
                 // A text's box is its shaped width rounded up.
                 .ceil()
@@ -1111,7 +1347,7 @@ impl ContextMenu {
                 }
                 MenuEntry::Submenu { label, .. } => {
                     measure(label)
-                        + px(m.menu_shortcut_gap)
+                        + px(m.menu_submenu_gap)
                         + px(m.icon_size)
                         + if room {
                             px(m.menu_dot_slot + m.popup_row_icon_gap)
@@ -1131,17 +1367,16 @@ impl ContextMenu {
         } else {
             0.
         };
-        // The frame's 1 px border is outside the plain menu's pads (a boxed
-        // filter's pads count from the outer edge). Without it the widest row
-        // was 2 px short of its own text and its label ended in "…"
-        // ("Toggle Bottom Pa…" in View). An estimate: Fleet's widest row not
-        // measured (`docs/fleet-probe.md`).
+        // Use the frame's actual inset, including the border only where
+        // it adds to the padding (the boxed field already includes it).
         let border = if self.boxed_filter() {
             0.
         } else {
             2. * self.edge()
         };
-        widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad + border + section_indent)
+        let width = widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad + border + section_indent);
+        let scale = window.scale_factor();
+        (width * scale).ceil() / scale
     }
 }
 
@@ -1151,15 +1386,32 @@ impl Render for ContextMenu {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let mut m = Metrics::for_menu(window, cx);
         let entity = cx.entity();
         let viewport = window.viewport_size();
-        self.border = f32::from(crate::theme::popup_border(window));
         self.scale = window.scale_factor();
         // The pads inside the border, so the rows keep their place from
         // the frame's outer edge (`edge`).
-        let inner = self.edge() - self.border;
-        let min_width = if self.boxed_filter() {
+        let inner = self.edge() - POPUP_BORDER;
+        let mut gap = 0.;
+        let tools = self.tools_dropdown().is_some();
+        if let Some(dropdown) = &self.dropdown {
+            let snap = |value: f32| (value * self.scale).round() / self.scale;
+            m.menu_row_pad_x = snap(m.popup_row_pad_x);
+            if tools {
+                m.popup_pad = snap(m.popup_pad);
+                m.menu_row_height = snap(m.icon_size) + 2. * m.popup_pad;
+                m.popup_field_height = snap(m.popup_field_height);
+            } else {
+                m.menu_min_width = f32::from(dropdown.trigger.bounds().size.width);
+                m.menu_row_height = snap(m.settings_option_wash);
+                m.popup_pad = snap(m.settings_options_pad) - inner;
+                gap = snap(m.settings_option_gap);
+            }
+        }
+        let min_width = if tools {
+            m.popup_width
+        } else if self.boxed_filter() {
             m.filter_menu_width
         } else if self.filter.is_some() {
             m.search_menu_min_width
@@ -1173,7 +1425,7 @@ impl Render for ContextMenu {
         if let Some(fixed) = self.width {
             width = px(fixed * m.zoom);
         }
-        let height = self.height(&m);
+        let height = self.height(&m) + px(gap * self.entries.len().saturating_sub(1) as f32);
         let row_height = if self.boxed_filter() {
             m.filter_menu_row_height
         } else {
@@ -1196,13 +1448,14 @@ impl Render for ContextMenu {
                 }
             })
             .collect();
-        self.laid = self.placement(Size { width, height }, viewport, &m, cx);
-        let (separator_line, separator_inset) = (self.separator_line(), self.separator_inset(&m));
-        let separator_color = if cfg!(target_os = "linux") {
-            theme.popup_border
-        } else {
-            theme.popup_separator
-        };
+        let frame = self.placement(Size { width, height }, viewport, &m, cx);
+        if self.laid.size.height != frame.size.height {
+            if let Some(ix) = self.selected {
+                self.scroll.scroll_to_item(ix);
+            }
+        }
+        self.laid = frame;
+        let separator_inset = self.separator_inset(&m);
         let rows = self
             .entries
             .iter()
@@ -1212,9 +1465,9 @@ impl Render for ContextMenu {
                     .id(ElementId::NamedInteger("menu-sep".into(), ix as u64))
                     .my(px(m.menu_separator_pad))
                     .mx(px(separator_inset))
-                    .h(px(separator_line))
+                    .h(px(POPUP_BORDER))
                     .flex_shrink_0()
-                    .bg(separator_color)
+                    .bg(theme.popup_border)
                     .into_any_element(),
                 // The hint sits on a row's 28 px line but its box ends
                 // `menu_hint_height` down, the line running into the
@@ -1288,8 +1541,8 @@ impl Render for ContextMenu {
                         }
                     };
                     let extra = match entry {
-                        MenuEntry::Item(i) => i.extra.clone(),
-                        _ => RowExtra::default(),
+                        MenuEntry::Item(i) => i.extra.as_ref(),
+                        _ => &RowExtra::default(),
                     };
                     let selected = self.selected == Some(ix);
                     let entity = entity.clone();
@@ -1302,6 +1555,7 @@ impl Render for ContextMenu {
                         div()
                             .id(ElementId::NamedInteger("menu-more".into(), ix as u64))
                             .flex_shrink_0()
+                            .ml(px(m.menu_more_gap))
                             .size(px(m.menu_more_button))
                             .flex()
                             .items_center()
@@ -1312,9 +1566,9 @@ impl Render for ContextMenu {
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
-                                entity.update(cx, |this, cx| this.open_more(ix, cx));
+                                entity.update(cx, |this, cx| this.open_into(ix, window, cx));
                             })
                             .child(icon(
                                 "expui/general/moreVertical",
@@ -1330,10 +1584,9 @@ impl Render for ContextMenu {
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .justify_center()
-                                .children(extra.dot.map(|color| {
-                                    div().size(px(m.menu_dot)).rounded_full().bg(color)
-                                }))
+                                .when_some(extra.dot, |slot, color| {
+                                    slot.child(icon("weep/git-dot", m.icon_size, color))
+                                })
                         });
                     let label_color = extra
                         .color
@@ -1343,7 +1596,7 @@ impl Render for ContextMenu {
                     // The row's text colour, which the chevron takes too.
                     let text_color = if !enabled {
                         theme.text_disabled
-                    } else if selected {
+                    } else if selected && !tools {
                         theme.list_text_focused
                     } else {
                         theme.list_text
@@ -1356,13 +1609,18 @@ impl Render for ContextMenu {
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(m.menu_shortcut_gap))
                         .rounded(px(m.popup_row_radius))
                         .whitespace_nowrap()
                         .text_color(text_color)
                         .when(enabled, |d| {
                             d.cursor_pointer()
-                                .when(selected, |d| d.bg(theme.list_bg_focused))
+                                .when(selected, |d| {
+                                    d.bg(if tools {
+                                        theme.popup_border
+                                    } else {
+                                        theme.list_bg_focused
+                                    })
+                                })
                                 .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                                 .on_mouse_move({
                                     let entity = entity.clone();
@@ -1393,14 +1651,20 @@ impl Render for ContextMenu {
                                     div()
                                         .overflow_hidden()
                                         // A capped menu cuts the detail, not the name.
-                                        .when(capped, |d| d.flex_shrink_0())
+                                        .when(capped && extra.detail.is_some(), |d| {
+                                            d.flex_shrink_0()
+                                        })
                                         .when_some(label_color, |d, c| d.text_color(c))
-                                        .child(crate::label::fitted(label)),
+                                        .child(
+                                            crate::label::fitted(label)
+                                                .highlights(extra.highlights(&theme)),
+                                        ),
                                 )
                                 .children(extra.detail.clone().map(|d| {
                                     div()
                                         .ml(px(m.menu_detail_gap - m.popup_row_icon_gap))
                                         .text_color(theme.text_secondary)
+                                        .when(!capped, |d| d.flex_shrink_0())
                                         .when(capped, |d| {
                                             d.min_w_0().overflow_hidden().text_overflow(
                                                 gpui::TextOverflow::Truncate("...".into()),
@@ -1416,6 +1680,7 @@ impl Render for ContextMenu {
                         .children(shortcut.map(|s| {
                             div()
                                 .flex_shrink_0()
+                                .ml(px(m.menu_shortcut_gap))
                                 .text_color(if enabled || extra.title {
                                     theme.text_secondary
                                 } else {
@@ -1427,12 +1692,14 @@ impl Render for ContextMenu {
                         // `#E0E1E4` ink 4.5 x 9, its right end 19.5 from the
                         // frame's edge, centred on the row; the menu lane).
                         .when(submenu, |d| {
-                            d.child(icon("weep/menu-chevron", m.icon_size, text_color))
+                            d.child(
+                                icon("weep/menu-chevron", m.icon_size, text_color)
+                                    .ml(px(m.menu_submenu_gap)),
+                            )
                         })
                         .into_any_element()
                 }
             });
-        let close = entity.clone();
         let child = self.child.as_ref().map(|(_, c, _)| c.clone());
         // A filter menu's field heads the rows; the frame's pads count from
         // its outer edge, inside the 1 px border.
@@ -1468,8 +1735,9 @@ impl Render for ContextMenu {
                     .child(
                         div()
                             .my(px(m.popup_pad))
-                            .h(px(1.))
-                            .bg(theme.popup_separator),
+                            .h(px(POPUP_BORDER))
+                            .mx(px(separator_inset))
+                            .bg(theme.popup_border),
                     );
             }
             let focused = filter.input.read(cx).is_focused(window);
@@ -1515,25 +1783,10 @@ impl Render for ContextMenu {
         // A hint's line runs into the padding under it, which the rows' clip
         // left out: there the padding is the rows' own.
         let hint_last = pads.is_none() && matches!(self.entries.last(), Some(MenuEntry::Hint(_)));
-        let frame = div()
-            .id("context-menu")
-            .key_context("Popup")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_mouse_down_out(move |event, window, cx| {
-                close.update(cx, |this, cx| {
-                    // A click on the open submenu is not a click outside.
-                    if !this.contains(event.position, cx) {
-                        this.dismiss(window, cx);
-                    }
-                });
-            })
-            .occlude()
+        let usable = f32::from(self.laid.size.height - self.row_inset(&m) - self.bottom_inset(&m));
+        let page = ((usable + gap) / (row_height + gap)) as usize;
+        let frame = self
+            .frame(div(), page, cx)
             .absolute()
             .left(self.laid.left())
             .top(self.laid.top())
@@ -1544,18 +1797,17 @@ impl Render for ContextMenu {
             .map(|d| match pads {
                 Some(_) if !self.boxed_filter() => d.p(px(m.popup_pad + inner)),
                 Some((_, bottom)) => d
-                    .pt(px(m.filter_menu_pad - self.border))
-                    .pb(px(bottom - self.border))
-                    .px(px(m.popup_pad - self.border)),
+                    .pt(px(m.filter_menu_pad - POPUP_BORDER))
+                    .pb(px(bottom - POPUP_BORDER))
+                    .px(px(m.popup_pad - POPUP_BORDER)),
                 None if hint_last => d.p(px(m.popup_pad + inner)).pb_0(),
                 None => d.p(px(m.popup_pad + inner)),
             })
             .rounded(px(m.popup_radius))
-            .map(|d| crate::theme::with_border(d, px(self.border)))
+            .map(|d| crate::theme::with_border(d, px(POPUP_BORDER)))
             .border_color(theme.popup_border)
             .bg(theme.popup_bg)
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
             .shadow(vec![BoxShadow {
                 color: theme.shadow_medium,
@@ -1575,6 +1827,7 @@ impl Render for ContextMenu {
                     .w_full()
                     .flex()
                     .flex_col()
+                    .gap(px(gap))
                     .when(hint_last, |d| d.pb(px(m.popup_pad + inner)))
                     .on_scroll(cx.listener(Self::scroll_rows))
                     .children(rows);
@@ -1665,24 +1918,51 @@ impl ContextMenu {
         let max_rows = Cell::fit(viewport.height, cell.h).max(3);
         let cols = (inner + 2).min(max_cols);
         let rows = (self.entries.len() + head + 2).min(max_rows);
-        let (width, height) = (cell.cols(cols), cell.rows(rows));
-        let x = if self.from_right && self.parent.is_none() {
-            self.position.x - width
+        let width = cell.cols(cols);
+        let (left, top, rows) = if let Some(dropdown) = &self.dropdown {
+            let b = dropdown.trigger.bounds();
+            let full = self
+                .filter
+                .as_ref()
+                .map_or(rows, |f| f.all.len() + head + 2);
+            let (col, row, count) = crate::menu_placement::dropdown_cells(
+                (
+                    Cell::fit(b.left(), cell.w),
+                    Cell::fit(b.top(), cell.h),
+                    Cell::fit(b.bottom(), cell.h),
+                ),
+                (cols, full),
+                (max_cols, max_rows),
+            );
+            (cell.cols(col), cell.rows(row), count.min(rows).max(3))
         } else {
-            self.position.x
+            let position = self.origin.point();
+            let x = if self.from_right && self.parent.is_none() {
+                position.x - width
+            } else {
+                position.x
+            };
+            let y = position.y.min(viewport.height - cell.rows(rows));
+            (
+                skin::floor_to(x.min(viewport.width - width).max(px(0.)), cell.w),
+                skin::floor_to(y.max(px(0.)), cell.h),
+                rows,
+            )
         };
-        let left = skin::floor_to(x.min(viewport.width - width).max(px(0.)), cell.w);
-        let top = skin::floor_to(
-            self.position.y.min(viewport.height - height).max(px(0.)),
-            cell.h,
-        );
+        let height = cell.rows(rows);
         self.laid = Bounds {
             origin: point(left, top),
             size: Size { width, height },
         };
+        let total = self.entries.len();
+        let visible = rows.saturating_sub(head + 2);
+        crate::file_tree::reveal_rows(&mut self.tui_scroll, self.selected, total, visible);
+        let start = self.tui_scroll.top;
         let mut rules: Vec<usize> = self
             .entries
             .iter()
+            .skip(start)
+            .take(visible)
             .enumerate()
             .filter(|(_, e)| matches!(e, MenuEntry::Separator))
             .map(|(ix, _)| ix + 1 + head)
@@ -1704,6 +1984,8 @@ impl ContextMenu {
             .entries
             .iter()
             .enumerate()
+            .skip(start)
+            .take(visible)
             .map(|(ix, entry)| {
                 let (label, shortcut, enabled, submenu, row_icon) = match entry {
                     MenuEntry::Separator => {
@@ -1733,8 +2015,8 @@ impl ContextMenu {
                 };
                 let selected = self.selected == Some(ix);
                 let extra = match entry {
-                    MenuEntry::Item(i) => i.extra.clone(),
-                    _ => RowExtra::default(),
+                    MenuEntry::Item(i) => i.extra.as_ref(),
+                    _ => &RowExtra::default(),
                 };
                 let entity = entity.clone();
                 // The "⋮" in a cell at the row's end while the row is
@@ -1748,9 +2030,9 @@ impl ContextMenu {
                         .pl(px(cell.w))
                         .when(!selected, |d| d.invisible())
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            entity.update(cx, |this, cx| this.open_more(ix, cx));
+                            entity.update(cx, |this, cx| this.open_into(ix, window, cx));
                         })
                         .child("⋮")
                 });
@@ -1814,9 +2096,10 @@ impl ContextMenu {
                             .flex()
                             .overflow_hidden()
                             .child(
-                                div()
-                                    .when_some(label_color, |d, c| d.text_color(c))
-                                    .child(label),
+                                div().when_some(label_color, |d, c| d.text_color(c)).child(
+                                    gpui::StyledText::new(label)
+                                        .with_highlights(extra.highlights(&theme)),
+                                ),
                             )
                             .children(extra.detail.clone().map(|d| {
                                 div()
@@ -1868,7 +2151,6 @@ impl ContextMenu {
             .children(rule_row)
             .children(rows_el)
             .into_any_element();
-        let close = entity.clone();
         let child = self.child.as_ref().map(|(_, c, _)| c.clone());
         let frame = skin::boxed(
             cell,
@@ -1886,23 +2168,15 @@ impl ContextMenu {
             &theme,
             m,
         )
-        .id("context-menu")
-        .key_context("Popup")
-        .track_focus(&self.focus_handle)
-        .on_action(cx.listener(Self::up))
-        .on_action(cx.listener(Self::down))
-        .on_action(cx.listener(Self::confirm))
-        .on_action(cx.listener(Self::cancel))
-        .on_action(cx.listener(Self::left))
-        .on_action(cx.listener(Self::right))
-        .on_mouse_down_out(move |event, window, cx| {
-            close.update(cx, |this, cx| {
-                if !this.contains(event.position, cx) {
-                    this.dismiss(window, cx);
-                }
-            });
-        })
-        .occlude()
+        .map(|frame| self.frame(frame, visible, cx))
+        .on_scroll(cx.listener(move |this, event, window, cx| {
+            cx.stop_propagation();
+            if this.tui_scroll.wheel(event, cell, total, visible) {
+                this.selected = None;
+                this.scroll_rows(event, window, cx);
+                cx.notify();
+            }
+        }))
         .absolute()
         .left(left)
         .top(top)
@@ -1927,6 +2201,48 @@ impl ContextMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_pages_stop_on_enabled_rows_and_only_arrows_wrap() {
+        let go = |row, mv| menu_selection(&[1, 3, 5, 6], row, mv, 2);
+        assert_eq!(go(None, Move::Home), Some(1));
+        assert_eq!(go(None, Move::End), Some(6));
+        assert_eq!(go(Some(1), Move::PageDown), Some(5));
+        assert_eq!(go(Some(3), Move::PageUp), Some(1));
+        assert_eq!(go(Some(6), Move::PageDown), Some(6));
+        assert_eq!(go(Some(6), Move::Down), Some(1));
+        assert_eq!(go(Some(1), Move::Up), Some(6));
+        assert_eq!(menu_selection(&[], None, Move::End, 0), None);
+    }
+
+    #[test]
+    fn keys_during_loading_match_live_navigation_and_skip_disabled_rows() {
+        for rows in [&[][..], &[2][..], &[0, 2, 5][..]] {
+            for query in ["", " ", "main"] {
+                for keys in [
+                    "", "U", "D", "UUD", "UD", "DU", "DDDDD", "UUUU", "ED", "HU", "E", "DH",
+                ] {
+                    let mut pending = PendingSelection::for_query(query);
+                    let mut selected = rows.first().copied().filter(|_| !query.trim().is_empty());
+                    for key in keys.bytes() {
+                        let mv = match key {
+                            b'E' => Move::End,
+                            b'H' => Move::Home,
+                            b'D' => Move::Down,
+                            _ => Move::Up,
+                        };
+                        pending.step(mv);
+                        selected = menu_selection(rows, selected, mv, 5);
+                    }
+                    assert_eq!(
+                        pending.resolve(rows),
+                        selected,
+                        "{keys} on {rows:?} for {query:?}"
+                    );
+                }
+            }
+        }
+    }
 
     fn labels(entries: &[MenuEntry]) -> Vec<String> {
         entries
@@ -1959,16 +2275,45 @@ mod tests {
         let block = 2. * m.menu_separator_pad;
         assert_eq!(at(2, 1.), 28. + 1. + block);
         assert_eq!(at(4, 1.), 56. + 2. * (1. + block));
-        // Linux at scale 2: one device px, Fleet's 12.5 block (6 + 0.5 + 6).
-        if cfg!(target_os = "linux") {
-            assert_eq!(at(2, 0.5), 40.5);
-            assert_eq!(at(4, 0.5), 81.);
-        }
+        assert_eq!(at(2, 0.5), 28. + 0.5 + block);
+        assert_eq!(at(4, 0.5), 56. + 2. * (0.5 + block));
         // Zoom 1.1 at scale 2: nine 30.8 px rows are laid 31 each.
         let z = Metrics::at(1.1);
         let rows: Vec<MenuEntry> = (0..9).map(|i| row(&format!("{i}"))).collect();
         let laid = offset_of(&rows, 9, z.menu_row_height, 0.5, 2., &z);
         assert!((laid - 279.).abs() < 1e-3, "{laid}");
+    }
+
+    #[test]
+    fn a_tool_matches_its_alias_without_highlighting_unrelated_letters() {
+        let highlight = |entry: &MenuEntry| match entry {
+            MenuEntry::Item(row) => row.extra.matches.first().cloned(),
+            _ => panic!("expected tool"),
+        };
+        let mut history = MenuEntry::custom("History", |_, _| {});
+        history.extra_mut().unwrap().alias = Some("Git History".into());
+        let all = [MenuEntry::custom("Git", |_, _| {}), history];
+        let aliases = filter_entries(&all, "git");
+        assert_eq!(labels(&aliases), ["Git", "History"]);
+        let named = filter_entries(&all, "ist");
+        assert_eq!(labels(&named), ["History"]);
+        assert_eq!(highlight(&named[0]), Some(1..4));
+        assert!(highlight(&aliases[1]).is_none());
+        assert!(highlight(&filter_entries(&all, "")[1]).is_none());
+    }
+
+    #[test]
+    fn file_aliases_filter_open_tabs_by_folder() {
+        let entries = ["src", "tests"].map(|dir| {
+            let mut row = MenuEntry::custom("stock.rs", |_, _| {});
+            row.extra_mut().unwrap().alias = Some(format!("{dir}/stock.rs").into());
+            row
+        });
+        let mut filtered = filter_entries(&entries, "tests");
+        assert_eq!(filtered.len(), 1);
+        let extra = filtered[0].extra_mut().unwrap();
+        assert_eq!(extra.alias.as_deref(), Some("tests/stock.rs"));
+        assert!(extra.matches.is_empty());
     }
 
     #[test]
@@ -2003,6 +2348,31 @@ mod tests {
         assert!(filter_entries(&all, "zzz").is_empty());
         // A section never takes the selection.
         assert!(!MenuEntry::Section("Recent".into()).selectable());
+    }
+
+    #[test]
+    fn remote_search_never_selects_fetch_and_marks_only_the_matched_text() {
+        let mut fetch = MenuEntry::custom("Fetch", |_, _| {});
+        fetch.extra_mut().unwrap().hide_on_search = true;
+        let rows = [
+            fetch,
+            MenuEntry::Separator,
+            MenuEntry::custom("origin/é.FEature", |_, _| {}),
+            MenuEntry::custom("origin/team/main", |_, _| {}),
+        ];
+        assert_eq!(
+            labels(&filter_entries(&rows, "")),
+            ["Fetch", "-", "origin/é.FEature", "origin/team/main"]
+        );
+        let results = filter_entries(&rows, "fe");
+        assert_eq!(labels(&results), ["origin/é.FEature"]);
+        assert!(results[0].selectable());
+        let MenuEntry::Item(item) = &results[0] else {
+            panic!("branch")
+        };
+        assert_eq!(&item.label[item.extra.matches[0].clone()], "FE");
+        assert!(filter_entries(&rows, "fetch").is_empty());
+        assert_eq!(labels(&filter_entries(&rows, ".")), ["origin/é.FEature"]);
     }
 
     #[test]

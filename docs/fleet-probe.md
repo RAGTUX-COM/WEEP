@@ -15,7 +15,7 @@ Fleet is closed source, but its distribution is a plain tarball
 | --- | --- | --- |
 | Themes: `dark`, `dark_purple`, `light` | `fleet/themes/*.json` in `lib/app/code-cache/*/fleet.themes-1.48.261.jar` | the file format is WEEP's theme format (`weep-theme`); the values of the keys WEEP paints from are the bundled themes in `crates/weep/assets/themes` |
 | Default keymap | `fleet/keymap/fleet.json` in `fleet.plugins.keymap.frontend-1.48.261.jar` | the file format is WEEP's keymap format (`weep-keymap`); the chords for the actions WEEP has are `crates/weep/assets/keymap/default.json` |
-| Fonts | `lib/app/fonts/Inter`, `lib/app/fonts/JetBrainsMono` (both SIL OFL) | bundled as `crates/weep/assets/fonts` (Inter's static faces come from the Inter release, JetBrains Mono from the Fleet tarball with its OFL.txt) |
+| Fonts | `lib/app/fonts/Inter`, `lib/app/fonts/JetBrainsMono` (both SIL OFL) | bundled in `crates/weep/assets/fonts`. Windows uses [Inter Variable 4.0](https://github.com/rsms/inter/releases/tag/v4.0), other platforms use the static Inter faces. JetBrains Mono comes from the Fleet tarball with its OFL.txt. |
 | Icons | 934 SVGs under `frontend/icons/{dark,light}/...` in `fleet.frontend.resources-1.48.261.jar` | **not copied**: their names and geometry (16 px, 1 px strokes, `#E0E1E4` on dark) told which open-source set to use; WEEP draws from JetBrains' Apache-licensed `expui` set plus its own drawings |
 | The user's settings | `~/.config/JetBrains/Fleet/settings.json` (`"theme"`, `"zoomLevel"`) | WEEP defaults to the theme named there, so it opens looking like the user's Fleet |
 
@@ -243,6 +243,8 @@ left island; the editor island then starts at 7.33.
 | Preview tab (`editor.previewTab`, single click in Files) | title in italic, otherwise a normal tab; replaced by the next single-click file | italic |
 | Modified tab | title, 2 px, an 8 px box holding a 4 px `tab.text.selectedFocused` dot, then the usual 16 px close box and 2 px pad: the tab grows by 9.3 | `EDITOR_TAB_DOT` 4 in 8 |
 | Tooltip on a tab (the file's full path) | appears within 700 ms at the pointer's x (431.3 for a pointer at 430), 2 px below the tab row; `tooltip.background` `#323438`, no border, radius ~4, padding 8, 13 px text on an 18 px line, wraps at 616 wide | estimate: 500 ms, max width 600 (since 2026-12-25 it wraps at 616; before, a longer path ran out of the box) |
+| File tab, close button (Windows, 2026-12-30) | At the size of the 110% tab, only the cross brightens. The 144 × 32 box reads `Close Tab` and `Ctrl+F4`. | Editor and panel tabs share a button. It reads the active keymap, including an unbound action. The button stays under the pointer when the tab swaps a dot or file icon for the cross. |
+| File tab, path (same sample) | A two-line path fills 660 × 54. On `#323438` the green channel peaks at 225 for names, 158 for the shortcut and 123 for separators. | `tooltip.text.primary`, `secondary` and `tertiary` match. The 600 logical pixel cap, 6 px vertical padding (5.5 on an action) and narrow spaces around separators are estimates. The space before a separator keeps it with its folder. |
 | Overflow | the row scrolls to keep the active tab visible; a dim 8 px `‹` at x 378–384 (box 376–392) marks hidden tabs to the left, the first tab then starts at 396 | estimate: `›` likewise at the right end |
 | Drag | the dragged tab follows the pointer as a 32 px tall ghost: the tab with a 2 px `tab.focusOutline.dragAndDrop` (`#2A7DEB`) ring, radius 6, on `tab.background.hovered`; its old place stays empty at the tab's width until the drop | |
 | `split-right` | a second editor island of equal width (376–821.3 and 829.3–1274, gap 8) with its own tab row, holding a copy of the current tab, which it selects and focuses | |
@@ -281,8 +283,7 @@ replaces the preview tab, so the overflow shot has no preview tab. The
 `settings-live` scene (WEEP only) changed `theme`, `zoomLevel` and
 `editor.fontSize` on disk while WEEP ran: the window followed within a second
 (toolbar 36 → 54 at zoom 1.5, line 22 → 27 at 16 px), and `zoom-out` wrote
-`zoomLevel` back to the file. Fleet's zoom step is still unmeasured: WEEP
-uses 0.1.
+`zoomLevel` back to the file. This pass used a 0.1 step in WEEP.
 
 Still different after this pass, for the next one: Fleet's file-type icons
 are filled drawings where WEEP paints monograms; Fleet's logo glyph is 16 px
@@ -346,7 +347,7 @@ From batch 5, now constants (`theme.rs::metrics`):
 
 | Element | Fleet (batch 5) | Constant |
 | --- | --- | --- |
-| Find field | 416.7 × 28, right edge 16 from the island's, top 12 below the tab row | `FIND_BAR_WIDTH` 416 (the Mac's crisp 840-1256, seventeenth pass), `FIND_BAR_HEIGHT` 28, `FIND_BAR_RIGHT` 16, `FIND_BAR_TOP` 12 |
+| Find field | 416.7 × 28, right edge 16 from the island's, top 12 below the tab row | `FIND_BAR_WIDTH` 416 (the Mac's crisp 840-1256, seventeenth pass), `FIND_BAR_HEIGHT` 28, `editor::overlay_gutter` + `EDITOR_FIND_PAD` 16 with the Fleet scrollbar, `FIND_BAR_TOP` 12 |
 | Focus ring | 1.33 `inputField.focusBorder.default` inside 2 px `inputField.focusOutline.default` | `INPUT_FOCUS_BORDER` 1 on whole device pixels (2 device px: 1.33 here, 1 on a 200 % Mac, seventeenth pass), `FOCUS_OUTLINE` 2 |
 | Field interior | text at +6; from the right: pad 8, close box 16, 8, separator, 7, toggles Aa W .* (20 wide, 2 apart, pitch 22), 6, separator, 8, ↓ and ↑ boxes 6 apart, 8, the counter | `FIND_BAR_PAD_LEFT` 6, `FIND_BAR_PAD_RIGHT` 8, `FIND_BAR_CLOSE_GAP` 8, `FIND_BAR_SEPARATOR_GAP_RIGHT` 7, `FIND_BAR_TOGGLE` 20, `FIND_BAR_TOGGLE_GAP` 2, `FIND_BAR_SEPARATOR_GAP_LEFT` 6, `FIND_BAR_ARROW_GAP` 6, `FIND_BAR_COUNTER_GAP` 8 (the gaps are back-solved from the glyph positions 1093, 1101, 1123, 1147.3, 1156.7–1203.3, 1224.7, 1236.7, 1258) |
 | Replace chevron | 16 box, glyph 10 left of the field | `FIND_BAR_CHEVRON_GAP` 5.33 (box to field) |
@@ -825,7 +826,7 @@ editor and bottom islands' left edge is 376 in this layout.
 | run tool body | the command line (`cmd /c exit 3`) in `text.secondary` mono at 384 with its ink at 528-540.67, the output in `text.primary` with its ink 561.33 down, a 28 px rerun button (popup colours, 1.33 `popup.border`) at 1230-1258 x 520-548; no exit line is printed | the same within 0.7 (`RUN_TOOL_*`) |
 | run/rerun (Ctrl+Alt+R) | the shown tab's command again in the same tab | the same |
 | the popup's Enter on another row | a second tab beside the first | the same |
-| status badge, clean | a 20 x 20 box 6 under the editor area's top and 22 in from the island's right (1232.67-1252.67 x 82-102), `problemsWidget.tag.success.background` with a check in `.foreground` (its strokes from 4.5,8.7 through 8.7,13.7 to 15.5,5 in the box, about 2 wide); a 6 px margin in the island's colour around the badge (1226.67-1258.67, and 1142-1258.67 around the widget's header) cuts the current line's wash; hover: "No problems found" | the same within 0.7 (WEEP's own `check.svg` drawn from the pixel map); since 2026-12-08 the box is not 6 under the top but in the middle of the first line (`editor::file_status_top`, 1 under the top at a 22 px line), WEEP's own on the user's word: the line's wash then shows the margin evenly above and below the box. The problems widget's header and card move up with it; the Markdown layout button stays |
+| status badge, clean | a 20 x 20 box 6 under the editor area's top and 22 in from the island's right (1232.67-1252.67 x 82-102), `problemsWidget.tag.success.background` with a check in `.foreground` (its strokes from 4.5,8.7 through 8.7,13.7 to 15.5,5 in the box, about 2 wide); a 6 px margin in the island's colour around the badge (1226.67-1258.67, and 1142-1258.67 around the widget's header) cuts the current line's wash; hover: "No problems found" | WEEP's `check.svg` follows the pixel map. Since 2026-12-08 the badge sits in the middle of the first line (1 px from the top at a 22 px line height). Below Find it keeps the full 6 px margin (`editor::file_status_margin`). The problems widget's header and card follow the badge. |
 | status badge, errors | the same box in `problemsWidget.tag.error.background.default` with the count in `.text.default`; hover: "Open Problems Ctrl+E" | the same within 0.7 |
 | problems widget (click, Ctrl+E) | the badge becomes a "2 errors" tag (53.33 wide for 48 of text) 8 before two 20 px buttons (sliders, close with "Close Problems Escape"); a popup-coloured card 358.67 wide with its right edge 11.33 in from the island's and its border at 108, 1.33 of padding inside: 36 px rows with a red error icon 8 in, the message 36 in and `:line` 9.33 from the right; the row at the caret expanded to 71.33 in `card.expanded.error` colours, its border on the card's edge, with "No fixes available" under the message; "Next Problem Ctrl+E   Previous Problem Ctrl+Shift+E" in small text right-aligned 18.67 in from the card, 8.67 under it | the same within 1.33 (the card's edges exact); the hint text's size is an estimate (10.33 from the width ratio) and WEEP's "2 errors" tag is 4.67 wider than Fleet's; WEEP's messages are tree-sitter's ("Syntax error", "Missing ']'") where Fleet says "Bad token", and tree-sitter flags the first stray comma where Fleet flags the second |
 | Ctrl+E | the caret moves to the next problem (2:10) and the widget opens on it | the same (2:9, the parser's choice) |
@@ -1152,6 +1153,27 @@ line of LLDB's error (the twenty-first pass's agent A, `crates/weep-dap/src/
 eval.rs`). The hover value popup also fired on a word in a comment
 (`debugger` in line 1's). Fleet's Rust evaluation is unprobed (its watch step
 missed).
+
+### Debugger Console in WEEP (30 December 2026)
+
+The probe recorded the last icon on both toolbars but did not activate
+it. WEEP uses it for the Debugger Console. Both toolbars dispatch
+`debug/console/jump-to-tool` and use the same session state for Resume,
+Pause and the three steps.
+
+On a narrow Debug tool WEEP keeps Resume or Pause and Stop in reach.
+The overflow menu and Shift+F10 on a process or frame offer the full
+list. On variables Shift+F10 opens the row menu. In a short window the
+sections give up padding first. Each list has a scrollbar. Names and
+values take priority over type names, and hovering shows the full text.
+These are WEEP layout choices, checked with breakpoints at 105%, 115%,
+155% and 170%.
+
+The WEEP console shows the `?` prefix for expressions in the input, wraps long
+expressions and uses the selected frame's language when they are sent.
+The input shrinks to a third of a short panel, with room for one line.
+Stop takes precedence over an adapter's exit code in the status. On
+Windows LLDB reported zero even when stopped on a breakpoint.
 
 ## Twenty-first pass: macOS, batch 13 replayed after the corrections (2026-11-05)
 
@@ -2539,7 +2561,7 @@ both file shapes. In the app (`editor/snippet.rs`):
 | transforms | a mirror rewritten when the session leaves its tabstop | none in Fleet's data; stays an estimate |
 | leaving by the caret | a caret outside the snippet's text ends the session | a `for` session, click below it, Tab: indent or jump |
 | `editor/drop-placeholder` | ends the session as Escape; `editor/activate-placeholder` not bound | Go to Action in a session: "Drop Placeholder", then "Activate Placeholder" |
-| undo of typing over a placeholder | its own step, the typing after it joins (WEEP's typing rule) | a `for` session, type `abc`, Ctrl+Z, shot |
+| undo of typing over a placeholder | replacing the placeholder keeps its own step. Over ordinary selections, including a column, one undo restores the selections and their text. | a `for` session, type `abc`, Ctrl+Z, shot |
 | the mirror's one-cell padding | not drawn (the notes saw the mirror box keep a trailing empty cell) | `snippets-js-linked-typed.png` at full size |
 | tui skin | strokes under the cells, an empty stop one cell wide | Fleet has no tui; WEEP's own form |
 
@@ -3106,7 +3128,7 @@ later (991-998 on screen): a long jump animates; WEEP jumps.
 |---|---|---|
 | occurrence boxes | none in a plain-text file, none on a keyword | `Document::attribute_at` (the innermost painted span, tested): no box without a language or on a `keyword*` key; `caret-outline` and `caret-thin` pass now |
 | breakpoint hint after typing | hidden once the keyboard moves the caret, back when the pointer moves | the same (`after_move` clears the hovered row); `fold`'s `folded-caret` passes |
-| smooth caret | an Outline caret's End on line 15 (876 → 2031 device px), frames 44 ms apart: unmoved at 154 ms, 97.6 % of the way at 198 ms, home at 241 ms; a Block caret jumps (frames 100 ms apart, no frame between) | the caret glides with an ease-out cubic over `CARET_GLIDE_MS` 60 (an estimate within what the frames allow), all shapes but Block, one caret only (`glide_step`, tested); seen mid-glide in WEEP's frames. Fleet's frame rate on Xvfb (44 ms) bounds the measurement |
+| smooth caret | an Outline caret's End on line 15 (876 → 2031 device px), frames 44 ms apart: unmoved at 154 ms, 97.6 % of the way at 198 ms, home at 241 ms; a Block caret jumps (frames 100 ms apart, no frame between) | WEEP uses a 90 ms quadratic ease-out for single-caret navigation. This gives a 7.8 px move two distinct intermediate pixels at 30 Hz (5 and 7 px). Typing, selections, block carets and jumps from outside the view place the caret immediately. |
 | `editor.guides` ruler | 2 device px at 1061.5-1062.5, `#262729` | `device_line` 1 px centred on the column's edge, `editor.indentGuide` at half opacity: the key's white at 0x21 halved over `#18191B` is `#262729` truncated (`#27282A` rounded), within 1 per channel. The blend is an estimate; no key gives it outright |
 
 **The terminal.**
@@ -5236,7 +5258,8 @@ estimate, and every size and colour that could be is an existing metric or token
 
 | What | Value | From |
 |---|---|---|
-| Database tool's rows | the file tree's pitch, inset, indent and icon gap; the Breakpoints header; `run_tool_button`; a quick button's box `icon_size + 4` | existing metrics |
+| Database tool's rows | The Files row pitch, inset and icon gap. A level uses half the tree indent and the chevron uses the button's 12 px box so type names fit five levels in. Notes use the search count size. Header and actions use the Breakpoints header and run tool button. Quick button box is `icon_size + 4`. | WEEP estimates from existing metrics |
+| Database marks | The Files badge dot with a control border. Green for connected, yellow for busy, red for an error. Tables use the blue icon token. Gold and blue keys distinguish primary and foreign keys, with their roles spelt out on hover. | Existing theme tokens and metrics. Database Client in VS Code suggested the distinction. |
 | Its icons | `weep/database`, `weep/table`, `weep/column`, `weep/key` drawn for it (16 grid, 1 px strokes; expui's `nodes/*` are filled and paint as blobs); the rest existing expui and `weep/` icons; a glyph per row kind in the tui skin | WEEP's own |
 | `LONG_NOTE` | 24 chars, from which a row's note gets a tooltip | estimate |
 | `SKELETON_ROWS` | 8 rows in a connections file WEEP writes | estimate |
@@ -5246,6 +5269,8 @@ estimate, and every size and colour that could be is an existing metric or token
 | `GRID_EDGE_REACH` | 4 either side of a column's edge for a resize | estimate |
 | `GRID_DETAIL_LINES` | 5 wrapped lines for a cut cell's value | estimate |
 | `GRID_FOOTER_HEIGHT`, `GRID_FOOTER_BUTTON`, `GRID_FOOTER_PAD` | 28, 24, 8 | estimate |
+| Narrow result grids | When the page label and actions no longer fit, the change count becomes a badge and Submit a check mark. Buttons shrink from 24 to the 16 px icon width. Details scroll within the space left after the header, one row and the footer. | WEEP estimates, using the toolbar and badge sizes above |
+| Find on this page | the detached find field above the header, leaving the CSV text switch clear. It floats when the panel would lose the last visible row. `search_result_bg` marks matching cells, `selection_focused` the current one. | WEEP only, using the existing field and grid metrics |
 | Grid colours | `editor_text`, `text_disabled` (NULL), `line_number`, the header in `text_secondary`, `separator`, `selection`, `border_focused`, the scrollbar's | existing tokens; Fleet's themes have no table keys |
 | The grid's editing (step 7) | a changed cell in `diff_modified_bg`, an added row in `diff_added_bg`, a row to be deleted in `diff_deleted_bg` with its text struck through, their row numbers in `git_modified_text`, `git_added_text`, `git_deleted_text`; the cell editor in `input_bg` framed in `input_focus_border`; the count in `git_modified_text`; Submit a text button framed in `border_focused`; the footer's buttons `GRID_FOOTER_BUTTON` | existing tokens and metrics |
 | `GRID_PREVIEW_LINES` | 6 lines of the statements' preview before it scrolls; the notes under the grid 3 wrapped lines at most | estimate |
@@ -5253,7 +5278,7 @@ estimate, and every size and colour that could be is an existing metric or token
 | Model (`weep-db::grid`) | `PAGE_ROWS` 500 (the roadmap's), `CELL_MAX_CHARS` 200, `BYTES_SHOWN` 16, a column 4 to 40 chars by content and 2 to 400 by a drag, `DETAIL_MAX_CHARS` 4000 | estimate |
 | CSV reader | the delimiter and header from the first 50 records within 64 KB; read in 64 KB chunks | estimate |
 | The table button on a CSV file | the Markdown layout button's place and box (`md_layout_*`) | existing metrics |
-| Query Output | the Breakpoints header's row for its strip, chips in the file tree's wash and radius, the Run tool's text for the log | existing metrics |
+| Query Output | panel tab height, padding, radius and gaps for Log, results and plans, the file tree's selection wash and the Run tool's log text | existing metrics |
 | `TIME_COLUMNS`, `LONG_LINE`, `TITLE_CHARS` | 14 mono chars for a log entry's time (a char taken as 0.6 of the font size), 60 chars from which a line gets a tooltip, 24 chars of a result tab's title | estimate |
 | A plan's tab (step 18) | `FIGURE_WIDTH` 84 a column of figures, `DETAILS_WIDTH` 300 for a step's details, shown where the tool is three times as wide; in the tui skin 11 and 40 cells, 2 a level; the rows are the Symbols tool's, the text the Run tool's | estimate |
 | The parameters' form (step 18) | the prompt's frame, field and width; half of it for the names, a char of the mono font taken as 0.6 of its size | existing metrics, the half an estimate |
@@ -5264,7 +5289,8 @@ estimate, and every size and colour that could be is an existing metric or token
 | An agent's asked call (step 14) | a card in the toasts' frame (`notifications_width`, `notification_pad_*`, `popup_radius`, `popup_bg`, `popup_border`, the popup's shadow) over the window's bottom right, `status_bar_height + notifications_top_gap` up; the warning icon in `warning`; the line under the title in `text_secondary`; the SQL in `mono_font` on `notification_bg_unread`, `PROMPT_SQL_LINES` 12 lines before it scrolls; Deny and Allow as the dialog's secondary and primary buttons; in the tui skin a box under the toolbar's right, the SQL cut at 12 lines with `…` | existing metrics and tokens; the count an estimate |
 | The server's times (step 14) | `ASK_TIMEOUT` 120 s for the user's answer; `STORE_WAIT` 600 s for a connect or a statement; `QUICK_WAIT` 10 s; an idle connection closed after 600 s; a page of 100 rows, at most 1,000; 32 results kept | estimate |
 | The connection form (revisit step 12) | the Settings tab's row pitch (`settings_row`), label gap, 24 px controls (`settings_control_height`) and top margin (`settings_field_top`); the dialog's fields (`input_*` tokens, `focus_ring`), check boxes, buttons and title line; chips in the Settings scope chip's colours (`tab.*.selectedFocused`) framed in `input_border` when off; the browse button `weep/folder-outline` in a 24 px box | existing metrics and tokens |
-| `FORM_WIDTH`, `LABEL_WIDTH` | 560, 150 (x zoom): the form's column and its label column | estimate |
+| `FORM_WIDTH`, `LABEL_WIDTH` | 630, 150 (x zoom). PostgreSQL's six TLS choices need about 464 px at 100%. The 480 px control column fits them and the five drivers. In smaller windows it still wraps. | WEEP estimates |
+| Database without connections | The Breakpoints heading and the Files row pitch. If the heading and list cannot fit together, keep the 24 px row wash and the focus outline, omit the heading and inter-row gaps, then scroll if necessary. | Existing metrics |
 | `LABEL_COLS`, `FIELD_COLS` | 22 and 48 cells: the tui skin's label column and fields | estimate |
 | The tool's `+` and empty state (revisit step 12) | `expui/general/add` in the header's `run_tool_button` box, `[ + ]` in the tui skin; the quick adds the empty tool's button form, wrapped, `empty_tool_gap_text` apart; in the tui skin a row each | existing metrics |
 | Words | all of the tools', the dialogs', the log's and the toasts' are WEEP's own | WEEP's own |
@@ -5276,6 +5302,13 @@ estimate, and every size and colour that could be is an existing metric or token
 | Step 17 (2026-12-22): the join hint | `1 ↔ 0..n` drawn by the editor's own inlay hints (their metrics and colours, whole cells in the tui skin), before the joined table | existing metrics and tokens |
 | Step 17: the walk for an ignored database file (`workspace/databases.rs`) | `IGNORED_DEPTH` 3 levels of folders, `IGNORED_ENTRIES` 2,000 entries read at most | estimate |
 | Step 17: the MCP history tool (`weep_mcp::tools`) | `HISTORY_PAGE` 50 runs when the agent names no limit, `HISTORY_MAX` 1,000 | estimate |
+
+**Query Output check.** At 100%, compare Log and a result with Files. Each tab is 28 px
+high with 6 px of padding on each side. At 110%, narrow the tool to 476 logical px.
+Run `SELECT 'first result with a long title'` on SQLite and pin it. Hover again for
+Unpin. Repeat with a second title and pin it too. Run a third query. Its tab, pin and
+cross should be visible together. Scroll the strip back to Log, then to the last result.
+Closing it should reveal Log and keep both pinned results. Repeat in the light theme.
 
 ## The Symbols tool (M12; Linux, `xprobe.py` display 105, scale 2, 2026-12-07)
 
@@ -8305,9 +8338,9 @@ WEEP's `INDENT_GUIDE_WIDTH` paints 1 (907); Fleet's solid non-current `#2C2D2F`.
 ## The editor's corner, ide form (`weep.editor.corner`, 2026-12-20)
 
 The owner chose the JetBrains IDEs' corner over Fleet's (`docs/weep-ids.md`,
-`weep.editor.corner`); the behaviour is from a live probe of RustRover 2026.3
-(`rust-rover-probe/reports/live-corner.md`). Nothing of it is measured against Fleet, which
-has no such form: every value is WEEP's estimate on the badge's grid.
+`weep.editor.corner`). The counter behaviour follows a live probe of RustRover 2026.3
+(`rust-rover-probe/reports/live-corner.md`). Counter sizes are estimates on the badge's
+grid. Both forms use Fleet's placement beside the scrollbar.
 
 | constant | value | what |
 |---|---|---|
@@ -8317,9 +8350,26 @@ has no such form: every value is WEEP's estimate on the badge's grid.
 | `corner::CLOSE_AFTER_MS` | 300 | how long the popup over the counters stays once the pointer has left it and them |
 | the popup | `FILE_STATUS_MARGIN` under the counters' cut-out, at least three quarters of `PROBLEMS_CARD_WIDTH`, rows `FILE_STATUS_SIZE` + 8 (+ 4 in its lists), the problems card's shadow, `popup.*` colours, the level in `link` | |
 | Reload Projects | a `FILE_STATUS_MARGIN` under the popup's place: two 20 px buttons (refresh in `icon.blue`, ✕ in `text.tertiary`) on a `popup.*` box with the card's shadow; under the badge with `weep.editor.corner` `fleet` too (2026-12-25) | |
-| the row's right end (`corner::row_right`) | 0: the row runs to the view's right edge with no margin on that side, its last box (Next; the check with no problems; the worst kind's icon in Compact View) over the scroll bar's column, centred on it when the column (`scrollbar::zone`, 12) is at least the box's 20, else on the edge, its centre 4 left of the column's (2026-12-20, the owner's request, behaviour from RustRover: its ˅ sits over the error stripe, about 4 px in from the editor's edge in `07-widget-hovers.png`) | was `FILE_STATUS_RIGHT` (21 on Linux) from the edge, left of the bar |
-| the bar's track under the row (`corner::track_top`) | while the row shows, the scroll bar's track (thumb, hovered track, marks, the pointer's zone) starts at the row's cut-out's bottom (`FILE_STATUS_SIZE` + the margins under the first line's middle, about 32 at zoom 1; under the find bar when it is open), as RustRover's error stripe starts under its widget; the thumb's length and the marks' places are scaled to that shorter track. The row takes the pointer (`occlude`): a press on it neither sets the caret in the text under it nor reaches the bar | WEEP's estimate (no RustRover size taken) |
-| what hangs under the counters (`corner::under_right`) | the popup and Reload Projects end under the counters' own end, the previous and next buttons and their gaps (2 × (20 + `CORNER_GAP`)) left over the bar, as RustRover's popup keeps off its stripe; in Compact View at the row's end | |
+| `editor::overlay_gutter` | 12 with Fleet's thumb, 14 with wide and vscode, 16 with Git marks | Find and the status widget reserve the same space for the scrollbar. The track, marks and pointer targets run the full height of the editor. |
+| `EDITOR_FIND_PAD` | 4 | Outside the field borders. The two rows meet halfway across their 6 px gap. |
+| `EDITOR_OVERLAY_RADIUS` | 6 | Outer corners of Find and the status background, including the inward bend under the replace chevron. |
+| `corner::under_right` | The popup and Reload Projects align with the counters. | Allow for two buttons and their gaps in expanded view. |
+
+On 2027-01-01, six long lines were selected under Find to reveal its outline
+in Fleet 1.48.261 on Windows at 110 % and 200 %. At 200 % in a 1440 px window
+the editor ends at x 1424. In a crop starting at x 448 and the editor's top,
+the field spans x 112–944, the background x 52–952 and the badge background
+x 882–946 (right edges exclusive). The badge leaves 3 logical px after the
+scrollbar gutter and another 6 around its 20 px icon.
+
+Find alone covers y 16–88 in that crop. With Replace open the left edge
+turns in at y 86, continues at x 104 and ends at y 156. The badge starts
+at y 104 or 172 respectively. Only the top row covers the chevron's column.
+At 110 % in a 1264 px window, measured from x 710 and the editor's top,
+the background spans x 37–532 and y 9–86. The second row starts at x 66.
+The gap between fields is 7 device pixels. The two halves must add up to
+that gap. The badge background spans x 493–529 and y 95–131.
+The terminal, grid and diff bars keep their own padding.
 
 Reused: the badge's 20 px boxes, margin, cut-out and `FILE_STATUS_TAG_PAD_X`; the counters'
 and toggles' hover and the lit toggle's wash `problemsWidget.tag.weak` (`problems_weak_tag_bg`);
@@ -8587,7 +8637,8 @@ Its own values, all estimates; no size or colour was added:
 
 | What | Value |
 |---|---|
-| Header of counts and buttons, fleet skin (Tests, Problems; `rust_tools::header_form`) | the counts in words while they fit beside the buttons, else the bare numbers in their colours with the words in the tooltip; in the Tests tool, where not even those fit, the buttons in a second `breakpoints_header` row, `problems_tag_gap` apart when `debug_toolbar_gap` is too wide. The totals take what is left, cut with `…`, and go when not a letter fits |
+| Counts in Tests and Problems, fleet skin | Words while they fit beside the buttons, then numbers in their colours with the full labels in tooltips. Tests drops the time before hiding the total. |
+| Tests, fleet skin (`test_tool/layout.rs`) | In a narrow panel the output goes below the tree if both can show a full row. A short panel puts the actions beside the tree. A single visible row needs no indentation. More Actions keeps the run summary and commands available, with Stop or Rerun and Show Difference beside it when they fit. |
 | Problems row, fleet skin | the place whole; who reports it at most half of what is left, the message the rest (the tui row's rule) |
 | Problems header, tui skin | `[◉]` Show, `[◫]` Editor Preview, `[≡]` Sort by, then the counts as `✗ 2  ▲ 1  △ 3`, then the glyphs without brackets |
 | Snapshots row, tui skin | the files keep 8 cells before the time is cut; the time goes below 6 cells |
@@ -8703,3 +8754,646 @@ are a white and a blue `>_`.
 
 **Estimates**: every fold, symbol and Enter beyond `then` and `do` (WEEP's own); fish's words in the
 shell's scheme; the tui glyphs, `$` in green and `>` in blue for PowerShell. No size was added.
+
+## Windows controls and Git list (2026-12-23)
+
+Fleet 1.48.261, dark theme, Windows at 100% display scale. Compare the
+same folder with the Fleet skin of WEEP, starting at `bf76310`. Request a
+1264 by 791 window (the WEEP capture is 790 high). Start on an empty
+`main`, add `README.md` and `src/items.js` to the index, edit the latter
+again, then create 42 untracked files `src/view-01.js` through
+`src/view-42.js`. This gives all three checkbox states and 44 changes
+without a remote. Change *UI zoom* independently of the display scale.
+
+Read an empty square across its centre, including the stroke, and measure
+row pitch between the same edges of adjacent boxes. The two applications
+gave the following physical pixels after the change, checked on screen.
+
+| Zoom | Git square | Stroke on one side | Git row pitch |
+| ---: | ---: | ---: | ---: |
+| 90% | 13 | 1 | 24 |
+| 100% | 14 | 1 | 26 |
+| 110% | 15 | 2 | 28 |
+| 120% | 17 | 2 | 31 |
+| 130% | 18 | 2 | 34 |
+| 150% | 21 | 2 | 39 |
+
+At 110% the old Git square was 16 with a 1 px stroke and the pitch was
+29. Settings already used a 15 px square but also had a 1 px stroke.
+Rounding the 14 unit square separately from the 12 units of vertical
+space accounts for all six pitches. The stroke rounds up. Use the
+current window's scale when snapping and return logical lengths to GPUI.
+The DPI conversion is unit tested. These captures only establish the
+measurements at 100% display scale.
+
+At 110% scroll down three wheel detents over the file list (Windows set
+to three lines per detent). In Fleet and the updated WEEP, view-01 moves
+up 90 px with the header. The message field and the split stay put. The
+original WEEP kept the header still and moved view-06 up 207 px. Fleet
+also moved 90 px at 120%. Windows line events use 10 logical pixels per
+line here. Trackpad pixel events keep the normal GPUI path.
+
+At 110% the thumb appears for the scroll and fades out at rest. The
+Fleet capture has a 7 px thumb. WEEP's default `wide` preference gives
+13 px and still leaves the boxes clickable. Drag the thumb down the
+track, then check that the viewport follows it. Clicking view-03's
+checkbox twice after the three detents adds and removes that path in
+`git diff --cached --name-only`. In General settings, focus Zoom with
+Tab, open with Down and use End and Home. The highlight must remain
+visible. Escape dismisses the list without applying the highlighted zoom.
+
+### Publishing a new branch on Windows
+
+In that same empty repository Fleet shows the actual branch in the title
+bar and the Git chip before the first commit. A symbolic HEAD still names
+the branch even though `rev-parse --abbrev-ref HEAD` fails. Detached HEAD
+continues to use the short commit id. A click on Push in WEEP before the
+first commit explains the prerequisite locally. No remote was contacted.
+
+The left edge of the publish button at 90, 100, 110, 120, 130 and 150%
+was 18, 20, 22, 24, 26 and 30 device pixels from the left of the window.
+The height was 34, 38, 42, 46, 49 and 57 pixels in both applications.
+At 110% both span y=465..506 inclusive (WEEP previously 471..497).
+The gap to the chip measures 17 px in Fleet, 18 in WEEP. The button
+width remains text dependent (355 vs 351 px). The first phrase uses the
+link colour. The WEEP chip keeps its own branch menu affordance.
+
+For a second wheel check at 120%, the top of the empty square for
+`view-01.js` moved from y=272 to y=182 in WEEP. Measure one named row
+before and after each scroll. Comparing the repeated file icons alone
+can give a match one row off. Some automated scroll attempts produced no
+movement when switching windows. A complete run in a single window
+confirmed the distance at both 110% and 120%.
+
+## Windows Git, History and shared controls (2026-12-25)
+
+Measured in Fleet Dark on Windows at display scale 100%. Change the
+application zoom and leave the editor font alone. The content area in
+these probes is 1264 px wide and 790–791 px high. The test project has a
+local bare remote, two outgoing commits, one staged file, one unstaged
+file, a partially staged file and an untracked file. Its last commit adds
+a file, modifies another and renames a third. The message has a subject,
+an empty line and two paragraphs, the last in Cyrillic.
+
+### Tabs, controls and type
+
+Select Files, Search, Git and History in turn and measure the outer edges
+of each active tab. Leave the search query empty. For commit pitch, measure
+consecutive dots near the start of the log, away from a merge. All values
+are physical pixels relative to the captured client area.
+
+| UI zoom | Tab top | Height | Stroke | Commit pitch | Files | Search | Git | History | History left |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 80% | 33 | 23 | 1 | 40 | 34 | 46 | 28 | 47 | 131 |
+| 90% | 37 | 24 | 1 | 42 | 37 | 51 | 32 | 52 | 145 |
+| 100% | 41 | 28 | 1 | 48 | 42 | 57 | 36 | 59 | 161 |
+| 110% | 45 | 32 | 2 | 54 | 47 | 64 | 40 | 65 | 178 |
+| 120% | 50 | 33 | 2 | 56 | 50 | 68 | 44 | 70 | 191 |
+| 130% | 54 | 37 | 2 | 64 | 55 | 75 | 46 | 76 | 212 |
+| 150% | 62 | 42 | 2 | 72 | 63 | 86 | 54 | 88 | 242 |
+| 170% | 71 | 47 | 2 | 80 | 71 | 97 | 62 | 99 | 272 |
+
+Git also measured 26 px at 70% and 72 px at 200%. Rounding each half
+of its minimum width separately fits all ten measurements. For longer
+labels WEEP estimates the reserved width using Inter Variable Medium
+at 13.36 px times zoom. The selected face at the actual UI size can
+require more room. Type twelve exclamation marks into Search and switch
+to Files and back. Count the marks and check that Git stays put.
+
+With Aa, W and .* on, measure the three blue fills. In table order their
+widths are 17, 18, 20, 22, 24, 27, 30 and 34 px. The height is 20 px times
+zoom, the gap 4 and the right inset 2, each rounded separately. At 110%
+the fills start at x=322, 348 and 374. The empty field names the active
+modes. Type `apple`, click W, then type `s` without refocusing the field.
+In Orchard the match count goes from three to two to one.
+
+With folder grouping off, the left edges of the file and match text boxes
+are about 60 and 44 px times zoom. The first selected row starts 40 px
+times zoom below the field. Its fill and pitch match those in Files.
+
+The Search fill left open in the M10 probe matches
+`editor.interline.match.background` in three themes. At 110% the solid
+part of the fill is 17 px tall, with rows 28 px apart. The samples were
+`#6C4B18` in dark, `#F5DEC2` in light and `#5E4019` in dark purple
+(`#9F680C80` over `#1C1827`). The theme key is inferred from those samples.
+
+On this display, rounding the 12 px text box and each 6 px inset separately
+gives the observed pitch of two lines. At 110% this gives 54 px instead of
+the 53 px obtained by rounding the whole 48 px row. The visible background
+leaves room for the inter-row gap. Measure the tab stroke inside its bounds
+so changes in the stroke do not displace the label, close target or neighbour.
+The focused input also has a ring outside the field. Its outermost ink is
+not the edge of the layout box.
+
+On the 2× Mac display, WEEP at 110% measured 30.5 logical px for the
+file tab against 32 on Windows at 1×. At 155% the same comparison gave
+44 and 43. Use the 1× measurements above for the logical layout of
+file, panel and result tabs and for the pitch of the Git log. Round
+the icon, text and insets at that density before snapping the resulting
+boxes to the current display. Measure the top relative to the panel
+because the native window frame differs. For editor lines, set
+`editor.fontSize` explicitly. At 100%, 13 gives a 22 px line and 15
+gives 26 px, including when WEEP inherits 15 from Fleet.
+
+Compare the two lower corners of a long History with the same corners in
+Files while its contents fit. At 110% the list ran from x=9 to 404 but
+the rows ran from x=16 to 397. Painting the bottom fade across the whole
+list covered the rounded corners. With the fade limited to the rows,
+the outer margins in both views agreed at all eight zoom levels. The
+partially visible commit at the bottom still faded into the panel.
+
+The two InterVariable TTFs in the 4.0 release match Fleet's Windows files
+byte for byte. After registering them, DirectWrite exposes the family to
+GPUI as `Inter Variable Text`. Requesting `Inter Variable` resolved to Segoe UI
+on the test machine. Check the family before comparing weights.
+
+To compare weight, render the same word against a uniform background in
+the same position, active and inactive. Sum the positive difference from
+the most frequent green-channel value in a tight box, divided by the range
+from background to the brightest text pixel. Ignore contributions below
+2%. The result estimates coverage. It cannot identify a font file or weight.
+At 110% the Search tab measured 196 → 226 in Fleet. The WEEP change from
+Regular to Medium for the inactive label moved 166 → 223 to 192 → 223.
+The active label uses Semibold. The reserved width accounts for both states.
+In Settings, switching Global and Orchard kept the start of Orchard at
+x=518 instead of moving it to 516. The same test on the Commit, Push and
+Keymap labels favoured Medium. WEEP uses that weight for UI labels
+on all three desktops. The editor keeps its own font settings.
+
+On a Windows display at 100%, compare the text masks for Search, History,
+.gitignore and README.md at 80, 90, 100, 110, 120, 130, 150 and 170% app zoom.
+The closest DirectWrite sizes were 10.43, 11.73, 12.41, 14.34, 15.67, 16.96,
+19.57 and 22.19 px. WEEP uses 12.4 logical px at 100% app zoom and
+13.045 times zoom elsewhere. The estimates fit the glyphs. Row height
+uses the original 13 px base. Kerning applies to both measurement and
+drawing. At 110% this brought Keymap from 16% to 2% mask difference
+(sum of absolute differences over combined coverage, aligned to whole
+pixels). At that zoom Orchard, feature/apples and Commit measured 55×12,
+100×14 and 53×12 px in both windows at 15% coverage. The project and branch
+are separated by the icon and a gap of about 8 logical px on either side.
+
+At 110% narrow the window to 1000, 960 and 916 px. In Fleet the branch
+reads `feat…pples`, `fea…les` and `fe…s`. Open the branch menu. The
+background covers the name and leaves the branch icon outside it. At
+1264 px and 150% the title reads `Orchard` and `fea…ples`. At 170% it
+reads `Orc…` and `…s`. Include the rounded stroke in the width budget.
+
+At the same eight zoom levels Global measures 45, 51, 58, 64, 70, 74,
+86 and 98 px across. WEEP estimates the reserved label size at 13.28
+times zoom and centres the actual glyphs within it. Switch between
+Global and Orchard at 110%. The active buttons measure 64 and 76 px
+with 10 px on either side of the ink. In a 1264 px window the 792 px
+column leaves 25 px on the left and 24 on the right.
+
+At a window width of 928 px Fleet's Theme field shrinks to about 51 px. Its menu
+still opens 124 px wide against the right edge. The category pitches at
+90, 100, 110, 120 and 130% are 30, 34, 38, 41 and 44 px. In the 1264 px
+window at 170% Fleet clips some dropdown values. WEEP narrows the tree
+to leave the arrows and values accessible.
+
+### Files
+
+Select the project root and measure the blue background, then use Down
+to measure the distance between rows. These are physical pixels at the
+same display scale. The two programs agreed on the root rectangle at
+all eight zoom levels.
+
+| UI zoom | Top | Height | Row pitch | Left | Right (inclusive) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 80% | 60 | 19 | 21 | 10 | 289 |
+| 90% | 67 | 22 | 24 | 12 | 325 |
+| 100% | 75 | 24 | 26 | 14 | 361 |
+| 110% | 83 | 26 | 28 | 15 | 398 |
+| 120% | 90 | 29 | 31 | 17 | 434 |
+| 130% | 98 | 31 | 34 | 17 | 470 |
+| 150% | 113 | 36 | 39 | 21 | 542 |
+| 170% | 128 | 41 | 44 | 24 | 615 |
+
+Snap the 24 px background, 2 px gap and 1 px leading inset separately.
+At 130% and 150% the gap is 3 px but the leading inset differs. At 110%
+the seventh row's README.md was centred at y=263 in both programs, down
+from y=270 in WEEP. At 100% with Inter Variable the label measured 73×9 px
+at (41, 239) in both views. The label weight is shared across scales.
+
+Click the arrow beside a closed folder. The original selection stays
+put. Select a child and collapse the folder via its arrow. The hidden
+child is no longer a command target. Reopening the folder restores it.
+Pressing Down while it is closed goes to the next sibling instead. In
+WEEP also create a sibling earlier in sort order from outside the app.
+Verify that the selection moves with the original file and that removing
+the file does not leave the next one selected.
+
+### Git and revision views
+
+At 110% the horizontal rule above Unsynced commits spans x=16…397 in
+Fleet. Its top was y=420, within a pixel of WEEP. Keep the split stable as
+the commit message grows. On short windows the field scrolls to the caret
+rather than covering Commit. The three filters in History should still open
+when the panel is narrowed to 220 px. Click the author filter, choose a
+name and compare the resulting list with `git log --author=<name>`.
+
+Open Changed Files and expand the partially staged change. The code frame
+started at y=192 with the second changed line at y=221. It spanned
+x=421…1247 with a 2 px border. The centre rule was at x=833…834, the
+right checkbox at x=863…877. A read-only revision reserves no checkbox
+column. A leading empty line at EOF can put the checkbox on an empty row.
+Align it with the first line containing text. Apply the original full hunk.
+
+Change `8` to `9` in `export const apple = 8;` and `5` to `7` in
+`export const pear = 5;` on the next line. Use 15 px IoskeleyMono Nerd
+Font and automatic line spacing. At 110% the left highlights start at
+x=637 and 627. They touch diagonally at y=221. The outer and inner
+radii estimated from the blue coverage are 3 and 4 px. Across the eight
+zooms above, round 2.5 × zoom (ties to even) and 4 × zoom (ties up) to
+approximate the two radii. Use a 2000 px window above 120% to
+avoid wrapping. Only join words in the same change on the same side.
+
+The right column has no card border between the number and the text.
+At 100 and 110% both gaps after the checkbox measure 7 px. Estimate
+the gap by rounding the 6 + 7 px of space together and subtracting the
+rounded 6 px inset. At 80 through 170% the start of the right-hand
+highlight differed by at most 1 px (1264 px wide through 120%, then
+2000 px). At 70 and 200% use a 2254 px window. The left and right
+highlights start at x=405 and 1419, then x=1156 and 1965.
+
+For window zoom on Windows, press Ctrl+= repeatedly, then Ctrl+-.
+Fleet follows the Settings list in both directions: 70, 80, 90, 100,
+110, 120, 130, 150, 170 and 200%. Check `zoomLevel` after a step back
+from 200% (1.7). WEEP continues to 250 and 300%. Its optional wheel
+gesture still moves by ten percentage points.
+
+In the editor, drag from the middle of `apple` into the same column
+on the next row. The corners meet. Stop one column earlier and they
+separate. At 100, 110 and 120% the line pitch in both views is 26, 28
+and 31 px. The estimated multiplier is 1.7 before rounding.
+
+Create a branch without an upstream at the same tip. Fleet still shows
+two outgoing commits. With the tip also on a second remote it shows zero
+and still offers both actions. Compare the count with
+`git rev-list --count HEAD --not --remotes`. Selecting a branch only sets
+the upstream. Publishing creates a new ref without moving existing refs.
+
+At 80, 90, 100, 110, 120, 130, 150 and 170% the two-line prompt was 44, 50,
+56, 62, 68, 72, 84 and 96 px tall. Round each 10 px inset and 18 px line
+separately. At 90, 100, 110, 120 and 150% the publication dialog measured
+432×143, 480×160, 528×177, 576×192 and 720×240 px. At 110% the remote
+selector starts at (386, 158), its list at (386, 184) and the primary
+button at (812, 202). The width of the closed `origin` selector differed
+by at most 2 px between Fleet and WEEP across these five zoom levels.
+
+Repeat the following in a disposable clone. Keep the repository used for
+the application source separate from both sides of the test.
+
+1. Stage the first of two edits to a file. Compare `git show :<path>` with
+   the working copy. Verify that Add, Unstage, a single hunk and a commit
+   leave unrelated entries alone. Add a new file to the index and edit it
+   again. The file menu offers Add and Unstage. Discarding the entire file
+   would lose the staged version, so Revert stays hidden. Use Enter for a
+   line break and Ctrl+Enter for the commit. Compare `git write-tree`
+   before with `HEAD^{tree}` after. Include a fully staged file above the
+   partial one. Open the partial file at the top of Changed Files. Its
+   header should stay there when the earlier file leaves the list or
+   returns. Scroll away and repeat to check that the view stays put.
+2. Enter a draft, enable Amend Commit, inspect a file also changed since
+   HEAD, then turn Amend off. The draft returns. The change in HEAD and the
+   local change have separate rows, sources and keyboard targets. A read-only
+   revision must not stage, unstage or revert when pressing Space.
+3. Filter History by path, branch and author. Select a commit before a
+   rename, then use Edit. The file opened should be the current one. Compare
+   an unsaved line with the old revision and check both the text on disk
+   and the highlight across soft wraps.
+4. Test branch creation and reset on a throwaway branch. A soft reset keeps
+   the staged tree. For a dirty hard reset, check the stash on the original
+   base and restore the index as well as the working tree. A stash skips
+   ignored files and may transform content through Git filters.
+5. For sync use a local bare remote. Change the branch or upstream while the
+   menu or confirmation is open. A stale selection must fail. Creating a
+   remote branch must leave any existing branch at that name untouched,
+   including a branch already at the same tip. Check that notifications show
+   the remote name and branch. Replace a tracked file with a folder that
+   contains an ignored file before a pull with autostash. Check that the
+   file survives and the pull stops before changing the working tree.
+6. Click Remote Branches and type part of a name without clicking Search.
+   Repeat with Up and Right from a fresh branch menu. In WEEP both routes
+   give the search field focus. The first Escape clears the text and the
+   second closes the menus. Try a checkout that conflicts with local
+   edits and check the branch, index and working copy after the refusal.
+
+The integration checks used Git for Windows 2.54.0. Pull uses
+`git fetch --porcelain` and, for diverged branches, `git merge-tree --write-tree`.
+WEEP can detect an earlier upstream rewrite when a fork point remains
+in the tracking reflog. Expired reflogs, external writers racing Git itself
+and remote authentication were outside these checks. The equivalent
+UI probes on macOS and Linux remain open.
+
+## Windows Git and History follow-up (2026-12-26)
+
+Fleet Dark, Windows display scale 100%, 1264 × 791 client pixels. Zoom
+steps below are 80, 90, 100, 110, 120, 130, 150 and 170%. The coordinates
+are relative to the client area. Other display scales have layout tests only.
+
+### Toolbar and Git
+
+At 110% open the main menu. The button occupies y=4…34 in a 39 px bar.
+The three panel icons start at y=12. Measure the button and its icon
+separately. The inferred pitch is 32 units, the gap before Settings twice
+the usual gap. Change the window height one pixel at a time around 790 px
+and check that the text stays in place inside each control.
+
+On a branch named `main` with no outgoing or incoming commits, collapse
+both groups. At 110% the first chip starts at (44,481), the second at
+(44,520). Measure the ink inside the outer bounds, including the stroke.
+
+| Label | Width × height | Pixels above / below |
+| --- | ---: | ---: |
+| main | 48 × 23 | 5 / 6 |
+| origin/main | 92 × 23 | 5 / 4 |
+| Pull & Push | 95 × 26 | 7 / 8 |
+| Push (disabled) | 66 × 26 | 8 / 8 |
+| Pull | 66 × 26 | 7 / 8 |
+
+Estimates in logical units are 21 for the chip height, 16 above the
+sync controls, 18 from the list inset to the outgoing rail and 4 before
+the previous file name. Panel interiors measure `#18191B`, the gaps
+`#090909` and the selected file `#363739`. The current branch dot has
+an 8 × 8 px footprint. Commit menu separators use `#414245`, inset 8 px.
+In History check x=33…34 at the row joins. In Git check x=35…36 between
+the first two outgoing commits. The rail should have no missing scanline.
+
+### Reading changes
+
+With a 272 px History list, Page Down from commit 1 selects commit 6.
+The inferred margin is two rows in lists at least four rows tall. Repeat
+while files are still loading. In Unsynced commits, Up from the first
+outgoing commit wraps to the last outgoing commit. Tab past the remote
+branch and Pull to move to incoming commits. Each group keeps its selection.
+
+Delete a tracked file containing `Deep blue.` and one LF. The single-column
+frame measures 40, 46, 52, 54, 60, 64, 76 and 86 px high. At 110% text
+starts at x=473. Estimates are 11 units after the number, a 4-unit outer
+radius and a stroke opacity of 27/33 to reproduce `#303133` on dark panels.
+Open a long file, click the wave between changes and scroll. The header
+stays visible until the next file pushes it out.
+
+Stage an edit, restore its original text on disk and edit a distant line.
+Click the blue strip between columns to inspect the staged text. Check
+`git write-tree` before and after. Only the checkbox changes the index.
+WEEP keeps the next common line aligned when the preview spans several rows.
+
+For `let x = bar();` compared with `let x=bar();`, Fleet marks two spaces
+and two separate points. WEEP groups the spacing around the operator as in
+VS Code. The two fragments are ` = ` and `=`. A zero-length mark uses the
+same fill as an edit on that side and stays on the edited line.
+
+### Long lines in Changed Files (2026-12-28)
+
+Fleet 1.48.261 on Windows at 100%, dark theme, 110% zoom, 1264 × 791 px.
+Change a price, insert a fee and edit the last item in a long array on the
+next line. Select to the end of the array with Shift+End. Both columns
+scroll together. The line numbers and checkboxes stay put. The right
+thumb spans y=494…500 (7 px), with `#363739` in the middle.
+
+Fleet puts the old array opposite the fee. WEEP leaves a gap for the fee
+and pairs the arrays, as observed in VS Code. Copy across the gap to check
+that it adds no blank line. Ctrl+F searches the selected side, including
+collapsed lines. Open the staged preview and repeat on its text.
+
+### Text Search and the Search panel (2026-12-28)
+
+Fleet 1.48.261 on Windows, display scale 100%, dark theme. Open
+Ctrl+Shift+H at 1616 × 1312 px. Search for `price` with a few matches in
+each of four files. The five columns after zoom give the top pixel of each
+outline or fill, counting from zero at the top of the screenshot.
+
+| Zoom | Popup | Query | Replace | Folder | First result | Fill height | Row pitch |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 100% | 63 | 107 | 143 | 179 | 235 | 24 | 26 |
+| 110% | 69 | 117 | 157 | 197 | 259 | 26 | 28 |
+| 130% | 82 | 139 | 185 | 231 | 303 | 31 | 34 |
+
+The query starts 44 logical px below the popup top. Round the row
+height and inter-row gap separately. In a 1264 × 791 window at 110%,
+the counter for 12 results in 4 files spans x=276…393. The Replace
+and Replace All buttons span x=820…892 and 902…996.
+
+For the preview use a single match near line 60, away from either
+end of the file. At 110% the line is 28 px tall and the footer is 31 px.
+For preview heights of 146, 216, 277 and 290 px including the footer,
+the highlighted line starts 30, 56, 80 and 85 px below the preview top.
+Its centre is about 38.2% down the available code area. A match in a
+function also shows the function in the footer.
+
+Choose the second `price` in `return price(first) - price(second);`.
+Ctrl+Enter in Fleet creates another search tab. WEEP carries the selected
+occurrence, filters and replacement into that tab. Enter in the popup
+opens the selected result. Enter in the panel's replacement field adds a
+line. Neither shortcut applies a replacement.
+
+WEEP keeps the compact list by default. Show surrounding lines groups
+matches with two lines on either side, as in Zed. Overlapping ranges
+share the same source rows. Each match on a row remains a separate stop.
+Scroll inside a long group to keep its filename in view. The popup lists
+100 occurrences, the panel starts at 1,000. Show more increases the
+limit fivefold. A plus sign means at least one match is still hidden.
+Replace All is unavailable until the list is complete and current.
+
+In WEEP, enable the last option and hover over its outer edge. The fill
+is square, with the field's corner radius and equal space above, below
+and to its right. The whole button still accepts clicks. At 120% in a
+1264 × 791 window the panel fill is 21 × 21 px with 2 px of space. The
+Text Search fill is 24 × 24 px with 3 px of space.
+
+At that zoom the panel's focused query has a 2 px blue border and a
+2 px outer ring on all four sides. The ring starts at y=88 and ends at
+y=120. Shorten the window to 319 px and show Replace, In folder and
+File mask. Tab down to the mask and back up to the query. Both rings
+should remain visible when their field takes focus.
+
+At 110% in a 1264 × 791 window with Replace visible, the preview starts
+at y=503. In Fleet the brightest green channel in the last visible result
+drops from 139 at y=490 to 43 at y=499. The background reads 38. This
+gives a fade of about 16 logical px. In WEEP press Page Down then Down.
+At the bottom edge the selected row keeps its text and blue background
+at full strength.
+
+### Run tab in narrow splits, 30 December 2026
+
+Fleet 1.48 lets a long command peek out past Rerun (see `margs` above).
+WEEP now reserves the button group and one `RUN_TOOL_PAD_X` between it
+and the command. Hover to read a clipped command. The first command
+stays put when a full line of output fits underneath. In a shorter
+panel it scrolls with the output. These are WEEP layout choices using
+the existing Run dimensions.
+
+At 155% in a 995 × 645 window with both side panels open, the Run
+panel was 301 px wide. After a Rust program printed 60,000 numbered
+lines, the last one and the exit code were visible together. Scrolling
+back to line 83 before a second batch arrived kept that line in place.
+Stop showed `stopped`. A program that exited with status 19 showed
+`exit 19` and an error badge.
+
+### Finding a setting by key, 30 December 2026
+
+WEEP also accepts a key copied from `settings.json`, including its quotes
+and trailing colon. A dotted prefix such as `editor.caret` finds the three
+editor caret controls. Typing `smooth cursor` highlights `smooth caret`.
+Labels, group names and page names keep Fleet's matching rules above.
+
+At 170% in a 770 × 570 window, the last line of “Enable smooth caret
+animation” fell below the viewport. In a short pane WEEP uses the
+separator gap for the tree and section heading, omits the extra top
+padding above the content and group title, and fits the group title
+to a control's height. These are WEEP estimates. The entire result,
+the tree and the reset button fit. Tab, Space, Shift+Tab and Space
+turned animation off and restored it in an isolated profile.
+
+### Keymap in a split, 30 December 2026
+
+At 170% in a 770 × 570 window, the table shortened two different
+Comment Line bindings to “Ctrl+Shi…” and “Ctrl+Nu…”. When Source's share
+falls below the scaled 56 px estimate above, WEEP puts When and Source
+under Command and Keybinding. The extra line takes one more row wash.
+Hover shows the command id and shortcut. The wide table and the Fleet
+list keep their layouts.
+
+Page Up and Page Down use the number of visible rows. After switching
+between one and two lines per binding, a selected row in view stays
+in view. Shift+F10 opens the selected binding's menu in either style.
+Escape stops Search by Shortcut and keeps the result for navigation.
+
+### Shortcut dialog without a mouse, 30 December 2026
+
+Fleet records Escape and Enter as strokes. In WEEP they used to trap
+the keyboard in this dialog. Escape now cancels and Enter saves the
+recording. Tab and Shift+Tab move between the field, keyboard button,
+Cancel and Save, skipping Save until a key has been recorded. The
+keyboard button records one literal stroke, including Escape, Enter
+or Tab. It can extend an existing sequence after a pause.
+
+At 200% in an 809 × 516 window, the dialog keeps two lines for
+conflicts and the buttons in view. With focus on a button, Page Up
+and Page Down scroll the conflicts. In the field those keys are still
+available to bind. Verified with 22 actions sharing the same prefix.
+
+### Shared desktop measurements, 30 December 2026
+
+WEEP now uses one set of logical sizes on Windows, macOS and Linux.
+For parts where the earlier probes disagreed, the reference is the
+Windows pass above. The earlier numbers describe those versions of
+Fleet. They no longer select different designs at compile time.
+
+The editor and tool tabs share a 4 px radius at 100% app zoom. The diff
+card and its change wash use 4 px as well. The top bar is 36 px high.
+The same calculations now round control edges, search insets, tabs,
+settings, tree rows, Git history and diff columns to device pixels. The
+default editor line spacing is 1.7. An explicit setting still wins.
+Inter labels use Medium and the same kerning setting. DirectWrite
+resolves the bundled Inter release under its own family name.
+
+For a reproducible check, run the theme tests on each host. Compare
+the same window size and zoom. At 150% zoom on a 2× screen, a 4 px
+corner spans 12 device pixels. Native glyph rasterisation, key names
+and the operating system's window controls are independent of these
+sizes.
+
+### Toolbar space on each desktop, 30 December 2026
+
+The common bar keeps the Windows button pitch and the 8 px gap on
+each side of the branch icon. The gear has 8 px of space before it.
+The first panel toggle starts after the main menu, or after the
+system lights where macOS supplies its menu. Each caption keeps its
+own controls and drag handling. Relative to the first toggle and
+the start of those controls, the title takes the same space in all
+four cases (Windows, macOS, Linux with and without a client frame).
+
+The title calculation reserves eight button pitches on each side,
+plus half the difference between the gap and control edge. Its centre
+sits one pitch to the right of that interval's midpoint. This is the
+earlier Windows fit expressed relative to the toggle. The tests cover
+the system lights in and out of full screen, and check the title's
+hover area against both button groups from 80% to 200% zoom.
+
+### Outer panel margins, 30 December 2026
+
+At 100% display scaling the Windows probes show 8 logical px on both
+sides of the workspace. The earlier 6 px right edge at 150% display
+scaling produced a second layout on high-density screens. Use 8 px
+times the editor zoom, rounded once at the current display scale, at
+both edges. The start page and the resize hit targets use that same
+inset. Interior gaps still follow the panel animation.
+
+At 100% display scaling the before and after PNGs are identical for
+Files and Show Diff at 100% zoom, Git at 110%, and Files at 120% in
+dark and 150% in light. Tests cover six display scales, 1× to 2.5×.
+
+### Coverage with long paths, 30 December 2026
+
+WEEP estimate. At 110% a 322-unit side panel showed none of the counts
+or percentages beside 24 long Go file names. Reserve the shaped width of
+`88.8%` and a chevron gap. Fit the file name from both ends, then the
+folder in the space left. Drop the counts before the percentage if
+`00000…00.ext`, the file icon and the count columns cannot fit. A tooltip
+gives the path and both line counts. A pane shorter than a header and two
+tree rows puts the run status in the header.
+
+Checked on Windows with 25 files. At 160%, 200 units wide, the name
+still distinguished `_00.go` from `_10.go`. At 200% in a split side panel
+a failed test, total percentage, both buttons and a file row fit together.
+In the bottom panel End reached the last file. Page Up and Enter opened
+the first missed line in the selected file. Clearing the results and
+running again returned to the first file.
+
+### Tool tabs and Settings at different display densities, 30 December 2026
+
+At 100% app zoom, changing the display scale from 1× to 2× used to change
+the default label size from 12.4 to 13 logical px. The space reserved for
+tool labels also changed from 13.36 to 13 px. WEEP now uses the estimates
+from the Windows text masks at every density. Settings reserves 13.28 px
+for scope labels and 18.75 px for headings. Both sides of a scope button
+have 8 px of padding including the border. These sizes follow app zoom.
+
+At each display density the tab keeps two equal insets around its icon.
+If centring the Settings column leaves an odd device pixel, it goes on
+the left. The geometry tests cover 1×, 1.25×, 1.5×, 1.75×, 2× and 2.5×.
+The captures use a 1× Windows display.
+
+### Refresh in a short tool, 30 December 2026
+
+WEEP on Windows at 155%, a 990 × 481 client with both side panels open.
+The 160 px below the TODO tab fit Refresh and three lines of instructions
+when the gap below the button matches the gap below the title. The 12 px
+gap clipped the last line. The compact gap applies only when the button
+moves ahead of the message. Smaller tools still scroll. This is a WEEP
+adjustment.
+
+### Keyboard access to empty tools, 30 December 2026
+
+WEEP on Windows at 120% and 155%. In an empty Database tool at 952 × 479,
+Shift+Tab from the panel reaches Import from DataGrip. The layout counts
+all five rows of buttons before deciding whether the database icon fits.
+Tab from the panel reaches Open Connections File, then SQLite. Enter on
+SQLite and Space on PostgreSQL open their respective forms. Tab in an
+empty Debug or TODO tool outlines Run & Debug or Refresh. Enter on the
+panel itself does not start a command. These are WEEP choices using the
+existing component focus cycle.
+
+In the bundled light theme a secondary button has a transparent fill and
+relies on its border. The same frame now draws those buttons, Run and
+Debug in the chooser, and Add Watch. Two dark-theme window captures
+matched their previous images after the border change.
+
+### Connection form in split panes, 30 December 2026
+
+WEEP on Windows at 155%, 995 × 645. With Files, Database and the bottom
+pane open, the tab body measured 301 × 150. A fixed label column left
+about 18 px for Name. WEEP now puts labels above fields until the pane
+can fit the label, a full Settings control and both dialog insets. Chips
+and buttons wrap. Tab from the name to the SQLite path and Shift+Tab
+back to Test Connection reveal the focused control. The file stays
+visible when the pane grows. These are WEEP layout choices.
+
+In the same pane, submitting a blank SQLite file or PostgreSQL port 65536
+moves focus to the field. Its label, the outline and the validation
+message all fit. The message area scrolls independently and takes at
+most half of the pane. Editing the form clears the old result. Saving
+from the focused field uses the same Save action as a file tab.

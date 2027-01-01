@@ -78,7 +78,7 @@ use crate::settings::AppSettings;
 use crate::skin::{Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    canvas, div, prelude::*, px, uniform_list, AnyElement, App, Context, Div, ElementId, Entity,
+    div, prelude::*, px, uniform_list, AnyElement, App, Context, Div, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, KeystrokeEvent, Pixels, Point, Render, ScrollStrategy,
     SharedString, Subscription, UniformListScrollHandle, Window,
 };
@@ -119,9 +119,15 @@ impl Style {
 pub enum KeymapViewEvent {
     /// The "⋮" of the row of action `id` (or a right click on it), at `at`:
     /// the Fleet style's row.
-    RowMenu { id: &'static str, at: Point<Pixels> },
+    RowMenu {
+        id: &'static str,
+        at: crate::menu::Origin,
+    },
     /// The same for a row of the table.
-    EntryMenu { entry: Entry, at: Point<Pixels> },
+    EntryMenu {
+        entry: Entry,
+        at: crate::menu::Origin,
+    },
     /// The gear's "More Actions..." menu, at `at`.
     MoreActions { at: Point<Pixels> },
     /// Enter or a double click: the shortcut dialog for `id`, written to
@@ -170,9 +176,8 @@ pub struct KeymapView {
     intercept: Option<Subscription>,
     /// The table's Sort by Precedence.
     by_precedence: bool,
-    /// The table's width at the last paint (0 before the first), which the
-    /// columns share out ([`Columns::fit`]).
-    table_width: std::rc::Rc<std::cell::Cell<f32>>,
+    anchor: crate::list::Anchor,
+    row_height: f32,
     when_edit: Option<WhenEdit>,
     scroll: UniformListScrollHandle,
     /// What of vim mode the entries show, to rebuild them only when it
@@ -316,9 +321,7 @@ impl KeymapView {
             if style != this.style {
                 this.style = style;
                 this.when_edit = None;
-                this.selected = 0;
-                this.refilter(cx);
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                this.filter_from_start(cx);
             }
             // Vim mode turned on or off, its chords, lists or fields.
             this.follow_vim(cx);
@@ -342,7 +345,8 @@ impl KeymapView {
             recorded: None,
             intercept: None,
             by_precedence: false,
-            table_width: Default::default(),
+            anchor: Default::default(),
+            row_height: 0.,
             when_edit: None,
             scroll: UniformListScrollHandle::new(),
             vim: vim_now,
@@ -387,8 +391,9 @@ impl KeymapView {
                     .or_else(|| self.shown.iter().position(|&i| self.entries[i].id == e.id))
             }),
         };
-        if let Some(ix) = ix {
+        if let Some(ix) = ix.filter(|&ix| ix != self.selected) {
             self.selected = ix;
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         cx.notify();
     }
@@ -433,13 +438,18 @@ impl KeymapView {
     fn on_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
             InputEvent::Changed if !self.recording => {
-                self.selected = 0;
-                self.refilter(cx);
-                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                self.recorded = None;
+                self.filter_from_start(cx);
             }
             InputEvent::Submit { .. } => self.edit_selected(cx),
             _ => {}
         }
+    }
+
+    fn filter_from_start(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.refilter(cx);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -447,7 +457,7 @@ impl KeymapView {
         match self.style {
             Style::Fleet => {
                 let found: Vec<&Row> = match (&self.recorded, self.recording) {
-                    (Some(keystroke), true) => rows::bound_to(&self.rows, keystroke, platform),
+                    (Some(keystroke), _) => rows::bound_to(&self.rows, keystroke, platform),
                     (None, true) => self.rows.iter().collect(),
                     _ => rows::filter(&self.rows, self.search.read(cx).text()),
                 };
@@ -462,7 +472,7 @@ impl KeymapView {
             }
             Style::Table => {
                 self.shown = match (&self.recorded, self.recording) {
-                    (Some(keystroke), true) => {
+                    (Some(keystroke), _) => {
                         rows::entries_bound_to(&self.entries, keystroke, platform)
                     }
                     (None, true) => (0..self.entries.len()).collect(),
@@ -482,17 +492,16 @@ impl KeymapView {
     /// it has the focus ("Search shortcuts"), each one replacing the last,
     /// and the rows are those bound to it; again, back to the text.
     fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recorded = None;
         self.set_recording(!self.recording, cx);
         self.search.update(cx, |s, cx| s.set_text("", cx));
         let handle = self.search.read(cx).focus_handle(cx);
         handle.focus(window, cx);
-        self.selected = 0;
-        self.refilter(cx);
+        self.filter_from_start(cx);
     }
 
     fn set_recording(&mut self, on: bool, cx: &mut Context<Self>) {
         self.recording = on;
-        self.recorded = None;
         self.intercept = self.recording.then(|| {
             let this = cx.weak_entity();
             let field = self.search.read(cx).focus_handle(cx);
@@ -517,12 +526,16 @@ impl KeymapView {
     }
 
     fn record(&mut self, keystroke: String, cx: &mut Context<Self>) {
+        if keystroke == "escape" {
+            self.set_recording(false, cx);
+            cx.notify();
+            return;
+        }
         let chord = weep_keymap::chord_from_gpui(&keystroke, Platform::current());
         self.search
             .update(cx, |s, cx| s.set_text(&presentable(&chord), cx));
         self.recorded = Some(keystroke);
-        self.selected = 0;
-        self.refilter(cx);
+        self.filter_from_start(cx);
     }
 
     /// The table's Sort by Precedence, on or off.
@@ -556,13 +569,12 @@ impl KeymapView {
         if self.recording {
             self.set_recording(false, cx);
         }
+        self.recorded = None;
         let text = format!("\"{shown}\"");
         self.search.update(cx, |s, cx| s.set_text_at_end(&text, cx));
         let handle = self.search.read(cx).focus_handle(cx);
         handle.focus(window, cx);
-        self.selected = 0;
-        self.refilter(cx);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.filter_from_start(cx);
     }
 
     /// "Edit When...": the When cell of `entry` becomes a field
@@ -670,12 +682,39 @@ impl KeymapView {
         self.step(1, cx);
     }
 
+    fn page_rows(&self, cx: &App) -> isize {
+        crate::list::uniform_page(&self.scroll, self.row_height, cx) as isize
+    }
+
+    fn keep_place(&mut self, pitch: f32) {
+        let old = std::mem::replace(&mut self.row_height, pitch);
+        let state = self.scroll.0.borrow();
+        if state.deferred_scroll_to_item.is_some()
+            || self.shown.is_empty()
+            || old <= 0.
+            || (old - pitch).abs() < 0.5
+        {
+            return;
+        }
+        let top = -f32::from(state.base_handle.offset().y);
+        let height = f32::from(state.base_handle.bounds().size.height);
+        drop(state);
+        let selected = self.selected as f32 * old;
+        if selected + old > top && selected < top + height {
+            self.scroll
+                .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        } else {
+            self.scroll
+                .scroll_to_item((top / old) as usize, ScrollStrategy::Top);
+        }
+    }
+
     fn page_up(&mut self, _: &PopupPageUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-10, cx);
+        self.step(-self.page_rows(cx), cx);
     }
 
     fn page_down(&mut self, _: &PopupPageDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(10, cx);
+        self.step(self.page_rows(cx), cx);
     }
 
     fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
@@ -729,6 +768,27 @@ impl KeymapView {
         }
     }
 
+    pub fn select_binding(
+        &mut self,
+        action: &str,
+        chord: &str,
+        when: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.style != Style::Table {
+            return;
+        }
+        if let Some(ix) = self.shown.iter().position(|&i| {
+            let entry = &self.entries[i];
+            entry.spelt == action
+                && entry.when.as_deref() == when
+                && entry.chord.as_deref() == Some(chord)
+        }) {
+            self.select(ix, cx);
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.selected != ix {
             self.selected = ix;
@@ -743,8 +803,21 @@ impl KeymapView {
         }
     }
 
-    /// The menu of shown row `ix` (its "⋮" or a right click), at `at`.
-    fn row_menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn selected_menu(
+        &mut self,
+        _: &crate::actions::ShowContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.when_edit.is_some() || self.shown.is_empty() {
+            cx.propagate();
+            return;
+        }
+        self.row_menu(self.selected, self.anchor.menu(window.mouse_position()), cx);
+    }
+
+    fn row_menu(&mut self, ix: usize, at: impl Into<crate::menu::Origin>, cx: &mut Context<Self>) {
+        let at = at.into();
         self.select(ix, cx);
         let event = match self.style {
             Style::Fleet => self
@@ -897,19 +970,26 @@ impl KeymapView {
 
     /// The table's rows: Command, Keybinding, When and Source cells, the
     /// When cell the field while it is edited.
-    fn render_entries(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> AnyElement {
+    fn render_entries(
+        &mut self,
+        cols: Columns,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let entity = cx.entity();
         let theme = theme.clone();
         let m = *m;
         let tui = Skin::current(cx) == Skin::Tui;
         let cell = Cell::current(cx);
         let preset = preset_title(cx);
-        let cols = Columns::new(&m, cell, tui).fit(self.table_width.get(), tui.then_some(cell.w));
         let (row_h, wash_h) = if tui {
             (cell.h, cell.h)
         } else {
-            (m.keymap_row_height, m.keymap_row_wash)
+            let extra = if cols.stacked { m.keymap_row_wash } else { 0. };
+            (m.keymap_row_height + extra, m.keymap_row_wash + extra)
         };
+        self.keep_place(row_h);
         uniform_list("keymap-entries", self.shown.len(), move |range, _, cx| {
             let this = entity.read(cx);
             range
@@ -998,9 +1078,6 @@ impl KeymapView {
                             })
                             .into_any_element(),
                     };
-                    // The title as wide as its text, shrinking (to an
-                    // ellipsis) only when the cell is narrower; the id takes
-                    // what is left, ending in an ellipsis when cut.
                     let command = div()
                         .flex_1()
                         .min_w_0()
@@ -1014,31 +1091,46 @@ impl KeymapView {
                                 .overflow_hidden()
                                 .child(crate::label::fitted(SharedString::from(e.title.clone()))),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_color(muted)
-                                .child(
-                                    crate::label::fitted(SharedString::from(e.spelt.clone()))
-                                        .vanishing(),
-                                ),
-                        );
+                        .when(!cols.stacked, |d| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_color(muted)
+                                    .child(
+                                        crate::label::fitted(SharedString::from(e.spelt.clone()))
+                                            .vanishing(),
+                                    ),
+                            )
+                        });
                     let source = rows::source_text(e.origin, &preset);
                     let wash = this
                         .wash(ix, &entity, wash_h, &theme, &m, tui)
+                        .when(cols.stacked && editing.is_none(), |d| {
+                            let detail = e.chord.as_deref().map_or_else(
+                                || e.spelt.clone(),
+                                |c| format!("{} · {}", e.spelt, presentable(c)),
+                            );
+                            d.tooltip(crate::tooltip::Tooltip::with_detail(
+                                e.title.clone(),
+                                detail,
+                            ))
+                        })
                         .when(e.removed || taken, |d| d.text_color(muted))
                         .child(
                             cols.row(
                                 command.into_any_element(),
                                 keys,
-                                when,
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(crate::label::fitted(SharedString::from(source)))
-                                    .into_any_element(),
+                                Some((
+                                    when,
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .when(cols.stacked, |d| d.text_color(muted))
+                                        .child(crate::label::fitted(SharedString::from(source)))
+                                        .into_any_element(),
+                                )),
                             ),
                         );
                     this.line(
@@ -1143,6 +1235,9 @@ impl KeymapView {
             });
         div()
             .id(ElementId::NamedInteger("keymap-line".into(), ix as u64))
+            .when(ix == self.selected, |d| {
+                d.relative().child(self.anchor.child())
+            })
             .w_full()
             .h(px(row_h))
             .flex()
@@ -1247,7 +1342,11 @@ impl KeymapView {
                 .rounded(px(m.popup_row_radius))
                 .when(self.recording, |d| d.bg(theme.list_bg_focused))
                 .hover(|s| s.bg(theme.list_bg_hovered))
-                .tooltip(crate::tooltip::Tooltip::text("Search by Shortcut"))
+                .tooltip(crate::tooltip::Tooltip::text(if self.recording {
+                    "Stop recording (Esc)"
+                } else {
+                    "Search by Shortcut"
+                }))
                 .on_click(move |_, window, cx| {
                     record.update(cx, |this, cx| this.toggle_recording(window, cx))
                 })
@@ -1297,13 +1396,15 @@ impl KeymapView {
 
     /// The list under the field: the rows or entries, the scrollbar, the
     /// line said when nothing is left.
-    fn list(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> impl IntoElement {
+    fn list(
+        &self,
+        rows: AnyElement,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let base = self.scroll.0.borrow().base_handle.clone();
         let hover_out = cx.entity();
-        let rows = match self.style {
-            Style::Fleet => self.render_rows(theme, m, cx),
-            Style::Table => self.render_entries(theme, m, cx),
-        };
         div()
             .id("keymap-list")
             .flex_1()
@@ -1334,12 +1435,22 @@ impl KeymapView {
             })
     }
 
-    fn render_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_table(
+        &mut self,
+        size: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let tui = Skin::current(cx) == Skin::Tui;
         let cell = Cell::current(cx);
-        let cols = Columns::new(&m, cell, tui).fit(self.table_width.get(), tui.then_some(cell.w));
+        let pad = if tui { cell.w } else { m.keymap_table_pad_x };
+        let cols = Columns::new(&m, cell, tui).fit(
+            f32::from(size.width) - 2. * pad,
+            m.zoom,
+            tui.then_some(cell.w),
+        );
         let header_cell = |text: &'static str| {
             div()
                 .min_w_0()
@@ -1357,33 +1468,9 @@ impl KeymapView {
             .child(cols.row(
                 header_cell("Command"),
                 header_cell("Keybinding"),
-                header_cell("When"),
-                header_cell("Source"),
+                (!cols.stacked).then(|| (header_cell("When"), header_cell("Source"))),
             ))
-            .child(div().w(px(cols.side)).flex_shrink_0())
-            // The table's width, measured as it is laid out: the columns
-            // follow a narrower or wider island from the next frame on.
-            .relative()
-            .child({
-                let width = self.table_width.clone();
-                let view = cx.entity().downgrade();
-                canvas(
-                    move |bounds, _, cx| {
-                        let w = f32::from(bounds.size.width);
-                        if (w - width.get()).abs() >= 0.5 {
-                            width.set(w);
-                            // The view drawn again with the new widths: a
-                            // window's refresh alone reuses its last frame.
-                            cx.defer(move |cx| {
-                                let _ = view.update(cx, |_, cx| cx.notify());
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full()
-            });
+            .child(div().w(px(cols.side)).flex_shrink_0());
         // The rule under the header: the separator's line in the Fleet
         // skin; in the tui skin a free row the island's frame draws its
         // `├──┤` across (`workspace.rs`, the Keymap tab's edges).
@@ -1399,6 +1486,7 @@ impl KeymapView {
                 .into_any_element()
         };
         let field = self.field(window, &theme, &m, cx);
+        let entries = self.render_entries(cols, &theme, &m, cx);
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::up))
@@ -1406,17 +1494,13 @@ impl KeymapView {
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::selected_menu))
             .size_full()
             .flex()
             .flex_col()
-            .px(px(if tui { cell.w } else { m.keymap_table_pad_x }))
+            .px(px(pad))
             // The tui skin's text is the grid's (`docs/tui-skin.md`, rule 1).
-            .font_family(if tui {
-                theme.mono_font.clone()
-            } else {
-                theme.ui_font.clone()
-            })
-            .text_size(px(if tui { cell.font_size } else { m.ui_font_size }))
+            .map(|d| theme.panel_text(d, tui.then_some(cell)))
             .text_color(theme.text_primary)
             .child(
                 div()
@@ -1440,7 +1524,7 @@ impl KeymapView {
             .child(div().mt(px(if tui { cell.h } else { m.keymap_list_gap })))
             .child(header)
             .child(rule)
-            .child(self.list(&theme, &m, cx))
+            .child(self.list(entries, &theme, &m, cx))
             .into_any_element()
     }
 
@@ -1449,6 +1533,7 @@ impl KeymapView {
         let m = *cx.global::<Metrics>();
         let tui = Skin::current(cx) == Skin::Tui;
         let cell = Cell::current(cx);
+        self.keep_place(if tui { cell.h } else { m.keymap_row_height });
         let side = if tui {
             cell.w * 3.
         } else {
@@ -1462,17 +1547,13 @@ impl KeymapView {
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::selected_menu))
             .size_full()
             .flex()
             .justify_center()
             .px(px(m.settings_column_inset))
             // The tui skin's text is the grid's (`docs/tui-skin.md`, rule 1).
-            .font_family(if tui {
-                theme.mono_font.clone()
-            } else {
-                theme.ui_font.clone()
-            })
-            .text_size(px(if tui { cell.font_size } else { m.ui_font_size }))
+            .map(|d| theme.panel_text(d, tui.then_some(cell)))
             .text_color(theme.text_primary)
             .child(
                 div()
@@ -1508,7 +1589,7 @@ impl KeymapView {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .child(self.list(&theme, &m, cx)),
+                            .child(self.list(self.render_rows(&theme, &m, cx), &theme, &m, cx)),
                     ),
             )
             .into_any_element()
@@ -1535,6 +1616,7 @@ struct Columns {
     pad_l: f32,
     pad_r: f32,
     side: f32,
+    stacked: bool,
 }
 
 impl Columns {
@@ -1548,6 +1630,7 @@ impl Columns {
                 pad_l: cell.w,
                 pad_r: cell.w,
                 side: cell.w * 3.,
+                stacked: false,
             }
         } else {
             Columns {
@@ -1558,6 +1641,7 @@ impl Columns {
                 pad_l: m.keymap_row_pad_x,
                 pad_r: m.keymap_row_pad_x,
                 side: m.keymap_side_width,
+                stacked: false,
             }
         }
     }
@@ -1568,12 +1652,18 @@ impl Columns {
     /// leave ([`COLUMN_SHARES`]) and at most its own width, so Command
     /// keeps the rest, never less than the shares leave it. In the tui skin
     /// (`cell_w`) each a whole number of cells.
-    fn fit(mut self, width: f32, cell_w: Option<f32>) -> Columns {
+    fn fit(mut self, width: f32, zoom: f32, cell_w: Option<f32>) -> Columns {
         if width <= 0. {
             return self;
         }
-        let avail = (width - self.pad_l - self.pad_r - self.side - 3. * self.gap).max(0.);
+        let usable = (width - self.pad_l - self.pad_r - self.side).max(0.);
+        let avail = (usable - 3. * self.gap).max(0.);
         let [keys, when, source] = COLUMN_SHARES;
+        if cell_w.is_none() && avail * source < SOURCE_MIN * zoom {
+            self.stacked = true;
+            self.keys = self.keys.min((usable - self.gap).max(0.) / 2.);
+            return self;
+        }
         let whole = |w: f32| match cell_w {
             Some(c) if c > 0. => (w / c).floor() * c,
             _ => w,
@@ -1584,7 +1674,7 @@ impl Columns {
         // than the budget); Keybinding and When share what it leaves.
         let floor = match cell_w {
             Some(c) => c * SOURCE_MIN_CELLS,
-            None => SOURCE_MIN,
+            None => SOURCE_MIN * zoom,
         };
         self.source = whole(self.source.min((avail * source).max(floor)).min(budget));
         let rest = budget - self.source;
@@ -1592,7 +1682,7 @@ impl Columns {
         // whole, as far as there is room.
         let keys_floor = match cell_w {
             Some(c) => c * KEYS_MIN_CELLS,
-            None => KEYS_MIN,
+            None => KEYS_MIN * zoom,
         };
         let k = (rest * keys / (keys + when)).max(keys_floor.min(rest));
         self.keys = whole(self.keys.min(k));
@@ -1600,13 +1690,11 @@ impl Columns {
         self
     }
 
-    /// The four cells of a row (or of the header) in their columns.
     fn row(
         &self,
         command: AnyElement,
         keys: AnyElement,
-        when: AnyElement,
-        source: AnyElement,
+        details: Option<(AnyElement, AnyElement)>,
     ) -> Div {
         let cell = |w: Option<f32>, child: AnyElement| {
             div()
@@ -1620,19 +1708,37 @@ impl Columns {
                 })
                 .child(child)
         };
-        div()
+        let pair = |left, right| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(self.gap))
+                .child(cell(None, left))
+                .child(cell(Some(self.keys), right))
+        };
+        let row = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .items_center()
             .pl(px(self.pad_l))
-            .pr(px(self.pad_r))
+            .pr(px(self.pad_r));
+        if self.stacked {
+            return row
+                .flex_col()
+                .child(pair(command, keys).flex_1().min_h_0())
+                .when_some(details, |row, (when, source)| {
+                    row.child(pair(when, source).flex_1().min_h_0())
+                });
+        }
+        row.items_center()
             .gap(px(self.gap))
             .child(cell(None, command))
             .child(cell(Some(self.keys), keys))
-            .child(cell(Some(self.when), when))
-            .child(cell(Some(self.source), source))
+            .when_some(details, |row, (when, source)| {
+                row.child(cell(Some(self.when), when))
+                    .child(cell(Some(self.source), source))
+            })
     }
 }
 
@@ -1666,7 +1772,14 @@ fn os() -> gpui::OperatingSystem {
 impl Render for KeymapView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.style {
-            Style::Table => self.render_table(window, cx),
+            Style::Table => {
+                let view = cx.entity();
+                gpui::container_query(move |size, window, cx| {
+                    view.update(cx, |this, cx| this.render_table(size, window, cx))
+                })
+                .size_full()
+                .into_any_element()
+            }
             Style::Fleet => self.render_fleet(window, cx),
         }
     }
@@ -1685,6 +1798,7 @@ mod tests {
             pad_l: 12.,
             pad_r: 12.,
             side: 32.,
+            stacked: false,
         }
     }
 
@@ -1696,29 +1810,45 @@ mod tests {
     #[test]
     fn the_columns_shrink_so_command_keeps_its_share() {
         // Unknown width: as they are.
-        let c = cols().fit(0., None);
+        let c = cols().fit(0., 1., None);
         assert_eq!((c.keys, c.when, c.source), (200., 260., 96.));
         // Wide: each stops at its own width, Command takes the rest.
-        let wide = cols().fit(1600., None);
+        let wide = cols().fit(1600., 1., None);
         assert_eq!((wide.keys, wide.when, wide.source), (200., 260., 96.));
         // Narrow: shares of what is left, Command at least 38% of it.
-        let narrow = cols().fit(600., None);
+        let narrow = cols().fit(600., 1., None);
         let avail = 600. - 12. - 12. - 32. - 36.;
         assert!(narrow.keys < 200. && narrow.when < 260. && narrow.source < 96.);
         assert!(command(&narrow, 600.) >= avail * 0.38 - 0.01);
         // The tui skin: whole cells.
-        let tui = cols().fit(600., Some(9.));
+        let tui = cols().fit(600., 1., Some(9.));
         for w in [tui.keys, tui.when, tui.source] {
             assert_eq!(w % 9., 0., "{w}");
         }
-        // Very narrow: Source keeps "Default", Command still its share.
-        let tiny = cols().fit(320., None);
-        assert_eq!(tiny.source, SOURCE_MIN);
-        let avail = 320. - 12. - 12. - 32. - 36.;
-        assert!(command(&tiny, 320.) >= avail * 0.38 - 0.01);
-        // ...and Keybinding a short chord, When giving way.
-        assert_eq!(tiny.keys, KEYS_MIN);
-        assert!(tiny.when < tiny.keys);
-        assert_eq!(cols().fit(320., Some(9.)).source, 63.);
+        assert!(!narrow.stacked);
+        assert_eq!(cols().fit(320., 1., Some(9.)).source, 63.);
+    }
+
+    #[test]
+    fn narrow_tables_put_the_context_and_source_below_the_binding() {
+        for zoom in [0.8, 1., 1.15, 1.55, 1.7, 2.] {
+            let m = Metrics::at(zoom);
+            let columns = Columns::new(
+                &m,
+                Cell {
+                    w: 0.,
+                    h: 0.,
+                    font_size: 0.,
+                },
+                false,
+            );
+            let fit = |w: f32| columns.fit(w * zoom, zoom, None);
+            let narrow = fit(405.);
+            assert!(narrow.stacked && narrow.keys >= 150. * zoom);
+            assert!(!fit(755.).stacked);
+            assert!(!fit(0.).stacked);
+            assert!(fit(20.).keys >= 0.);
+            assert!(!columns.fit(405. * zoom, zoom, Some(9.)).stacked);
+        }
     }
 }

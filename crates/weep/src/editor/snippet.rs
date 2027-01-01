@@ -103,11 +103,6 @@ impl EditorView {
         snippet::parse(body).expand(&|name| env.resolve(name, &caret), &layout)
     }
 
-    /// How many carets this view has (the status bar shows "N carets").
-    pub fn caret_count(&mut self, cx: &App) -> usize {
-        self.with_buffer(cx, |c, _| c.selections().len())
-    }
-
     /// The snippets for this view's file (`crate::snippets::for_file`),
     /// read once per path.
     pub(super) fn snippet_defs(&mut self, cx: &App) -> Rc<Vec<SnippetDef>> {

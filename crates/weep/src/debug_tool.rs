@@ -4,11 +4,12 @@
 //!
 //! - **Processes**: the title row carries the session toolbar at its right
 //!   (Resume, Pause, Restart, Stop, Step Over, Step Into, Step Out and a
-//!   last box-shaped button whose function no probe found, drawn inert);
+//!   last box-shaped button WEEP uses for the Debugger Console);
 //!   below, one row per debug session, its configuration icon with a state
 //!   dot and its name, the active session selected.
 //! - **Threads & Frames**: a tree, a node per thread (`1: tid=3212558
-//!   "main"`) with the current thread expanded to its frames, names only,
+//!   "main"`) with the current thread expanded to its frames, named by
+//!   function or, for anonymous frames, source location,
 //!   the selected frame highlighted; every frame in the list's text colour,
 //!   library code too (twenty-fourth pass: Fleet dims none). An exception or
 //!   panic stop puts
@@ -38,10 +39,13 @@
 //! This file also holds what the three debugger tools share: the event, the
 //! [`DebugViews`] the workspace keeps, the key bindings and [`Follow`].
 
+mod layout;
+
 use crate::actions::{
-    DebugAddWatch, DebugDeleteWatch, DebugDropFrame, DebugEditWatch, DebugPause,
-    DebugRemoveBreakpoint, DebugRestart, DebugResume, DebugStepInto, DebugStepOut, DebugStepOver,
-    DebugStop, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupTab, PopupUp, RunAndDebug,
+    DebugAddWatch, DebugConsoleJumpToTool, DebugDeleteWatch, DebugDropFrame, DebugEditWatch,
+    DebugPause, DebugRemoveBreakpoint, DebugRestart, DebugResume, DebugStepInto, DebugStepOut,
+    DebugStepOver, DebugStop, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupTab, PopupUp,
+    RunAndDebug,
 };
 use crate::assets::icon;
 use crate::breakpoints_tool::BreakpointsTool;
@@ -53,6 +57,7 @@ use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
 use crate::input::{InputEvent, TextInput};
 use crate::keymap::{action_title, hint_for};
+use crate::label::{fitted, Fitted};
 use crate::menu::MenuEntry;
 use crate::skin::{self, Cell, FrameBars, RowScroll, Skin};
 use crate::theme::{metrics, Metrics, Theme};
@@ -60,7 +65,7 @@ use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, Action, AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeyBinding,
-    MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle, SharedString, StyledText,
+    MouseButton, MouseDownEvent, Pixels, Render, ScrollHandle, SharedString, StyledText,
     Subscription, Window,
 };
 use std::cell::RefCell;
@@ -84,15 +89,18 @@ pub enum DebugViewEvent {
     /// Show a menu at `position` (window coordinates): the rows are taken
     /// out of the cell once (a `MenuEntry` is not `Clone`).
     Menu {
-        position: Point<Pixels>,
+        position: crate::menu::Origin,
         entries: Rc<RefCell<Vec<MenuEntry>>>,
     },
 }
 
 impl DebugViewEvent {
-    pub fn menu(position: Point<Pixels>, entries: Vec<MenuEntry>) -> DebugViewEvent {
+    pub fn menu(
+        position: impl Into<crate::menu::Origin>,
+        entries: Vec<MenuEntry>,
+    ) -> DebugViewEvent {
         DebugViewEvent::Menu {
-            position,
+            position: position.into(),
             entries: Rc::new(RefCell::new(entries)),
         }
     }
@@ -209,14 +217,19 @@ fn single_line(text: &str) -> String {
 }
 
 /// A section's title in the Fleet skin: 13 px semibold `text.primary`.
-pub fn section_title(text: &'static str, theme: &Theme, m: &Metrics) -> Div {
+pub fn section_title(text: &'static str, theme: &Theme) -> Div {
+    heading(fitted(text), theme)
+}
+
+fn heading(title: Fitted, theme: &Theme) -> Div {
     div()
-        .flex_shrink_0()
+        .min_w_0()
+        .overflow_hidden()
         .whitespace_nowrap()
-        .text_size(px(m.ui_font_size))
+        .map(|d| theme.ui_text(d))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text_primary)
-        .child(text)
+        .child(title)
 }
 
 // ---- Processes: the toolbar --------------------------------------------------
@@ -232,9 +245,6 @@ pub enum ToolbarButton {
     StepOver,
     StepInto,
     StepOut,
-    /// The last button: a box with a bar along its bottom (an output or
-    /// layout toggle by its look; the floating panel's `Output`). No probe
-    /// clicked it: drawn, inert.
     Output,
 }
 
@@ -260,30 +270,31 @@ impl ToolbarButton {
             ToolbarButton::StepInto => Some("debug/step-into"),
             ToolbarButton::StepOut => Some("debug/step-out"),
             // Fleet's action list has no restart id (tools/fleet-probe).
-            ToolbarButton::Restart | ToolbarButton::Output => None,
+            ToolbarButton::Restart => None,
+            ToolbarButton::Output => Some("debug/console/jump-to-tool"),
         }
     }
 
-    /// The tooltip: the action's title (estimate for the two without an id).
     pub fn title(self) -> String {
-        match (self, self.action_id()) {
-            (_, Some(id)) => action_title(id),
-            (ToolbarButton::Restart, None) => "Restart".into(),
-            _ => String::new(),
+        match self {
+            ToolbarButton::Output => "Debugger Console".into(),
+            _ => self
+                .action_id()
+                .map(action_title)
+                .unwrap_or_else(|| "Restart".into()),
         }
     }
 
-    /// The action the button dispatches; `None` draws it inert.
-    pub fn action(self) -> Option<Box<dyn Action>> {
+    pub fn action(self) -> Box<dyn Action> {
         match self {
-            ToolbarButton::Resume => Some(Box::new(DebugResume)),
-            ToolbarButton::Pause => Some(Box::new(DebugPause)),
-            ToolbarButton::Restart => Some(Box::new(DebugRestart)),
-            ToolbarButton::Stop => Some(Box::new(DebugStop)),
-            ToolbarButton::StepOver => Some(Box::new(DebugStepOver)),
-            ToolbarButton::StepInto => Some(Box::new(DebugStepInto)),
-            ToolbarButton::StepOut => Some(Box::new(DebugStepOut)),
-            ToolbarButton::Output => None,
+            ToolbarButton::Resume => Box::new(DebugResume),
+            ToolbarButton::Pause => Box::new(DebugPause),
+            ToolbarButton::Restart => Box::new(DebugRestart),
+            ToolbarButton::Stop => Box::new(DebugStop),
+            ToolbarButton::StepOver => Box::new(DebugStepOver),
+            ToolbarButton::StepInto => Box::new(DebugStepInto),
+            ToolbarButton::StepOut => Box::new(DebugStepOut),
+            ToolbarButton::Output => Box::new(DebugConsoleJumpToTool),
         }
     }
 
@@ -347,7 +358,7 @@ impl ToolbarButton {
         }
     }
 
-    fn tooltip(self, cx: &App) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    pub(crate) fn tooltip(self, cx: &App) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
         let title = self.title();
         let hint = self.action_id().and_then(|id| hint_for(cx, id));
         move |window, cx| match &hint {
@@ -436,6 +447,28 @@ pub enum FrameRow {
     },
 }
 
+fn frame_label(frame: &StackFrame, index: usize) -> String {
+    if !matches!(frame.name.as_str(), "" | "<anonymous>") {
+        return frame.name.clone();
+    }
+    match frame.path.as_ref().and_then(|path| path.file_name()) {
+        Some(file) => format!("{}:{}", file.to_string_lossy(), frame.line + 1),
+        None => format!("<anonymous> #{}", index + 1),
+    }
+}
+
+fn compact_frame(name: &str) -> Option<SharedString> {
+    let (function, args) = name.split_once('(')?;
+    let short = function.rsplit([':', ' ', '.']).next()?;
+    if short.is_empty()
+        || !short.chars().all(|c| c.is_alphanumeric() || c == '_')
+        || (short == function && args == ")")
+    {
+        return None;
+    }
+    Some(format!("{short}({})", if args == ")" { "" } else { "…" }).into())
+}
+
 /// The tree flattened: a node per thread, the current one (the only one
 /// whose frames the session holds) expanded unless collapsed by hand.
 pub fn frame_rows(
@@ -447,7 +480,7 @@ pub fn frame_rows(
 ) -> Vec<FrameRow> {
     let frame_row = |(index, f): (usize, &StackFrame), depth| FrameRow::Frame {
         index,
-        name: f.name.clone(),
+        name: frame_label(f, index),
         depth,
     };
     let mut rows = Vec::new();
@@ -835,6 +868,7 @@ pub fn status_text(session: &DebugSession) -> Option<(String, bool)> {
         SessionState::Stopped { .. } => return session.stop_text().map(|t| (t, true)),
         // Estimate: a process the session started runs on after its debuggee.
         SessionState::Exited(_) if session.running() => "Process finished; its run goes on".into(),
+        SessionState::Exited(_) if session.stopped_by_user() => "Debug session stopped".into(),
         SessionState::Exited(Some(code)) => format!("Process finished with exit code {code}"),
         SessionState::Exited(None) => "Process finished".into(),
         SessionState::Failed(e) => e.clone(),
@@ -879,6 +913,10 @@ pub struct DebugTool {
     watch_input: Entity<TextInput>,
     reveal: bool,
     focus_handle: FocusHandle,
+    anchor: crate::list::Anchor,
+    sections: Option<layout::Sections>,
+    sections_scroll: ScrollHandle,
+    processes_scroll: ScrollHandle,
     frames_scroll: ScrollHandle,
     /// The frame row last drawn as selected, to scroll a new one into view.
     shown_frame: Option<usize>,
@@ -921,6 +959,10 @@ impl DebugTool {
             watch_input,
             reveal: false,
             focus_handle: cx.focus_handle(),
+            anchor: Default::default(),
+            sections: None,
+            sections_scroll: ScrollHandle::new(),
+            processes_scroll: ScrollHandle::new(),
             frames_scroll: ScrollHandle::new(),
             shown_frame: None,
             tree_scroll: ScrollHandle::new(),
@@ -938,6 +980,7 @@ impl DebugTool {
         self.thread_cursor = None;
         self.collapsed.clear();
         self.editing = None;
+        self.reveal = true;
         self.tui_frames_scroll.reset();
         self.tui_tree_scroll.reset();
     }
@@ -1382,9 +1425,66 @@ impl DebugTool {
         cx.notify();
     }
 
+    fn session_menu(&self, at: crate::menu::Origin, cx: &mut Context<Self>) {
+        let Some(session) = self.shown_session(cx) else {
+            return;
+        };
+        let session = session.read(cx);
+        let entries = ToolbarButton::ALL
+            .into_iter()
+            .map(|button| {
+                if !button.enabled(&session.state, session.running()) {
+                    return MenuEntry::disabled(button.title());
+                }
+                button
+                    .action_id()
+                    .and_then(|id| MenuEntry::labelled(button.title(), id, cx))
+                    .unwrap_or_else(|| {
+                        MenuEntry::custom(button.title(), move |window, cx| {
+                            window.dispatch_action(button.action(), cx);
+                        })
+                    })
+            })
+            .collect();
+        cx.emit(DebugViewEvent::menu(at, entries));
+    }
+
+    fn watch_variable(
+        &mut self,
+        session: &Entity<DebugSession>,
+        expression: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.follow.session.as_ref() != Some(session) {
+            return;
+        }
+        let expression = expression.trim();
+        if !session
+            .read(cx)
+            .watches
+            .iter()
+            .any(|w| w.expression == expression)
+        {
+            session.update(cx, |s, cx| s.add_watch(expression.to_owned(), cx));
+        }
+        if let Some(ix) = self
+            .rows(cx)
+            .iter()
+            .position(|row| matches!(row.kind, NodeKind::Watch(_)) && row.name == expression)
+        {
+            self.part = Part::Variables;
+            self.select_part_row(ix, cx);
+        }
+    }
+
     /// The tree's right-click menu: Copy Value and Add to Watches on a
     /// variable, Edit and Delete on a watch, New Watch everywhere.
-    fn row_menu(&mut self, ix: Option<usize>, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn row_menu(
+        &mut self,
+        ix: Option<usize>,
+        position: impl Into<crate::menu::Origin>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.session() else {
             return;
         };
@@ -1405,8 +1505,11 @@ impl DebugTool {
                 NodeKind::Variable => {
                     if let Some(expression) = row.expression.clone() {
                         let session = session.clone();
+                        let tool = weak.clone();
                         entries.push(MenuEntry::custom("Add to Watches", move |_, cx| {
-                            session.update(cx, |s, cx| s.add_watch(expression.clone(), cx));
+                            let _ = tool.update(cx, |this, cx| {
+                                this.watch_variable(&session, &expression, cx)
+                            });
                         }));
                     }
                     m9_entries(row, &session, &mut entries, cx);
@@ -1511,9 +1614,12 @@ fn tint_color(tint: Tint, theme: &Theme) -> Hsla {
     }
 }
 
-fn styled(text: String, runs: &[(Range<usize>, Tint)], theme: &Theme) -> StyledText {
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = runs
-        .iter()
+fn highlights(
+    text: &str,
+    runs: &[(Range<usize>, Tint)],
+    theme: &Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    runs.iter()
         .filter(|(r, _)| r.start < r.end && r.end <= text.len())
         .map(|(r, t)| {
             (
@@ -1524,8 +1630,12 @@ fn styled(text: String, runs: &[(Range<usize>, Tint)], theme: &Theme) -> StyledT
                 },
             )
         })
-        .collect();
-    StyledText::new(text).with_highlights(highlights)
+        .collect()
+}
+
+fn styled(text: String, runs: &[(Range<usize>, Tint)], theme: &Theme) -> StyledText {
+    let styles = highlights(&text, runs, theme);
+    StyledText::new(text).with_highlights(styles)
 }
 
 /// A selectable row's wash in the Fleet skin: 24 tall in its 26 pitch,
@@ -1568,6 +1678,13 @@ fn fleet_chevron(expanded: Option<bool>, theme: &Theme, m: &Metrics) -> Div {
 }
 
 impl crate::list::ListKeys for DebugTool {
+    fn list_page(&self, _: &Window, cx: &App) -> usize {
+        match self.part {
+            Part::Threads => crate::list::scroll_page(&self.frames_scroll, cx),
+            Part::Variables => crate::list::scroll_page(&self.tree_scroll, cx),
+            Part::Processes => crate::list::scroll_page(&self.processes_scroll, cx),
+        }
+    }
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.part_rows(cx).0
     }
@@ -1592,6 +1709,17 @@ impl crate::list::ListKeys for DebugTool {
     fn list_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm(&PopupConfirm, window, cx);
     }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            cx.propagate();
+            return;
+        }
+        let at = self.anchor.menu(window.mouse_position());
+        match self.part {
+            Part::Variables => self.row_menu(Some(self.selected), at, cx),
+            Part::Processes | Part::Threads => self.session_menu(at, cx),
+        }
+    }
 }
 
 impl Render for DebugTool {
@@ -1611,7 +1739,6 @@ impl Render for DebugTool {
         }
         let root = div()
             .id("debug-tool")
-            .key_context(crate::list::context("DebugTool"))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::add_watch))
@@ -1622,29 +1749,53 @@ impl Render for DebugTool {
             .relative()
             .overflow_hidden();
         let root = crate::list::keys(root, cx);
+        let context = crate::list::context("DebugTool");
         if Skin::current(cx) == Skin::Tui {
             let body = self.render_tui(rows, window, cx);
-            return root.child(body);
+            return root.key_context(context).child(body);
         }
-        let body = self.render_fleet(rows, window, cx);
-        root.child(body)
+        let Some(session) = self.shown_session(cx) else {
+            return no_session(cx).in_tool(root, &self.focus_handle, Vec::new(), window, cx);
+        };
+        let tool = cx.entity();
+        root.key_context(context).child(
+            gpui::container_query(move |size, window, cx| {
+                tool.update(cx, |this, cx| {
+                    this.render_fleet(session, rows, size, window, cx)
+                })
+            })
+            .size_full(),
+        )
     }
 }
 
 impl DebugTool {
     fn render_fleet(
         &mut self,
+        session: Entity<DebugSession>,
         rows: Vec<TreeRow>,
+        size: gpui::Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let mut m = *cx.global::<Metrics>();
         let focused = self.focus_handle.contains_focused(window, cx);
-        let Some(session) = self.shown_session(cx) else {
-            return no_session(cx).fleet(&theme, &m);
-        };
-        let processes = self.fleet_processes(&session, focused, &theme, &m, cx);
+        let sessions = Debugger::global(cx).read(cx).sessions().len();
+        let layout = layout::Sections::fit(size.height.into(), sessions, &mut m);
+        if self.sections.replace(layout) != Some(layout) {
+            self.reveal = true;
+            self.shown_frame = None;
+        }
+        if self.reveal {
+            self.sections_scroll.scroll_to_item(match self.part {
+                Part::Processes => 0,
+                Part::Threads => 2,
+                Part::Variables => 4,
+            });
+        }
+        let toolbar = layout::Toolbar::fit(size.width.into(), &session.read(cx).state, &m);
+        let processes = self.fleet_processes(&session, toolbar, focused, &theme, &m, cx);
         let threads = self.fleet_threads(&session, focused, &theme, &m, cx);
         let variables = self.fleet_variables(rows, focused, &theme, &m, cx);
         self.reveal = false;
@@ -1655,53 +1806,30 @@ impl DebugTool {
                 .mx(px(m.panel_pad_x))
                 .bg(theme.background_primary)
         };
-        let share = metrics::DEBUG_FRAMES_SHARE;
+        let section = |height, body| {
+            div()
+                .h(px(height))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .child(body)
+        };
         div()
+            .id("debug-sections")
             .size_full()
             .flex()
             .flex_col()
-            .child(processes)
+            .overflow_y_scroll()
+            .track_scroll(&self.sections_scroll)
+            .child(section(layout.processes, processes))
             .child(splitter())
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex_basis(px(0.))
-                            .min_h_0()
-                            .overflow_hidden()
-                            .map(|mut d| {
-                                d.style().flex_grow = Some(share);
-                                d
-                            })
-                            .child(threads),
-                    )
-                    .child(splitter())
-                    .child(
-                        div()
-                            .flex_basis(px(0.))
-                            .min_h_0()
-                            .overflow_hidden()
-                            .map(|mut d| {
-                                d.style().flex_grow = Some(1. - share);
-                                d
-                            })
-                            .child(variables),
-                    ),
-            )
+            .child(section(layout.threads, threads))
+            .child(splitter())
+            .child(section(layout.variables, variables))
             .into_any_element()
     }
 
     /// A section's title row, `right` at its right end.
-    fn fleet_header(
-        title: &'static str,
-        right: Option<AnyElement>,
-        theme: &Theme,
-        m: &Metrics,
-    ) -> Div {
+    fn fleet_header(title: Fitted, right: Option<AnyElement>, theme: &Theme, m: &Metrics) -> Div {
         div()
             .flex_shrink_0()
             .h(px(m.debug_section_header))
@@ -1709,7 +1837,7 @@ impl DebugTool {
             .pl(px(m.debug_section_pad_x))
             .flex()
             .items_center()
-            .child(section_title(title, theme, m))
+            .child(heading(title, theme))
             .child(div().flex_1())
             .children(right)
     }
@@ -1717,6 +1845,7 @@ impl DebugTool {
     fn fleet_processes(
         &self,
         active: &Entity<DebugSession>,
+        layout: layout::Toolbar,
         focused: bool,
         theme: &Theme,
         m: &Metrics,
@@ -1727,13 +1856,13 @@ impl DebugTool {
         let running = active.read(cx).running();
         let toolbar = div()
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .gap(px(m.debug_toolbar_gap))
+            .gap(px(layout.gap))
             .pr(px(m.debug_section_pad_x))
-            .children(ToolbarButton::ALL.into_iter().map(|button| {
+            .children(layout.buttons.into_iter().map(|button| {
                 let enabled = button.enabled(&state, running);
-                let action = button.action();
-                let live = enabled && action.is_some();
+                let action = enabled.then(|| button.action());
                 div()
                     .id(SharedString::from(format!("debug-toolbar-{button:?}")))
                     .size(px(m.debug_toolbar_button))
@@ -1747,10 +1876,8 @@ impl DebugTool {
                         m.icon_size,
                         button.color(enabled, theme),
                     ))
-                    .when(button != ToolbarButton::Output, |d| {
-                        d.tooltip(button.tooltip(cx))
-                    })
-                    .when_some(action.filter(|_| live), |d, action| {
+                    .tooltip(button.tooltip(cx))
+                    .when_some(action, |d, action| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(theme.ghost_hovered))
                             .active(|s| s.bg(theme.ghost_pressed))
@@ -1759,10 +1886,47 @@ impl DebugTool {
                             })
                     })
                     .into_any_element()
-            }));
+            }))
+            .when(layout.more, |d| {
+                let menu = entity.clone();
+                let anchor = crate::list::Anchor::default();
+                d.child(
+                    div()
+                        .id("debug-more")
+                        .relative()
+                        .size(px(m.debug_toolbar_button))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(m.button_radius))
+                        .child(icon(
+                            "expui/general/moreHorizontal",
+                            m.icon_size,
+                            theme.icon_primary,
+                        ))
+                        .child(anchor.child())
+                        .tooltip(Tooltip::text("More Actions"))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.ghost_hovered))
+                        .active(|s| s.bg(theme.ghost_pressed))
+                        .on_click(move |e, window, cx| {
+                            menu.update(cx, |this, cx| {
+                                this.focus_handle.focus(window, cx);
+                                this.part = Part::Processes;
+                                this.session_menu(anchor.menu(e.position()), cx);
+                            });
+                        }),
+                )
+            });
         let debugger = Debugger::global(cx);
         let sessions: Vec<Entity<DebugSession>> = debugger.read(cx).sessions().to_vec();
         let part_focused = focused && self.part == Part::Processes;
+        if self.reveal {
+            if let Some(ix) = sessions.iter().position(|s| s == active) {
+                self.processes_scroll.scroll_to_item(ix);
+            }
+        }
         let rows: Vec<AnyElement> = sessions
             .iter()
             .enumerate()
@@ -1781,6 +1945,10 @@ impl DebugTool {
                 let click = entity.clone();
                 div()
                     .id(ElementId::NamedInteger("debug-session".into(), ix as u64))
+                    .tooltip(Tooltip::text(s.name.clone()))
+                    .when(selected && self.part == Part::Processes, |d| {
+                        d.child(self.anchor.child())
+                    })
                     .h(px(m.tree_row_height))
                     .flex_shrink_0()
                     .py(px(m.tree_row_inset))
@@ -1801,27 +1969,64 @@ impl DebugTool {
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_color(theme.list_text)
-                                    .child(SharedString::from(s.name.clone())),
+                                    .child(fitted(s.name.clone()).middle()),
                             ),
                     )
                     .into_any_element()
             })
             .collect();
         div()
-            .flex_shrink_0()
+            .size_full()
             .flex()
             .flex_col()
             .pt(px(m.debug_section_top))
             .pb(px(m.debug_processes_bottom))
             .child(Self::fleet_header(
-                "Processes",
+                fitted("Processes").hide_if_cut(),
                 Some(toolbar.into_any_element()),
                 theme,
                 m,
             ))
-            .child(div().px(px(m.panel_pad_x)).flex().flex_col().children(rows))
+            .child(Self::fleet_list(
+                "debug-sessions",
+                &self.processes_scroll,
+                div().children(rows),
+                theme,
+                m,
+            ))
             .into_any_element()
+    }
+
+    fn fleet_list(
+        id: &'static str,
+        scroll: &ScrollHandle,
+        rows: Div,
+        theme: &Theme,
+        m: &Metrics,
+    ) -> Div {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                rows.id(id)
+                    .size_full()
+                    .px(px(m.panel_pad_x))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .flex()
+                    .flex_col(),
+            )
+            .child(crate::scrollbar::scrollbar(
+                (id, 1usize),
+                scroll,
+                m.scrollbar_thumb,
+                theme,
+                m,
+            ))
     }
 
     fn fleet_threads(
@@ -1848,20 +2053,23 @@ impl DebugTool {
         }
         let text_x = m.debug_row_pad + m.icon_size + m.debug_chevron_gap;
         let status = status.map(|(text, failed)| {
+            let text = SharedString::from(text);
             div()
+                .id(text.clone())
+                .when(failed, |d| d.tooltip(Tooltip::text(text.clone())))
                 .h(px(m.tree_row_height))
                 .flex_shrink_0()
                 .pl(px(text_x))
+                .pr(px(m.debug_row_pad))
                 .flex()
                 .items_center()
-                .whitespace_nowrap()
                 .overflow_hidden()
                 .text_color(if failed {
                     theme.text_dangerous
                 } else {
                     theme.text_secondary
                 })
-                .child(SharedString::from(text))
+                .child(div().flex_1().min_w_0().child(fitted(text).middle()))
                 .into_any_element()
         });
         let list: Vec<AnyElement> = rows
@@ -1869,11 +2077,26 @@ impl DebugTool {
             .enumerate()
             .map(|(ix, row)| {
                 let is_selected = selected == Some(ix);
-                let (depth, chevron, label) = match &row {
+                let (depth, chevron, label, tip) = match &row {
                     FrameRow::Thread {
                         label, expanded, ..
-                    } => (0, Some(*expanded), label.clone()),
-                    FrameRow::Frame { name, depth, .. } => (*depth, None, name.clone()),
+                    } => (
+                        0,
+                        Some(*expanded),
+                        fitted(label.clone()).middle(),
+                        label.clone(),
+                    ),
+                    FrameRow::Frame { index, name, depth } => {
+                        let frame = &session.read(cx).frames[*index];
+                        let tip = match &frame.path {
+                            Some(path) => {
+                                format!("{} · {}:{}", frame.name, path.display(), frame.line + 1)
+                            }
+                            None => name.clone(),
+                        };
+                        let label = fitted(name.clone()).compact(compact_frame(name)).middle();
+                        (*depth, None, label, tip)
+                    }
                 };
                 let click = entity.clone();
                 let fold = entity.clone();
@@ -1897,6 +2120,10 @@ impl DebugTool {
                 };
                 div()
                     .id(ElementId::NamedInteger("debug-frame".into(), ix as u64))
+                    .tooltip(Tooltip::text(tip))
+                    .when(is_selected && self.part == Part::Threads, |d| {
+                        d.child(self.anchor.child())
+                    })
                     .h(px(m.tree_row_height))
                     .flex_shrink_0()
                     .py(px(m.tree_row_inset))
@@ -1910,13 +2137,12 @@ impl DebugTool {
                             .pl(px(m.debug_row_pad + depth as f32 * m.debug_indent))
                             .gap(px(m.debug_chevron_gap))
                             .child(chevron)
-                            // Batch 13: a frame's name runs to the wash's
-                            // edge and is cut there, no ellipsis; library
-                            // frames are not dimmed (twenty-fourth pass).
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_color(theme.list_text)
-                                    .child(SharedString::from(label)),
+                                    .child(label),
                             ),
                     )
                     .into_any_element()
@@ -1927,21 +2153,19 @@ impl DebugTool {
             .flex()
             .flex_col()
             .pt(px(m.debug_splitter_gap + m.debug_section_top))
-            .child(Self::fleet_header("Threads & Frames", None, theme, m))
-            .child(
-                div()
-                    .id("debug-frames")
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(m.panel_pad_x))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.frames_scroll)
-                    .flex()
-                    .flex_col()
-                    .children(status)
-                    .children(list)
-                    .child(crate::scrollbar::top_fade(&self.frames_scroll, theme, m)),
-            )
+            .child(Self::fleet_header(
+                fitted("Threads & Frames").compact(Some("Frames".into())),
+                None,
+                theme,
+                m,
+            ))
+            .child(Self::fleet_list(
+                "debug-frames",
+                &self.frames_scroll,
+                div().children(status).children(list),
+                theme,
+                m,
+            ))
             .into_any_element()
     }
 
@@ -1965,25 +2189,13 @@ impl DebugTool {
             .collect();
         let add = entity.clone();
         // Batch 13: a `button.secondary` 24 tall, its label 8 in each side.
-        let add_watch = div()
-            .id("debug-add-watch")
-            .h(px(m.button_height))
-            .mr(px(m.debug_add_watch_right))
-            .px(px(m.debug_add_watch_pad_x))
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .rounded(px(m.button_radius))
-            .bg(theme.button_secondary_bg)
-            .text_color(theme.button_secondary_text)
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-            .active(|s| s.bg(theme.button_secondary_bg_pressed))
-            .on_click(move |_, window, cx| {
-                add.update(cx, |this, cx| this.start_editing(Editing::New, window, cx));
-            })
-            .child("Add Watch");
+        let add_watch =
+            crate::dialog::tool_button("debug-add-watch", m.debug_add_watch_pad_x, false, theme, m)
+                .mr(px(m.debug_add_watch_right))
+                .on_click(move |_, window, cx| {
+                    add.update(cx, |this, cx| this.start_editing(Editing::New, window, cx));
+                })
+                .child("Add Watch");
         let menu = entity.clone();
         div()
             .size_full()
@@ -1991,28 +2203,23 @@ impl DebugTool {
             .flex_col()
             .pt(px(m.debug_splitter_gap + m.debug_section_top))
             .child(Self::fleet_header(
-                "Variables",
+                fitted("Variables").compact(Some("Vars".into())),
                 Some(add_watch.into_any_element()),
                 theme,
                 m,
             ))
-            .child(
+            .child(Self::fleet_list(
+                "debug-variables",
+                &self.tree_scroll,
                 div()
-                    .id("debug-variables")
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(m.panel_pad_x))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.tree_scroll)
-                    .flex()
-                    .flex_col()
                     .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, _, cx| {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.row_menu(None, at, cx));
                     })
-                    .children(tree_rows)
-                    .child(crate::scrollbar::top_fade(&self.tree_scroll, theme, m)),
-            )
+                    .children(tree_rows),
+                theme,
+                m,
+            ))
             .into_any_element()
     }
 
@@ -2054,17 +2261,29 @@ impl DebugTool {
                 .into_any_element()
         } else {
             let (text, runs) = row_text(row);
+            let styles = highlights(&text, &runs, theme);
+            let short = row
+                .type_name
+                .as_ref()
+                .and(row.value.as_ref())
+                .map(|value| format!("{}{}{value}", row.name, row_separator(&row.kind)).into());
+            let text = SharedString::from(text);
             div()
+                .id("value")
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .child(styled(text, &runs, theme))
+                .overflow_hidden()
+                .tooltip(Tooltip::text(text.clone()))
+                .child(fitted(text).highlights(styles).compact(short).middle())
                 .into_any_element()
         };
         let click = entity.clone();
         let menu = entity.clone();
         div()
             .id(ElementId::NamedInteger("debug-node".into(), ix as u64))
+            .when(selected && self.part == Part::Variables, |d| {
+                d.child(self.anchor.child())
+            })
             .h(px(m.tree_row_height))
             .flex_shrink_0()
             .py(px(m.tree_row_inset))
@@ -2079,9 +2298,17 @@ impl DebugTool {
             })
             .child(
                 fleet_wash(selected, focused, theme, m)
-                    .pl(px(m.debug_row_pad + row.depth as f32 * m.debug_indent))
+                    .pl(px(m.debug_row_pad))
                     .pr(px(m.debug_row_pad))
                     .gap(px(m.debug_chevron_gap))
+                    .when(row.depth > 0, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(row.depth as f32 * m.debug_indent - m.debug_chevron_gap))
+                                .max_w(gpui::relative(0.30)),
+                        )
+                    })
                     .child(chevron)
                     .children(watch)
                     .child(content),
@@ -2159,7 +2386,7 @@ impl DebugTool {
             .flex()
             .children(ToolbarButton::ALL.into_iter().map(|button| {
                 let enabled = button.enabled(&state, running);
-                let action = button.action().filter(|_| enabled);
+                let action = enabled.then(|| button.action());
                 div()
                     .id(SharedString::from(format!("debug-toolbar-{button:?}")))
                     .w(cell.cols(3))
@@ -2168,9 +2395,7 @@ impl DebugTool {
                     .whitespace_nowrap()
                     .text_color(button.color(enabled, &theme))
                     .child(SharedString::from(format!(" {} ", button.glyph())))
-                    .when(button != ToolbarButton::Output, |d| {
-                        d.tooltip(button.tooltip(cx))
-                    })
+                    .tooltip(button.tooltip(cx))
                     .when_some(action, |d, action| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(theme.list_bg_hovered))
@@ -2198,6 +2423,9 @@ impl DebugTool {
                 let click = entity.clone();
                 div()
                     .id(ElementId::NamedInteger("debug-session".into(), ix as u64))
+                    .when(selected && self.part == Part::Processes, |d| {
+                        d.child(self.anchor.child())
+                    })
                     .h(px(cell.h))
                     .w(cell.cols(cols))
                     .flex_shrink_0()
@@ -2301,6 +2529,9 @@ impl DebugTool {
             frame_els.push(
                 div()
                     .id(ElementId::NamedInteger("debug-frame".into(), slot as u64))
+                    .when(selected && self.part == Part::Threads, |d| {
+                        d.child(self.anchor.child())
+                    })
                     .h(px(cell.h))
                     .w(cell.cols(cols))
                     .flex_shrink_0()
@@ -2477,6 +2708,9 @@ impl DebugTool {
         let expandable = row.expandable();
         div()
             .id(ElementId::NamedInteger("debug-node".into(), slot as u64))
+            .when(selected && self.part == Part::Variables, |d| {
+                d.child(self.anchor.child())
+            })
             .h(px(cell.h))
             .w(cell.cols(cols))
             .flex_shrink_0()
@@ -2847,6 +3081,28 @@ mod tests {
     }
 
     #[test]
+    fn frames_keep_a_function_or_a_source_location_in_narrow_lists() {
+        let session = fake_session();
+        let mut frame = session.frames[0].clone();
+        frame.name = "<anonymous>".into();
+        frame.path = Some("orchard/main.js".into());
+        frame.line = 7;
+        assert_eq!(frame_label(&frame, 1), "main.js:8");
+        frame.path = None;
+        assert_ne!(frame_label(&frame, 1), frame_label(&frame, 2));
+        assert_eq!(
+            compact_frame("static unsigned int orchard::Basket::harvest()").as_deref(),
+            Some("harvest()")
+        );
+        assert_eq!(
+            compact_frame("int __cdecl harvest(int,int)").as_deref(),
+            Some("harvest(…)")
+        );
+        assert!(compact_frame("main.harvest").is_none());
+        assert!(compact_frame("void shim::call<int, >()").is_none());
+    }
+
+    #[test]
     fn the_current_thread_holds_its_frames() {
         let s = fake_session();
         let mut collapsed = HashSet::new();
@@ -2926,10 +3182,25 @@ mod tests {
         assert!(Stop.enabled(&SessionState::Exited(Some(0)), true));
         assert!(!Pause.enabled(&SessionState::Exited(Some(0)), true));
         assert_eq!(Resume.action_id(), Some("debug/resume"));
-        assert!(Output.action().is_none());
+        assert_eq!(Output.action_id(), Some("debug/console/jump-to-tool"));
+        assert_eq!(Output.title(), "Debugger Console");
         assert!(!Restart.enabled(&SessionState::Exited(None), false));
-        assert!(Restart.action().is_some());
+        assert_eq!(Restart.title(), "Restart");
         assert_eq!(StepInto.title(), "Step Into");
+    }
+
+    #[test]
+    fn a_debugger_interrupt_is_quiet_but_the_programs_exception_is_visible() {
+        let mut s = fake_session();
+        let message = "Exception 0x80000003 encountered at address 0x7ffe86fd5245";
+        for reason in ["pause", "entry", "exception"] {
+            s.state = SessionState::Stopped {
+                reason: reason.into(),
+                description: Some(message.into()),
+            };
+            let expected = (reason == "exception").then(|| (message.to_owned(), true));
+            assert_eq!(status_text(&s), expected);
+        }
     }
 
     #[test]

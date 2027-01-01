@@ -12,6 +12,8 @@
 //! for the frames.
 
 use super::*;
+use crate::list::{self, Move};
+use crate::theme::metrics::COMPLETION_MAX_ROWS;
 use gpui::{AnyElement, Hsla};
 use weep_lsp::lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, SignatureHelp};
 use weep_lsp::markup::Line;
@@ -46,6 +48,7 @@ struct Filtered {
     positions: Vec<usize>,
 }
 
+#[derive(Default)]
 pub struct CompletionPopup {
     /// Which popup this is (`SmartState::completion_serial`): an item's
     /// resolved documentation goes only to the popup it was asked for.
@@ -58,9 +61,7 @@ pub struct CompletionPopup {
     filtered: Vec<Filtered>,
     selected: usize,
     scroll_top: usize,
-    /// The selection the Fleet skin's rows last scrolled to: they follow it
-    /// when it moves and stay where the wheel or the bar left them otherwise.
-    followed: Option<usize>,
+    followed: Option<(usize, usize)>,
     /// The wheel's pixels not yet a whole row.
     wheel: f32,
     /// The tui skin's list scroll: whole rows, the wheel included (rule 6).
@@ -71,13 +72,71 @@ pub struct CompletionPopup {
     docs_shown: bool,
 }
 
+struct CompletionPage {
+    y: Pixels,
+    height: Pixels,
+    rows: usize,
+}
+
+impl CompletionPopup {
+    fn selected_item(&self) -> Option<&Candidate> {
+        let row = self.filtered.get(self.selected)?;
+        Some(&self.candidates[row.ix])
+    }
+
+    fn next_selection(&self, mv: Move) -> Option<usize> {
+        let current = Some(self.selected);
+        let len = self.filtered.len();
+        let rows = self.followed.map_or(COMPLETION_MAX_ROWS, |(_, rows)| rows);
+        match mv {
+            Move::Up | Move::Down => list::wrap(current, len, mv == Move::Down),
+            _ => list::step(current, len, mv, rows),
+        }
+    }
+
+    fn page(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        pane: Pixels,
+        m: &Metrics,
+    ) -> Option<CompletionPage> {
+        if anchor.bottom() <= px(0.) || anchor.top() >= pane {
+            return None;
+        }
+        let total = self.filtered.len();
+        let limit = total.min(COMPLETION_MAX_ROWS);
+        let height_for = |rows| px(rows as f32 * m.completion_row + 2. * m.completion_pad);
+        let gap = px(m.completion_gap_y);
+        let above = anchor.top() - gap;
+        let below = pane - anchor.bottom() - gap;
+        let flip = below < height_for(limit) && above > below;
+        let room = if flip { above } else { below };
+        let rows = (1..=limit).rev().find(|&n| height_for(n) <= room)?;
+        let height = height_for(rows);
+        let y = if flip {
+            above - height
+        } else {
+            anchor.bottom() + gap
+        };
+        let current = (self.selected, rows);
+        let follow = self.followed.replace(current) != Some(current);
+        self.scroll_top = completion_top(
+            self.scroll_top,
+            follow.then_some(self.selected),
+            total,
+            rows,
+        );
+        Some(CompletionPage { y, height, rows })
+    }
+}
+
 pub struct SignaturePopup {
     help: SignatureHelp,
 }
 
 /// How long a documentation card with a link stays after the pointer left
 /// its symbol, for the pointer to reach the card (an estimate).
-const HOVER_LINGER: Duration = Duration::from_millis(300);
+pub(super) const HOVER_LINGER: Duration = Duration::from_millis(300);
 
 pub struct HoverPopup {
     pub(super) lines: Vec<Line>,
@@ -253,8 +312,8 @@ pub struct SmartState {
     /// The quick fixes fetched for the expanded problem and (M10) the
     /// hovered one, with the actions behind them.
     fixes: ProblemFixes,
-    /// M10: the quick fixes popup (`editor/problems.rs`).
-    pub(super) quick_fixes: Option<super::problems::QuickFixPopup>,
+    pub(super) quick_fixes: Option<super::quick_fixes::QuickFixPopup>,
+    pub(super) fix_serial: u64,
     /// The typo the quick fixes popup is about, when it lists spelling fixes.
     pub(super) spell_fix: Option<super::spell::SpellFix>,
     /// The hovered typo's range, word and suggestions, for its card.
@@ -264,7 +323,7 @@ pub struct SmartState {
     pub(super) chevron: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// `show-documentation` toggled the pane; it stays for later popups.
     docs_wanted: bool,
-    auto_epoch: u64,
+    pending_snippets: Option<gpui::Subscription>,
     auto_task: Option<Task<()>>,
     /// The char under the pointer, for the documentation on hover.
     pointer_offset: Option<usize>,
@@ -301,9 +360,75 @@ pub struct SmartState {
 }
 
 impl SmartState {
+    fn cancel_auto_completion(&mut self) {
+        self.auto_task = None;
+        self.pending_snippets = None;
+    }
+
+    fn close_popups(&mut self) {
+        self.cancel_auto_completion();
+        self.completion = None;
+        self.signature = None;
+        self.pointer_task = None;
+        self.pointer_offset = None;
+        self.hover_close = None;
+        self.hover = None;
+        self.dismiss_quick_fixes();
+    }
+
+    fn still_hovering(&self, anchor: usize, range: Option<&Range<usize>>) -> bool {
+        self.pointer_offset
+            .is_some_and(|p| p == anchor || range.is_some_and(|r| r.contains(&p)))
+    }
+
+    pub(super) fn dismiss_quick_fixes(&mut self) -> bool {
+        self.fix_serial += 1;
+        self.quick_fixes.take().is_some()
+    }
+
+    fn sync_fixes(
+        &mut self,
+        problems: &[Problem],
+        expanded: Option<usize>,
+        hovered: Option<usize>,
+    ) -> Vec<FixKey> {
+        let mut wanted = Vec::new();
+        if let Some(quick_fixes::FixSource::Problem(ix)) =
+            self.quick_fixes.as_ref().map(|q| q.source)
+        {
+            match self.fixes.current(ix, problems) {
+                Some(answer) => wanted.push(answer.key.clone()),
+                None => self.quick_fixes = None,
+            }
+        }
+        for index in [expanded, hovered].into_iter().flatten() {
+            if wanted.iter().any(|key| key.index == index) {
+                continue;
+            }
+            if let Some(key) = FixKey::of(problems, index) {
+                wanted.push(key);
+            }
+        }
+        self.fixes.want(wanted)
+    }
+
+    fn selected_completion(&self) -> Option<&Candidate> {
+        self.completion.as_ref()?.selected_item()
+    }
+
+    fn clear_empty_completion(&mut self) {
+        if self
+            .completion
+            .as_ref()
+            .is_some_and(|p| p.filtered.is_empty() && !p.is_incomplete)
+        {
+            self.completion = None;
+        }
+    }
+
     /// A popup up that Escape closes (vim mode lets it have the named keys).
     pub(super) fn any_popup(&self) -> bool {
-        self.completion.is_some()
+        self.selected_completion().is_some()
             || self.signature.is_some()
             || self.hover.is_some()
             || self.quick_fixes.is_some()
@@ -333,6 +458,12 @@ impl FixKey {
             range: p.range.clone(),
             message: p.message.clone(),
         })
+    }
+
+    fn matches(&self, problems: &[Problem]) -> bool {
+        problems
+            .get(self.index)
+            .is_some_and(|p| p.range == self.range && p.message == self.message)
     }
 
     /// The problem's chars, which its fixes are asked for.
@@ -410,7 +541,7 @@ impl ProblemFixes {
         fixes: Vec<Fix>,
         problems: &[crate::document::Problem],
     ) -> bool {
-        if !self.asked.contains(&key) || FixKey::of(problems, key.index).as_ref() != Some(&key) {
+        if !self.asked.contains(&key) || !key.matches(problems) {
             return false;
         }
         self.serial += 1;
@@ -424,9 +555,27 @@ impl ProblemFixes {
         true
     }
 
+    fn answer_at(&self, index: usize) -> Option<&Answered> {
+        self.answered.iter().find(|a| a.key.index == index)
+    }
+
     fn titles(&self, index: usize) -> Option<&Vec<String>> {
-        let answered = self.answered.iter().find(|a| a.key.index == index)?;
-        Some(&answered.titles)
+        Some(&self.answer_at(index)?.titles)
+    }
+
+    fn current(&self, index: usize, problems: &[Problem]) -> Option<&Answered> {
+        self.answer_at(index).filter(|a| a.key.matches(problems))
+    }
+
+    fn selection(&self, problem: usize, fix: usize, problems: &[Problem]) -> Option<EditorEvent> {
+        let answer = self.current(problem, problems)?;
+        answer.titles.get(fix)?;
+        if answer.fixes.is_empty() {
+            return Some(EditorEvent::ApplyProblemFix { problem, fix });
+        }
+        Some(EditorEvent::ApplyQuickFix(Box::new(
+            answer.fixes.get(fix)?.clone(),
+        )))
     }
 
     /// Row `item` of problem `index`'s fixes, when `problems` still have
@@ -437,10 +586,7 @@ impl ProblemFixes {
         item: usize,
         problems: &[crate::document::Problem],
     ) -> Option<(FixStamp, Fix)> {
-        let answered = self.answered.iter().find(|a| a.key.index == index)?;
-        if FixKey::of(problems, index).as_ref() != Some(&answered.key) {
-            return None;
-        }
+        let answered = self.current(index, problems)?;
         let stamp = FixStamp {
             key: answered.key.clone(),
             serial: answered.serial,
@@ -469,6 +615,16 @@ impl ProblemFixes {
 /// to the popup open now (`open`: its serial and its selected item).
 fn docs_fit(open: Option<(u64, usize)>, serial: u64, ix: usize) -> bool {
     open == Some((serial, ix))
+}
+
+fn auto_snippet(doc: &Document, caret: usize) -> bool {
+    let Some(at) = caret.checked_sub(1) else {
+        return false;
+    };
+    doc.buffer.char_at(at).is_some_and(is_word)
+        && doc
+            .attribute_at(doc.buffer.char_to_byte(at))
+            .is_none_or(crate::document::code_attribute)
 }
 
 fn is_word(c: char) -> bool {
@@ -553,6 +709,19 @@ impl EditorView {
         self.open_completions(Vec::new(), version, false, explicit, cx);
     }
 
+    fn snippets_after_parse(&mut self, version: u64, cx: &mut Context<Self>) {
+        self.smart.pending_snippets = Some(cx.observe(&self.document, move |this, doc, cx| {
+            let doc = doc.read(cx);
+            if doc.syntax_pending() {
+                return;
+            }
+            this.smart.pending_snippets = None;
+            if doc.buffer.version() == version && this.smart.completion.is_none() {
+                this.show_snippet_completions(false, cx);
+            }
+        }));
+    }
+
     /// The popup over `candidates` and the file's snippets (as rows matched
     /// by their prefix, after the server's on equal scores).
     fn open_completions(
@@ -566,15 +735,13 @@ impl EditorView {
         if self.smart.away {
             return;
         }
-        // The snippets are matched by a typed prefix: with no word before
-        // the caret only Ctrl+Space lists them (a space typed in a comment,
-        // where the server answers nothing, opened all of them; M10
-        // walkthrough).
+        self.smart.pending_snippets = None;
         let caret = self.caret(cx);
-        let word_typed = self.with_buffer(cx, |_, b| {
-            caret > 0 && b.char_at(caret - 1).is_some_and(is_word)
-        });
-        if explicit || word_typed {
+        if !explicit && self.document.read(cx).syntax_pending() {
+            if candidates.is_empty() && !self.snippet_defs(cx).is_empty() {
+                self.snippets_after_parse(version, cx);
+            }
+        } else if explicit || auto_snippet(self.document.read(cx), caret) {
             candidates.extend(self.snippet_candidates(cx));
         }
         if candidates.is_empty() {
@@ -599,12 +766,7 @@ impl EditorView {
         if start > caret {
             return;
         }
-        let keep_selected = self
-            .smart
-            .completion
-            .as_ref()
-            .and_then(|p| p.filtered.get(p.selected))
-            .map(|f| p_label(&self.smart.completion.as_ref().expect("checked").candidates[f.ix]));
+        let keep_selected = self.smart.selected_completion().map(p_label);
         self.smart.completion_serial += 1;
         self.smart.completion = Some(CompletionPopup {
             serial: self.smart.completion_serial,
@@ -612,15 +774,8 @@ impl EditorView {
             start,
             version,
             is_incomplete,
-            filtered: Vec::new(),
-            selected: 0,
-            scroll_top: 0,
-            followed: None,
-            wheel: 0.,
-            tui_scroll: crate::skin::RowScroll::default(),
-            docs: None,
-            docs_for: None,
             docs_shown: self.smart.docs_wanted,
+            ..Default::default()
         });
         self.refilter_completions(cx);
         if let (Some(label), Some(popup)) = (keep_selected, self.smart.completion.as_mut()) {
@@ -631,14 +786,6 @@ impl EditorView {
             {
                 popup.selected = ix;
             }
-        }
-        let empty = self
-            .smart
-            .completion
-            .as_ref()
-            .is_some_and(|p| p.filtered.is_empty());
-        if empty && !explicit {
-            self.smart.completion = None;
         }
         cx.notify();
     }
@@ -675,16 +822,7 @@ impl EditorView {
             candidates,
             start: range.start,
             version,
-            is_incomplete: false,
-            filtered: Vec::new(),
-            selected: 0,
-            scroll_top: 0,
-            followed: None,
-            wheel: 0.,
-            tui_scroll: crate::skin::RowScroll::default(),
-            docs: None,
-            docs_for: None,
-            docs_shown: false,
+            ..Default::default()
         });
         self.refilter_completions(cx);
         cx.notify();
@@ -736,15 +874,8 @@ impl EditorView {
         from_mouse: bool,
         cx: &mut Context<Self>,
     ) {
-        if from_mouse {
-            // The pointer moved on since the request: the answer is stale.
-            let still = self
-                .smart
-                .pointer_offset
-                .is_some_and(|p| range.as_ref().is_some_and(|r| r.contains(&p)) || p == anchor);
-            if !still {
-                return;
-            }
+        if from_mouse && !self.smart.still_hovering(anchor, range.as_ref()) {
+            return;
         }
         self.smart.over_hover = false;
         self.smart.hover_close = None;
@@ -800,6 +931,13 @@ impl EditorView {
         }
     }
 
+    /// Capture the action before closing the menu can discard its answer.
+    pub(super) fn apply_problem_fix(&mut self, problem: usize, fix: usize, cx: &mut Context<Self>) {
+        if let Some(event) = self.smart.fixes.selection(problem, fix, &self.problems(cx)) {
+            cx.emit(event);
+        }
+    }
+
     /// Row `item` of the fixes of the problem at index `problem`, when it
     /// is still the problem they were asked for.
     pub fn problem_fix(
@@ -822,7 +960,12 @@ impl EditorView {
     /// documentation pane, which then stays for later popups; `false` when
     /// no popup is open (the workspace then asks for the hover at the caret).
     pub fn toggle_completion_docs(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(popup) = self.smart.completion.as_mut() else {
+        let Some(popup) = self
+            .smart
+            .completion
+            .as_mut()
+            .filter(|p| p.selected_item().is_some())
+        else {
             return false;
         };
         popup.docs_shown = !popup.docs_shown;
@@ -842,23 +985,18 @@ impl EditorView {
         let handle = self.focus_handle.clone();
         let out = cx.on_focus_out(&handle, window, |this, _, _, cx| {
             this.helix_flush(cx);
+            this.close_status(cx);
             this.smart.away = true;
-            this.smart.auto_epoch += 1;
-            if this.smart.completion.is_some() || this.smart.signature.is_some() {
-                this.smart.completion = None;
-                this.smart.signature = None;
-                cx.notify();
-            }
+            this.read_only_hint = None;
+            this.close_smart_popups(cx);
         });
         let back = cx.on_focus_in(&handle, window, |this, _, _| this.smart.away = false);
         self.smart.blur = Some([out, back]);
     }
 
     pub fn close_smart_popups(&mut self, cx: &mut Context<Self>) {
-        self.smart.completion = None;
-        self.smart.signature = None;
-        self.smart.hover = None;
-        self.smart.quick_fixes = None;
+        self.hide_problem_hover();
+        self.smart.close_popups();
         cx.notify();
     }
 
@@ -869,7 +1007,7 @@ impl EditorView {
         if self.scroll_macro_expansion(-1, false, cx) {
             return;
         }
-        if !self.quick_fix_step(-1, cx) && !self.complete_step(-1, cx) {
+        if !self.quick_fix_step(Move::Up, cx) && !self.complete_step(Move::Up, cx) {
             self.move_up(a, w, cx);
         }
     }
@@ -878,7 +1016,7 @@ impl EditorView {
         if self.scroll_macro_expansion(1, false, cx) {
             return;
         }
-        if !self.quick_fix_step(1, cx) && !self.complete_step(1, cx) {
+        if !self.quick_fix_step(Move::Down, cx) && !self.complete_step(Move::Down, cx) {
             self.move_down(a, w, cx);
         }
     }
@@ -887,8 +1025,7 @@ impl EditorView {
         if self.scroll_macro_expansion(-1, true, cx) {
             return;
         }
-        let rows = cx.global::<Metrics>().completion_max_rows as isize;
-        if !self.complete_step(-rows, cx) {
+        if !self.quick_fix_step(Move::PageUp, cx) && !self.complete_step(Move::PageUp, cx) {
             self.page_up(a, w, cx);
         }
     }
@@ -897,8 +1034,7 @@ impl EditorView {
         if self.scroll_macro_expansion(1, true, cx) {
             return;
         }
-        let rows = cx.global::<Metrics>().completion_max_rows as isize;
-        if !self.complete_step(rows, cx) {
+        if !self.quick_fix_step(Move::PageDown, cx) && !self.complete_step(Move::PageDown, cx) {
             self.page_down(a, w, cx);
         }
     }
@@ -929,12 +1065,20 @@ impl EditorView {
     /// Escape closes the completion popup first, then the others, then
     /// does what it always did.
     pub(super) fn smart_cancel(&mut self, a: &Cancel, w: &mut Window, cx: &mut Context<Self>) {
-        // M9: the macro expansion goes first.
-        if self.close_macro_expansion(cx) {
+        if self.read_only_hint.take().is_some() {
+            cx.notify();
             return;
         }
-        // M10: the quick fixes popup.
+        if self.close_status(cx) || self.close_macro_expansion(cx) {
+            return;
+        }
         if self.close_quick_fixes(cx) {
+            return;
+        }
+        if self.problem_tooltip_shown {
+            self.hide_problem_hover();
+            self.smart.hover = None;
+            cx.notify();
             return;
         }
         // A Markdown table's toolbar (`editor/md_table.rs`).
@@ -945,7 +1089,12 @@ impl EditorView {
         if self.md_select_close(cx) {
             return;
         }
-        if self.smart.completion.take().is_some() {
+        if self
+            .smart
+            .completion
+            .take()
+            .is_some_and(|p| p.selected_item().is_some())
+        {
             cx.notify();
             return;
         }
@@ -966,20 +1115,14 @@ impl EditorView {
         self.cancel(a, w, cx);
     }
 
-    pub(super) fn complete_step(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+    pub(super) fn complete_step(&mut self, mv: Move, cx: &mut Context<Self>) -> bool {
         let Some(popup) = self.smart.completion.as_mut() else {
             return false;
         };
-        if popup.filtered.is_empty() {
+        let Some(next) = popup.next_selection(mv) else {
             return false;
-        }
-        let len = popup.filtered.len() as isize;
-        let next = if delta.abs() == 1 {
-            (popup.selected as isize + delta).rem_euclid(len)
-        } else {
-            (popup.selected as isize + delta).clamp(0, len - 1)
         };
-        popup.selected = next as usize;
+        popup.selected = next;
         popup.docs = None;
         popup.docs_for = None;
         if popup.docs_shown {
@@ -997,11 +1140,9 @@ impl EditorView {
         let Some(popup) = self.smart.completion.take() else {
             return false;
         };
-        let Some(f) = popup.filtered.get(popup.selected) else {
-            cx.notify();
-            return true;
+        let Some(candidate) = popup.selected_item() else {
+            return false;
         };
-        let candidate = popup.candidates[f.ix].clone();
         let item = &candidate.item;
         // M10: a snippet's choice goes to every occurrence of its tabstop.
         if item.data.as_ref().and_then(|d| d.as_str()) == Some(SNIPPET_CHOICE)
@@ -1127,8 +1268,6 @@ impl EditorView {
     }
 
     fn schedule_auto_completion(&mut self, cx: &mut Context<Self>) {
-        self.smart.auto_epoch += 1;
-        let epoch = self.smart.auto_epoch;
         let delay = cx
             .global::<AppSettings>()
             .settings
@@ -1138,12 +1277,13 @@ impl EditorView {
                 .timer(Duration::from_millis(delay))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.smart.auto_epoch == epoch && this.smart.completion.is_none() {
-                    if this.smart.on {
-                        cx.emit(EditorEvent::Completion { explicit: false });
-                    } else {
-                        this.show_snippet_completions(false, cx);
-                    }
+                if this.smart.completion.is_some() {
+                    return;
+                }
+                if this.smart.on {
+                    cx.emit(EditorEvent::Completion { explicit: false });
+                } else {
+                    this.show_snippet_completions(false, cx);
                 }
             });
         }));
@@ -1153,30 +1293,27 @@ impl EditorView {
     /// popup still waiting (Fleet's: Ctrl+Z on the typed prefix took it and
     /// the popup, `fixes/c4041.png`).
     pub(super) fn smart_after_history(&mut self) {
+        self.hide_problem_hover();
+        self.smart.dismiss_quick_fixes();
         self.smart.completion = None;
-        self.smart.auto_epoch += 1;
+        self.smart.cancel_auto_completion();
     }
 
     pub(super) fn smart_after_edit(&mut self, cx: &mut Context<Self>) {
+        self.smart.cancel_auto_completion();
+        self.hide_problem_hover();
         self.smart.hover = None;
-        self.smart.quick_fixes = None;
+        self.smart.dismiss_quick_fixes();
         // M9: the expansion was of the text before the edit.
         self.macro_expansion = None;
         if self.smart.completion.is_some() {
             self.refilter_completions(cx);
-            let gone = self
+            if self
                 .smart
                 .completion
                 .as_ref()
-                .is_some_and(|p| p.filtered.is_empty() && !p.is_incomplete);
-            let incomplete = self
-                .smart
-                .completion
-                .as_ref()
-                .is_some_and(|p| p.is_incomplete);
-            if gone {
-                self.smart.completion = None;
-            } else if incomplete {
+                .is_some_and(|p| p.is_incomplete)
+            {
                 cx.emit(EditorEvent::Completion { explicit: false });
             }
         }
@@ -1186,7 +1323,9 @@ impl EditorView {
     }
 
     pub(super) fn smart_after_move(&mut self, cx: &mut Context<Self>) {
-        self.smart.quick_fixes = None;
+        self.smart.cancel_auto_completion();
+        self.hide_problem_hover();
+        self.smart.dismiss_quick_fixes();
         if self.smart.hover.as_ref().is_some_and(|h| !h.from_mouse) {
             self.smart.hover = None;
         }
@@ -1284,6 +1423,7 @@ impl EditorView {
         if popup.docs_shown {
             self.request_docs(cx);
         }
+        self.smart.clear_empty_completion();
     }
 
     fn request_docs(&mut self, cx: &mut Context<Self>) {
@@ -1354,7 +1494,7 @@ impl EditorView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.smart.pointer_epoch == epoch
-                    && this.smart.completion.is_none()
+                    && this.smart.selected_completion().is_none()
                     && this.smart.quick_fixes.is_none()
                 {
                     cx.emit(EditorEvent::Hover {
@@ -1364,39 +1504,6 @@ impl EditorView {
                 }
             });
         }));
-    }
-
-    /// The char under a window position, from the row and a monospace
-    /// column (an estimate on a wrapped row), `None` outside the text.
-    pub(super) fn offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
-        let bounds = self.last_bounds;
-        if !bounds.contains(&position) {
-            return None;
-        }
-        let y = position.y - bounds.origin.y + self.scroll_y;
-        let d = self.map.row_at(y);
-        if self.map.is_gap(d) {
-            return None;
-        }
-        let (row, seg) = self.map.at(d);
-        if seg > 0 {
-            return None;
-        }
-        let x = position.x - bounds.origin.x - self.text_offset() - px(self.tm.gutter_width)
-            + self.scroll_x;
-        if x < px(0.) {
-            return None;
-        }
-        let col = self.column_under(row, x)?;
-        let doc = self.document.read(cx);
-        if row >= doc.buffer.line_count() {
-            return None;
-        }
-        let line_len = doc.buffer.line(row).chars().count();
-        if col >= line_len {
-            return None;
-        }
-        Some(doc.buffer.line_to_char(row) + col)
     }
 
     /// The status bar's symbol crumb (`editor.showNavBar`): Fleet appends
@@ -1469,31 +1576,15 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        // M10: a snippet's choices use the completion popup with no server.
-        if !self.smart.on && self.smart.completion.is_none() {
+        // Spelling fixes and snippet choices work without a language server.
+        if !self.smart.on && self.smart.completion.is_none() && !self.quick_fixes_open() {
             return out;
         }
-        // The expanded problem's fixes are fetched once per problem, and
-        // again when the problem at its index is another one; M10: the
-        // hovered problem's too, for its card's links.
-        let expanded = self.expanded_problem(cx);
-        let problems = self.problems(cx);
-        let mut wanted: Vec<FixKey> = expanded
-            .and_then(|ix| FixKey::of(&problems, ix))
-            .into_iter()
-            .collect();
-        if self.problem_tooltip_shown {
-            if let Some(key) = self
-                .problem_hovered
-                .and_then(|ix| FixKey::of(&problems, ix))
-            {
-                if !wanted.contains(&key) {
-                    wanted.push(key);
-                }
-            }
-        }
         if self.smart.on {
-            for key in self.smart.fixes.want(wanted) {
+            let expanded = self.expanded_problem(cx);
+            let hovered = self.problem_hovered.filter(|_| self.problem_tooltip_shown);
+            let problems = self.problems(cx);
+            for key in self.smart.sync_fixes(&problems, expanded, hovered) {
                 cx.emit(EditorEvent::ProblemFixes(key.index));
             }
         }
@@ -1502,12 +1593,7 @@ impl EditorView {
         let bounds = self.last_bounds;
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             let cell = crate::skin::Cell::current(cx);
-            if self
-                .smart
-                .completion
-                .as_ref()
-                .is_some_and(|p| !p.filtered.is_empty())
-            {
+            if self.smart.selected_completion().is_some() {
                 out.extend(self.render_completion_tui(&theme, m, bounds, cell, window, cx));
             }
             if self.smart.signature.is_some() {
@@ -1522,10 +1608,8 @@ impl EditorView {
             return out;
         }
         let lh = self.line_height();
-        if let Some(popup) = &self.smart.completion {
-            if !popup.filtered.is_empty() {
-                out.extend(self.render_completion(&theme, &m, bounds, lh, window, cx));
-            }
+        if self.smart.selected_completion().is_some() {
+            out.extend(self.render_completion(&theme, &m, bounds, window, cx));
         }
         if self.smart.signature.is_some() {
             out.extend(self.render_signature(&theme, &m, bounds, lh, window, cx));
@@ -1555,8 +1639,7 @@ impl EditorView {
             .left(at.x)
             .top(at.y)
             .occlude()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
             .rounded(px(m.popup_radius))
             .border_1()
@@ -1592,7 +1675,6 @@ impl EditorView {
         theme: &Theme,
         m: &Metrics,
         bounds: Bounds<Pixels>,
-        lh: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1600,27 +1682,32 @@ impl EditorView {
             let p = self.smart.completion.as_ref().expect("open");
             self.adjust_range(p.start..p.start, p.version, cx).start
         };
-        let anchor = self.char_bounds(start, true, window, cx);
+        self.sync_map(cx);
+        let caret = self.caret(cx);
+        let buffer = &self.document.read(cx).buffer;
+        let at = buffer.offset_to_point(caret);
+        if self.map.is_hidden(at.row) {
+            self.smart.completion = None;
+            return Vec::new();
+        }
+        let first = buffer.offset_to_point(start.min(buffer.len_chars()));
+        let same_row = self.map.display_row(first.row, first.column)
+            == self.map.display_row(at.row, at.column);
+        let anchor = self.char_bounds(if same_row { start } else { caret }, true, window, cx);
         let font_size = self.tm.font_size;
         let popup = self.smart.completion.as_mut().expect("open");
-        let max_rows = m.completion_max_rows as usize;
+        let Some(CompletionPage {
+            y,
+            height,
+            rows: max_rows,
+        }) = popup.page(anchor, bounds.size.height, m)
+        else {
+            self.smart.completion = None;
+            return Vec::new();
+        };
         let total = popup.filtered.len();
-        popup.scroll_top = completion_top(
-            popup.scroll_top,
-            (popup.followed != Some(popup.selected)).then_some(popup.selected),
-            total,
-            max_rows,
-        );
-        popup.followed = Some(popup.selected);
         let scroll_top = popup.scroll_top;
-        let shown = total.min(max_rows);
-        let height = px(shown as f32 * m.completion_row + 2. * m.completion_pad);
         let width = px(m.completion_width).min(bounds.size.width);
-        let gap = px(m.completion_gap_y);
-        let mut y = anchor.origin.y + lh + gap;
-        if y + height > bounds.size.height && anchor.origin.y - gap - height >= px(0.) {
-            y = anchor.origin.y - gap - height;
-        }
         // The labels line up with the completed word; the frame starts the
         // disc column before it.
         let mut x = (anchor.origin.x - px(m.completion_label_x))
@@ -1690,7 +1777,7 @@ impl EditorView {
                     .pr(px(m.completion_pad_right))
                     .rounded(px(m.popup_row_radius))
                     .cursor_pointer()
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .when(is_selected, |d| d.bg(theme.list_bg_focused))
                     .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
@@ -1716,7 +1803,7 @@ impl EditorView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .font_family(theme.ui_font.clone())
+                                    .font(theme.ui_font.clone())
                                     .text_size(px(m.completion_icon * 0.7))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_bright)
@@ -1781,7 +1868,7 @@ impl EditorView {
         });
         let editor = cx.entity();
         let source = crate::scrollbar::Source::Values {
-            extent: shown as f32 * row,
+            extent: max_rows as f32 * row,
             content: total as f32 * row,
             scroll: scroll_top as f32 * row,
             set: std::rc::Rc::new(move |scroll, _, cx| {
@@ -1914,7 +2001,7 @@ impl EditorView {
                         .into_any_element()
                 } else if line.code {
                     div()
-                        .font_family(theme.mono_font.clone())
+                        .font(gpui::font(theme.mono_font.clone()))
                         .line_height(px(m.smart_popup_line))
                         .whitespace_nowrap()
                         .child(SharedString::from(if line.text.is_empty() {
@@ -2004,7 +2091,7 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .px(px(m.smart_popup_pad_x))
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .whitespace_nowrap()
                     .text_color(if is_active {
@@ -2302,7 +2389,8 @@ impl EditorView {
                 div()
                     .line_height(px(m.smart_popup_line))
                     .when(line.code, |d| {
-                        d.font_family(theme.mono_font.clone()).whitespace_nowrap()
+                        d.font(gpui::font(theme.mono_font.clone()))
+                            .whitespace_nowrap()
                     })
                     .child(text)
                     // Laid out by now: its place is known to the pointer.
@@ -2734,7 +2822,7 @@ impl EditorView {
         let all_cols = crate::skin::Cell::fit(bounds.size.width, cell.w);
         let all_rows = crate::skin::Cell::fit(bounds.size.height, cell.h);
         let popup = self.smart.completion.as_mut().expect("open");
-        let max_rows = (m.completion_max_rows as usize).max(1);
+        let max_rows = COMPLETION_MAX_ROWS;
         let shown = popup.filtered.len().min(max_rows);
         let total = popup.filtered.len();
         // Whole rows: the selection is revealed when it moves, and the wheel
@@ -3137,6 +3225,19 @@ mod hover_card_tests {
     use super::*;
 
     #[test]
+    fn closing_popups_rejects_a_late_answer_for_the_hovered_word() {
+        let mut state = SmartState {
+            pointer_offset: Some(23),
+            ..Default::default()
+        };
+        let word = 21..26;
+        assert!(state.still_hovering(21, Some(&word)));
+        state.close_popups();
+        assert!(!state.still_hovering(21, Some(&word)));
+        assert!(!state.still_hovering(23, None));
+    }
+
+    #[test]
     fn a_card_is_moved_whole_or_by_an_edge_down_to_its_least() {
         let (moved, size) = ((10., 20.), (400., 300.));
         let drag = |grip, by| hover_dragged(grip, moved, size, by);
@@ -3357,6 +3458,59 @@ mod nav_chain_tests {
     }
 
     #[test]
+    fn all_fixes_keeps_the_action_when_its_hover_card_closes() {
+        use super::{FixKey, SmartState};
+        use crate::editor::quick_fixes::{FixAnchor, FixSource, QuickFixPopup};
+
+        let mut smart = SmartState::default();
+        let problems = [problem(3..7, "missing")];
+        let key = FixKey::of(&problems, 0).unwrap();
+        assert_eq!(
+            smart.sync_fixes(&problems, None, Some(0)),
+            std::slice::from_ref(&key)
+        );
+        smart.fixes.answer(
+            key,
+            vec!["Create".into()],
+            vec![fix(0, "Create")],
+            &problems,
+        );
+        smart.quick_fixes = QuickFixPopup::new(
+            None,
+            vec![("Create".into(), true)],
+            FixAnchor::Char(3),
+            FixSource::Problem(0),
+        );
+        assert!(smart.sync_fixes(&problems, None, None).is_empty());
+        assert!(smart.fixes.fix(0, 0, &problems).is_some());
+        assert!(smart.sync_fixes(&problems, Some(0), Some(0)).is_empty());
+        smart.sync_fixes(&[problem(3..7, "other")], None, None);
+        assert!(smart.quick_fixes.is_none());
+        assert!(smart.fixes.titles(0).is_none());
+    }
+
+    #[test]
+    fn confirming_a_fix_keeps_the_chosen_command_until_dispatch() {
+        use super::{EditorEvent, FixKey, ProblemFixes};
+        let problems = [problem(3..7, "missing")];
+        let key = FixKey::of(&problems, 0).unwrap();
+        let mut fixes = ProblemFixes::default();
+        fixes.want(vec![key.clone()]);
+        fixes.answer(
+            key,
+            vec!["Create".into()],
+            vec![fix(3, "Create")],
+            &problems,
+        );
+        assert!(fixes.selection(0, 0, &[problem(3..7, "moved")]).is_none());
+        let Some(EditorEvent::ApplyQuickFix(action)) = fixes.selection(0, 0, &problems) else {
+            panic!("no command");
+        };
+        fixes.want(Vec::new());
+        assert_eq!((action.server, title(&action)), (3, "Create"));
+    }
+
+    #[test]
     fn an_answer_arriving_after_the_problems_changed_is_dropped() {
         use super::{FixKey, ProblemFixes};
         let before = [problem(10..14, "unused")];
@@ -3454,8 +3608,140 @@ mod colour_item_tests {
 }
 
 #[cfg(test)]
-mod completion_scroll_tests {
-    use super::completion_top;
+mod completion_tests {
+    use super::*;
+
+    #[test]
+    fn automatic_snippets_need_a_word_in_code() {
+        let settings = weep_settings::Settings::parse("{}").unwrap();
+        for (src, code) in [
+            ("|", false),
+            ("// TODO: test|", false),
+            ("/// Задание test|", false),
+            ("/* test| */", false),
+            ("let msg = \"test|\";", false),
+            ("let url = \"https://\"; test|", true),
+            ("/* note */ test|", true),
+            ("test |", false),
+            ("test|", true),
+        ] {
+            let at = src.split_once('|').unwrap().0.chars().count();
+            let text = src.replace('|', "");
+            let mut doc = Document::new(Some("sample.rs".into()), &text, &settings);
+            let line = 0..text.len();
+            doc.spans_in(std::slice::from_ref(&line));
+            assert_eq!(auto_snippet(&doc, at), code, "{src}");
+        }
+    }
+
+    fn long_list() -> CompletionPopup {
+        CompletionPopup {
+            filtered: (0..20)
+                .map(|ix| Filtered {
+                    ix,
+                    score: 0,
+                    positions: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn cell_at(y: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(y)), size(px(10.), px(30.)))
+    }
+
+    #[test]
+    fn zoom_changes_the_row_height_but_not_the_row_limit() {
+        for zoom in [0.8, 1., 1.5, 2.] {
+            let page = long_list()
+                .page(cell_at(0.), px(1200.), &Metrics::at(zoom))
+                .unwrap();
+            assert_eq!(page.rows, 10);
+        }
+    }
+
+    #[test]
+    fn completion_fits_whole_rows_on_the_larger_side_of_a_short_pane() {
+        let m = Metrics::at(1.5);
+        for y in [100., 230.] {
+            let page = long_list().page(cell_at(y), px(360.), &m).unwrap();
+            assert_eq!(page.rows, 5);
+            assert!(page.y >= px(0.) && page.y + page.height <= px(360.));
+            assert!(page.y >= px(y + 30.) || page.y + page.height <= px(y));
+        }
+    }
+
+    #[test]
+    fn a_scrolled_away_anchor_or_no_space_for_a_row_dismisses_completion() {
+        for y in [-30., 360.] {
+            assert!(long_list()
+                .page(cell_at(y), px(360.), &Metrics::at(1.))
+                .is_none());
+        }
+        assert!(long_list()
+            .page(cell_at(0.), px(40.), &Metrics::at(1.))
+            .is_none());
+    }
+
+    #[test]
+    fn a_shorter_page_reveals_the_current_selection_once() {
+        let mut popup = long_list();
+        popup.selected = 9;
+        let m = Metrics::at(1.);
+        popup.page(cell_at(0.), px(600.), &m).unwrap();
+        assert_eq!(popup.scroll_top, 0);
+        let page = popup.page(cell_at(0.), px(140.), &m).unwrap();
+        assert_eq!(page.rows, 4);
+        assert_eq!(popup.scroll_top + page.rows, 10);
+        popup.scroll_top = 2;
+        popup.page(cell_at(0.), px(140.), &m).unwrap();
+        assert_eq!(popup.scroll_top, 2);
+    }
+
+    #[test]
+    fn page_keys_move_one_visible_page_and_only_arrows_wrap() {
+        let mut popup = long_list();
+        let m = Metrics::at(1.5);
+        popup.page(cell_at(100.), px(360.), &m).unwrap();
+        assert_eq!(popup.next_selection(Move::PageDown), Some(5));
+        popup.selected = 9;
+        assert_eq!(popup.next_selection(Move::PageUp), Some(4));
+        popup.selected = 0;
+        popup.page(cell_at(0.), px(90.), &m).unwrap();
+        assert_eq!(popup.next_selection(Move::PageUp), Some(0));
+        assert_eq!(popup.next_selection(Move::Up), Some(19));
+    }
+
+    #[test]
+    fn no_matching_completion_leaves_the_keys_to_the_editor() {
+        for is_incomplete in [false, true] {
+            let mut smart = SmartState {
+                completion: Some(CompletionPopup {
+                    candidates: vec![Candidate {
+                        item: CompletionItem::new_simple("function".into(), "fn".into()),
+                        server: None,
+                        replace: None,
+                        additional: Vec::new(),
+                    }],
+                    is_incomplete,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(!smart.any_popup());
+            smart.completion.as_mut().unwrap().filtered.push(Filtered {
+                ix: 0,
+                score: 1,
+                positions: vec![0],
+            });
+            assert!(smart.any_popup());
+            smart.completion.as_mut().unwrap().filtered.clear();
+            smart.clear_empty_completion();
+            assert!(!smart.any_popup());
+            assert_eq!(smart.completion.is_some(), is_incomplete);
+        }
+    }
 
     #[test]
     fn the_rows_follow_a_moved_selection_and_stay_where_they_were_scrolled() {

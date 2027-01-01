@@ -35,15 +35,8 @@ pub(super) struct HalfDrag {
     pub side: Side,
 }
 
-/// What is dragged: an editor's tab by its identity, or a panel's tab.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Dragged {
-    Tab(EntityId),
-    Tool(ToolTab),
-}
-
 pub(super) struct DragState {
-    what: Dragged,
+    what: RowTab,
     /// Where the button went down.
     press: Point<Pixels>,
     /// The pointer has gone the threshold: the drag shows.
@@ -54,7 +47,7 @@ pub(super) struct DragState {
     pointer: Point<Pixels>,
     /// The tab its row showed before the dragged one became active: the
     /// row shows it again while the dragged tab is out of the row.
-    previous: Option<Dragged>,
+    previous: Option<RowTab>,
     /// The closed panel this drag opened, and the band that asked for it.
     band: Option<(Side, Rect)>,
     ghost: Entity<TabGhost>,
@@ -162,7 +155,11 @@ fn covered_tab(
     let label = |bold: bool| {
         div()
             .whitespace_nowrap()
-            .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .font_weight(if bold {
+                FontWeight::SEMIBOLD
+            } else {
+                crate::theme::UI_LABEL_WEIGHT
+            })
             .shadow(vec![smudge(text.opacity(GHOST_FROST_INK), sigma, inset)])
             .child(tab.title.clone())
     };
@@ -267,10 +264,10 @@ impl Workspace {
         self.drag.as_ref().filter(|d| d.started)
     }
 
-    fn dragged_place(&self, what: Dragged) -> Option<Place> {
+    fn dragged_place(&self, what: RowTab) -> Option<Place> {
         match what {
-            Dragged::Tab(id) => self.tab_place(id).map(|(p, ix)| Place::Pane(p, ix)),
-            Dragged::Tool(tab) => Side::ALL.into_iter().find_map(|side| {
+            RowTab::Editor(id) => self.tab_place(id).map(|(p, ix)| Place::Pane(p, ix)),
+            RowTab::Tool(tab) => Side::ALL.into_iter().find_map(|side| {
                 let halves = self.panel(side).halves.iter().enumerate();
                 let mut places = halves.filter_map(|(h, half)| {
                     Some(Place::Half(
@@ -290,8 +287,8 @@ impl Workspace {
         let (dragged, gap) = match self.dragging() {
             Some(drag) => (
                 match drag.what {
-                    Dragged::Tab(id) => pane.tabs.iter().position(|t| t.id() == id),
-                    Dragged::Tool(_) => None,
+                    RowTab::Editor(id) => pane.tabs.iter().position(|t| t.id() == id),
+                    RowTab::Tool(_) => None,
                 },
                 match drag.target {
                     Some(Target::PaneRow { pane: id, index }) if id == pane.id => Some(index),
@@ -309,8 +306,8 @@ impl Workspace {
         let (dragged, gap) = match self.dragging() {
             Some(drag) => (
                 match drag.what {
-                    Dragged::Tool(tab) => half.tools.iter().position(|t| *t == tab),
-                    Dragged::Tab(_) => None,
+                    RowTab::Tool(tab) => half.tools.iter().position(|t| *t == tab),
+                    RowTab::Editor(_) => None,
                 },
                 match drag.target {
                     Some(Target::HalfRow {
@@ -386,8 +383,12 @@ impl Workspace {
     }
 
     /// The islands and their tab rows as last laid out.
-    fn drag_geometry(&self, cx: &App) -> (Vec<tiling::PaneGeometry>, Vec<tiling::HalfGeometry>) {
-        let m = cx.global::<Metrics>();
+    fn drag_geometry(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> (Vec<tiling::PaneGeometry>, Vec<tiling::HalfGeometry>) {
+        let m = Metrics::for_window(window, cx);
         let tui = (crate::skin::Skin::current(cx) == crate::skin::Skin::Tui)
             .then(|| crate::skin::Cell::current(cx));
         let show_tabs = Self::settings(cx).editor_show_tabs()
@@ -446,7 +447,7 @@ impl Workspace {
     /// until the pointer has gone Fleet's 6.
     pub(super) fn drag_pressed(
         &mut self,
-        what: Dragged,
+        what: RowTab,
         width: Option<Pixels>,
         at: Point<Pixels>,
         ghost: Entity<TabGhost>,
@@ -500,8 +501,8 @@ impl Workspace {
     }
 
     /// The tab rows as last laid out, each with the line its tabs lie on.
-    fn ghost_rows(&self, cx: &App) -> Vec<tiling::GhostRow> {
-        let (panes, halves) = self.drag_geometry(cx);
+    fn ghost_rows(&self, window: &Window, cx: &App) -> Vec<tiling::GhostRow> {
+        let (panes, halves) = self.drag_geometry(window, cx);
         let height = self.drag.as_ref().map_or(0., |d| f32::from(d.height));
         let row = |id, area: Rect, slots: &Slots| {
             let slots = slots.borrow();
@@ -548,7 +549,7 @@ impl Workspace {
                 let pane = &self.panes[self.pane_index(pane)?];
                 let tabs = pane.tabs.iter().enumerate();
                 let covered = tabs
-                    .filter(|(_, t)| what != Dragged::Tab(t.id()))
+                    .filter(|(_, t)| what != RowTab::Editor(t.id()))
                     .map(|(ix, t)| Covered {
                         title: t.title(cx).into(),
                         icon: t.icon(cx),
@@ -563,7 +564,7 @@ impl Workspace {
                 let half = halves.iter().find(|h| h.id == half)?;
                 let tools = half.tools.iter().enumerate();
                 let covered = tools
-                    .filter(|(_, t)| what != Dragged::Tool(**t))
+                    .filter(|(_, t)| what != RowTab::Tool(**t))
                     .map(|(ix, t)| Covered {
                         title: self.tool_tab_label(*t, cx),
                         icon: None,
@@ -580,12 +581,12 @@ impl Workspace {
     /// it, and follows the pointer freely off the rows (Fleet's: "its row
     /// is the tab's own until the pointer leaves it"); on a row it shows
     /// the row's tabs it covers through it.
-    fn place_ghost(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn place_ghost(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return;
         }
         let m = *cx.global::<Metrics>();
-        let rows = self.ghost_rows(cx);
+        let rows = self.ghost_rows(window, cx);
         let Some(drag) = self.dragging() else {
             return;
         };
@@ -642,20 +643,20 @@ impl Workspace {
             self.retarget_soon(window, cx);
         }
         self.drag_band(at, window, cx);
-        self.retarget(from, at, cx);
+        self.retarget(from, at, window, cx);
         self.show_dragged_row(None, cx);
-        self.place_ghost(at, cx);
+        self.place_ghost(at, window, cx);
         cx.notify();
     }
 
     /// The tab the dragged tab's row shows now, unless it is the dragged
     /// one itself.
-    fn shown_beside(&self, what: Dragged) -> Option<Dragged> {
+    fn shown_beside(&self, what: RowTab) -> Option<RowTab> {
         let shown = match self.dragged_place(what)? {
-            Place::Pane(p, _) => Dragged::Tab(self.panes[p].active_tab()?.id()),
+            Place::Pane(p, _) => RowTab::Editor(self.panes[p].active_tab()?.id()),
             Place::Half(side, h, _) => {
                 let half = &self.panel(side).halves[h];
-                Dragged::Tool(*half.tools.get(half.active)?)
+                RowTab::Tool(*half.tools.get(half.active)?)
             }
         };
         (shown != what).then_some(shown)
@@ -729,7 +730,7 @@ impl Workspace {
         }
     }
 
-    fn activate_dragged(&mut self, what: Dragged, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_dragged(&mut self, what: RowTab, window: &mut Window, cx: &mut Context<Self>) {
         match self.dragged_place(what) {
             Some(Place::Pane(p, ix)) => {
                 self.active_pane = p;
@@ -744,8 +745,14 @@ impl Workspace {
 
     /// The target under the pointer, come from `from`: in the row it was
     /// in the gap follows it (`tiling::follow`).
-    fn retarget(&mut self, from: Point<Pixels>, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let (panes, halves) = self.drag_geometry(cx);
+    fn retarget(
+        &mut self,
+        from: Point<Pixels>,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (panes, halves) = self.drag_geometry(window, cx);
         let entered = tiling::target(&panes, &halves, f32::from(at.x), f32::from(at.y));
         let entered = tiling::whole(entered, self.drag_alone());
         let strip = match entered {
@@ -770,10 +777,9 @@ impl Workspace {
         cx.on_next_frame(window, |_, window, cx| {
             cx.on_next_frame(window, |this, window, cx| {
                 if let Some(at) = this.dragging().map(|d| d.pointer) {
-                    let _ = window;
-                    this.retarget(at, at, cx);
+                    this.retarget(at, at, window, cx);
                     this.show_dragged_row(None, cx);
-                    this.place_ghost(at, cx);
+                    this.place_ghost(at, window, cx);
                     cx.notify();
                 }
             });
@@ -806,7 +812,7 @@ impl Workspace {
         let area = rect(self.editor_area.get());
         // Over a tab row the row wins: its ends lie in the left and right
         // bands, a low split's in the bottom one.
-        let (panes, halves) = self.drag_geometry(cx);
+        let (panes, halves) = self.drag_geometry(window, cx);
         let rows: Vec<Rect> = panes
             .iter()
             .map(|p| Rect::new(p.rect.x, p.rect.y, p.rect.w, p.row))
@@ -899,7 +905,7 @@ impl Workspace {
     pub(super) fn drag_released_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = window.mouse_position();
         let torn = self.dragging().and_then(|drag| {
-            let Dragged::Tab(id) = drag.what else {
+            let RowTab::Editor(id) = drag.what else {
                 return None;
             };
             let view = window.viewport_size();
@@ -1076,11 +1082,6 @@ impl Workspace {
         Some(TornTab { path, text, caret })
     }
 
-    /// The tabs of this window that show `document`.
-    fn tabs_showing(&self, document: &Entity<Document>, cx: &App) -> usize {
-        self.tabs_showing_except(document, &[], cx)
-    }
-
     /// The tabs of this window but `except` that show `document`.
     fn tabs_showing_except(
         &self,
@@ -1142,25 +1143,17 @@ impl Workspace {
     /// nothing (their unsaved text went with them). A window whose last
     /// tab left closes, as Fleet's does.
     fn tabs_torn_off(&mut self, ids: &[EntityId], cx: &mut Context<Self>) {
+        let mut moved = Vec::new();
         for &id in ids {
             let Some((p, ix)) = self.tab_place(id) else {
                 continue;
             };
-            let document = self.panes[p].tabs[ix]
-                .editor()
-                .map(|editor| editor.read(cx).document.clone());
-            self.remove_tab(p, ix, cx);
-            // Its unsaved text went with it: the document is not kept for it
-            // here, where auto save would write it under the new window's.
-            if let Some(document) = document.filter(|d| self.tabs_showing(d, cx) == 0) {
-                if self.documents.contains(&document) {
-                    self.documents.retain(|d| *d != document);
-                    if let Some(path) = document.read(cx).path.clone() {
-                        self.smart_document_closed(&path);
-                    }
-                }
+            if let Some(editor) = self.panes[p].tabs[ix].editor() {
+                moved.push(editor.read(cx).document.entity_id());
             }
+            self.remove_tab(p, ix, cx);
         }
+        self.prune_documents(&moved, cx);
         if tiling::torn_closes(self.every_tab().count()) {
             // As the close button: what else the window holds is asked about.
             self.close_window_command(cx);
@@ -1200,9 +1193,9 @@ impl Workspace {
 
     // ---- the drop ---------------------------------------------------------------
 
-    fn drop_on(
+    pub(super) fn drop_on(
         &mut self,
-        what: Dragged,
+        what: RowTab,
         target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1257,6 +1250,9 @@ impl Workspace {
         match from {
             Place::Pane(p, ix) => {
                 let pane = &mut self.panes[p];
+                if pane.active == Some(ix) {
+                    pane.find.update(cx, |bar, cx| bar.set_editor(None, cx));
+                }
                 let tab = pane.tabs.remove(ix);
                 pane.active = match pane.active {
                     _ if pane.tabs.is_empty() => None,
@@ -1275,6 +1271,9 @@ impl Workspace {
             Place::Half(side, h, ix) => {
                 let panel = self.panel_mut(side);
                 let half = &mut panel.halves[h];
+                if let Some(find) = half.find.as_ref().filter(|_| ix == half.active) {
+                    find.update(cx, |bar, cx| bar.set_editor(None, cx));
+                }
                 let tab = half.tools.remove(ix);
                 if half.active > ix || half.active >= half.tools.len() {
                     half.active = half.active.saturating_sub(1);
@@ -1329,10 +1328,7 @@ impl Workspace {
                 let instance = self.next_docked;
                 self.next_docked += 1;
                 self.docked.push((instance, tab));
-                ToolTab {
-                    tool: Tool::Docked,
-                    instance,
-                }
+                ToolTab::docked(instance)
             }
         }
     }
@@ -1397,7 +1393,7 @@ impl Workspace {
         let ix = tiling::insert_index(index, half.tools.len());
         half.tools.insert(ix, tool);
         half.active = ix;
-        self.focus_tool_tab(side, ix, window, cx);
+        self.focus_panel(side, window, cx);
     }
 
     /// A tool's tab back where it was (M13, a closed terminal reopened): in
@@ -1439,7 +1435,7 @@ impl Workspace {
         panel.active = ix;
         // A clicked tab cut off by the row's end comes into view.
         panel.halves[h].tab_revealed.take();
-        self.focus_tool_tab(side, ix, window, cx);
+        self.focus_panel(side, window, cx);
         cx.notify();
     }
 
@@ -1458,8 +1454,7 @@ impl Workspace {
         let had_focus = panel.halves[h].focus_handle.contains_focused(window, cx);
         panel.close_half(h);
         if had_focus {
-            let active = self.panel(side).active;
-            self.focus_tool_tab(side, active, window, cx);
+            self.focus_panel(side, window, cx);
         }
         cx.notify();
     }
@@ -1481,11 +1476,8 @@ impl Workspace {
     /// The panel tab of a docked editor tab, by the tab's identity.
     pub(super) fn docked_place(&self, id: EntityId) -> Option<(Side, usize, usize)> {
         let (instance, _) = self.docked.iter().find(|(_, tab)| tab.id() == id)?;
-        let tab = ToolTab {
-            tool: Tool::Docked,
-            instance: *instance,
-        };
-        match self.dragged_place(Dragged::Tool(tab))? {
+        let tab = ToolTab::docked(*instance);
+        match self.dragged_place(RowTab::Tool(tab))? {
             Place::Half(side, h, ix) => Some((side, h, ix)),
             Place::Pane(..) => None,
         }
@@ -1493,18 +1485,44 @@ impl Workspace {
 
     /// Shows a docked editor tab in its panel, with the keyboard focus.
     pub(super) fn reveal_docked(&mut self, id: EntityId, cx: &mut Context<Self>) -> bool {
+        self.show_docked(id, None, cx)
+    }
+
+    /// A preview keeps the arrows in the originating list.
+    pub(super) fn show_docked(
+        &mut self,
+        id: EntityId,
+        preview_from: Option<ToolTab>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.activate_docked(id, preview_from, cx) {
+            return false;
+        }
+        if preview_from.is_none() {
+            if let Some(tab) = self.every_tab().find(|tab| tab.id() == id) {
+                let handle = tab.focus_handle(cx);
+                self.focus_later(handle, cx);
+            }
+        }
+        true
+    }
+
+    pub(super) fn activate_docked(
+        &mut self,
+        id: EntityId,
+        from: Option<ToolTab>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some((side, h, ix)) = self.docked_place(id) else {
             return false;
         };
+        if !self.can_show_from(from, self.panel(side).halves[h].id) {
+            return false;
+        }
         let panel = self.panel_mut(side);
         panel.open = true;
         panel.current = h;
         panel.active = ix;
-        if let Some(tab) = self.every_tab().find(|tab| tab.id() == id) {
-            let handle = tab.focus_handle(cx);
-            self.focus_later(handle, cx);
-        }
-        self.chooser = None;
         self.save_layout();
         cx.notify();
         true
@@ -1523,10 +1541,10 @@ impl Workspace {
         if let Some(at) = self.docked.iter().position(|(i, _)| *i == tab.instance) {
             let (_, tab) = self.docked.remove(at);
             if let Some(path) = tab.path(cx) {
-                self.closed.extend(http::reopens(path));
+                self.closed.extend(http::reopens(path, None));
             }
         }
-        self.prune_documents(cx);
+        self.prune_documents(&[], cx);
         cx.notify();
         true
     }
@@ -1546,6 +1564,18 @@ impl Workspace {
     /// one, a docked editor tab holding it is the active tab, and the tools
     /// among the editor's tabs carry their current names.
     pub(super) fn sync_islands(&mut self, window: &Window, cx: &App) {
+        if let Some(p) = self
+            .panes
+            .iter()
+            .position(|pane| pane.focus_handle.contains_focused(window, cx))
+        {
+            self.active_pane = p;
+            self.docked_active = None;
+        } else if let Some(id) = self.docked_active {
+            if self.panel_showing(ToolTab::docked(id)).is_none() {
+                self.docked_active = None;
+            }
+        }
         for panel in &mut self.panels {
             let focused = panel
                 .halves
@@ -1553,14 +1583,15 @@ impl Workspace {
                 .position(|h| h.focus_handle.contains_focused(window, cx));
             if let Some(h) = focused {
                 panel.current = h;
+                let half = &panel.halves[h];
+                self.docked_active = half
+                    .tools
+                    .get(half.active)
+                    .filter(|t| t.tool == Tool::Docked && panel.open)
+                    .map(|t| t.instance);
             }
             panel.current = panel.current.min(panel.halves.len() - 1);
         }
-        self.docked_active = self
-            .docked
-            .iter()
-            .find(|(_, tab)| tab.focus_handle(cx).contains_focused(window, cx))
-            .map(|(id, _)| *id);
         let mut titles = Vec::new();
         for (p, pane) in self.panes.iter().enumerate() {
             for (ix, tab) in pane.tabs.iter().enumerate() {

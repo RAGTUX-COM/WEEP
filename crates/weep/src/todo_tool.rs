@@ -14,10 +14,8 @@
 //!   (`weep/todo/refresh`), when files are created, moved or deleted, and
 //!   when `weep.todo.patterns` changes; an open file edited or saved is
 //!   scanned again alone (`workspace/todo.rs`).
-//! - The rows are the Search tool's (`search_tool::ResultList`): a file row
-//!   with its count badge, a row per match with the match filled; the
-//!   counter over them is the Search tool's words. A click or Enter opens
-//!   the match, Shift in a split; a file row folds.
+//! - Navigation follows Search. Preview leaves focus on the list,
+//!   Enter opens the result and Shift+Enter splits the editor.
 //! - Nothing found: Fleet's empty tool with a Refresh button.
 //!
 //! The tui skin: a rule with the counter set in and `[Refresh]` at its right end,
@@ -26,43 +24,31 @@
 use crate::assets::icon;
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::rust_tools::ToolShell;
-use crate::search_tool::{fold_key, Overrides, ResultList};
+use crate::search_tool::{OpenMatch, OpenMode, Overrides, ResultList, Tree};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
-    canvas, div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable,
-    ScrollHandle, SharedString, Task, Window,
+    div, prelude::*, px, uniform_list, AnyElement, App, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, SharedString, Task, UniformListScrollHandle, Window,
 };
-use std::cell::Cell as Shared;
-use std::collections::{HashMap, HashSet};
-use std::ops::Range;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use weep_search::todo::{
-    comment_spans, put_file, scan, scan_file, CommentMarks, Comments, ScanOptions, TodoPatterns,
+    comment_spans, put_file, scan, CommentMarks, Comments, ScanOptions, TodoPatterns,
 };
-use weep_search::{counter, result_rows, FileMatches, ResultRow};
+use weep_search::{counter, FileMatches};
+use weep_text::Rope;
 
 /// How long an open file rests after an edit before it is scanned again
 /// (estimate, `docs/fleet-probe.md`, "M12: the TODO tool").
 const RESCAN_MS: u64 = 300;
 /// The tui skin's button on the heading's rule.
 const TUI_REFRESH: &str = "[Refresh]";
-
-#[derive(Clone, Debug)]
-pub enum TodoEvent {
-    /// Open the file at the match: `range` is the byte range inside the line.
-    OpenMatch {
-        path: PathBuf,
-        row: usize,
-        range: Range<usize>,
-        split: bool,
-    },
-}
 
 /// Where a file's TODOs count: in the comments of its syntax tree when
 /// WEEP has a grammar for it, else in those its language's comment marks
@@ -84,44 +70,57 @@ pub fn comments_of(path: &Path, text: &str) -> Comments {
 }
 
 /// The patterns and the walk's options the settings give for `root`.
-fn settings_for(root: &Path, cx: &App) -> (Result<TodoPatterns, String>, ScanOptions) {
+fn settings_for(root: &Path, cx: &App) -> (Option<Vec<String>>, ScanOptions) {
     let settings = crate::settings::for_root(cx, root);
-    let patterns = TodoPatterns::from_setting(settings.weep_todo_patterns().as_deref());
     let options = ScanOptions {
         exclude: settings.files_exclude(),
         search_big_files: settings.ff_search_in_big_unindexed_files(),
     };
-    (patterns, options)
+    (settings.weep_todo_patterns(), options)
+}
+
+fn mark_tasks<'a>(files: impl IntoIterator<Item = &'a mut FileMatches>, defaults: bool) {
+    if !defaults {
+        return;
+    }
+    for file in files {
+        for line in &mut file.lines {
+            for hit in &mut line.ranges {
+                if let Some(len) = line.text[hit.clone()].find(|c: char| !c.is_alphabetic()) {
+                    hit.end = hit.start + len;
+                }
+            }
+        }
+    }
 }
 
 pub struct TodoTool {
     shell: ToolShell,
     root: PathBuf,
     files: Vec<FileMatches>,
+    total: usize,
     /// The patterns of the last scan, for one file's rescan.
-    patterns: Option<TodoPatterns>,
+    patterns: Option<Arc<TodoPatterns>>,
+    options: Arc<ScanOptions>,
     /// `weep.todo.patterns` as last read, to notice a change.
     setting: Option<Vec<String>>,
     /// The first scan was asked for (the tool was drawn).
     started: bool,
-    /// A scan has landed: before that the tool shows no empty state.
-    scanned: bool,
-    scanning: bool,
+    /// Results from documents edited after a full scan took its snapshot.
+    during_scan: Option<HashMap<PathBuf, Option<FileMatches>>>,
     error: Option<String>,
     generation: u64,
     cancel: Arc<AtomicBool>,
     /// One file's rescan waiting for the edits to rest, by path.
     rescans: HashMap<PathBuf, Task<()>>,
-    collapsed: HashSet<PathBuf>,
-    selected: Option<ResultRow>,
+    tree: Tree,
     overrides: Overrides,
-    scroll: ScrollHandle,
-    width: Rc<Shared<f32>>,
+    scroll: UniformListScrollHandle,
     tui_scroll: RowScroll,
-    tui_reveal: Option<usize>,
+    reveal_row: Option<usize>,
 }
 
-impl EventEmitter<TodoEvent> for TodoTool {}
+impl EventEmitter<OpenMatch> for TodoTool {}
 
 impl Focusable for TodoTool {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -151,10 +150,12 @@ fn nothing(cx: &mut Context<TodoTool>) -> EmptyState {
 
 impl TodoTool {
     pub fn new(root: PathBuf, overrides: Overrides, cx: &mut Context<Self>) -> Self {
-        // A change of `weep.todo.patterns` scans again (once scanned).
         cx.observe_global::<crate::settings::AppSettings>(|this, cx| {
-            let setting = crate::settings::for_root(cx, &this.root).weep_todo_patterns();
-            if setting != this.setting && this.scanned {
+            if !this.started {
+                return;
+            }
+            let (setting, options) = settings_for(&this.root, cx);
+            if setting != this.setting || options != *this.options {
                 this.refresh(cx);
             }
         })
@@ -163,22 +164,21 @@ impl TodoTool {
             shell: ToolShell::new(cx),
             root,
             files: Vec::new(),
+            total: 0,
             patterns: None,
             setting: None,
             started: false,
-            scanned: false,
-            scanning: false,
+            during_scan: None,
+            options: Arc::default(),
             error: None,
             generation: 0,
             cancel: Arc::default(),
             rescans: HashMap::new(),
-            collapsed: HashSet::new(),
-            selected: None,
+            tree: Tree::default(),
             overrides,
-            scroll: ScrollHandle::new(),
-            width: Rc::default(),
+            scroll: UniformListScrollHandle::new(),
             tui_scroll: RowScroll::default(),
-            tui_reveal: None,
+            reveal_row: None,
         }
     }
 
@@ -186,9 +186,8 @@ impl TodoTool {
         &self.shell
     }
 
-    /// Whether a scan has run (the tool follows edits only then).
-    pub fn is_scanned(&self) -> bool {
-        self.scanned
+    pub fn started(&self) -> bool {
+        self.started
     }
 
     /// Scans the whole workspace again; one still running is cancelled.
@@ -199,49 +198,59 @@ impl TodoTool {
         self.rescans.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
-        self.setting = crate::settings::for_root(cx, &self.root).weep_todo_patterns();
-        let (patterns, options) = settings_for(&self.root, cx);
-        let patterns = match patterns {
-            Ok(p) => p,
+        let (setting, options) = settings_for(&self.root, cx);
+        self.setting = setting;
+        let options = Arc::new(options);
+        self.options = options.clone();
+        let patterns = match TodoPatterns::from_setting(self.setting.as_deref()) {
+            Ok(p) => Arc::new(p),
             Err(message) => {
                 self.error = Some(message);
                 self.files.clear();
+                self.total = 0;
                 self.patterns = None;
-                self.scanning = false;
-                self.scanned = true;
-                self.selected = None;
+                self.during_scan = None;
+                self.tree.rows.clear();
+                self.reveal_row = None;
                 cx.notify();
                 return;
             }
         };
         self.error = None;
         self.patterns = Some(patterns.clone());
-        self.scanning = true;
+        self.during_scan = Some(HashMap::new());
         let root = self.root.clone();
         let overrides = (self.overrides)(cx);
         let generation = self.generation;
+        let defaults = self.setting.is_none();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
-                    scan(
+                    let mut files = scan(
                         &root,
                         &patterns,
                         &options,
-                        &overrides,
+                        &|path| overrides.get(path).map(ToString::to_string),
                         &comments_of,
                         &|| cancel.load(Ordering::Relaxed),
-                    )
+                    )?;
+                    mark_tasks(&mut files, defaults);
+                    Some(files)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let Some(files) = found else { return };
+                let Some(mut files) = found else { return };
                 if this.generation != generation {
                     return;
                 }
+                let location = this.tree.location(&this.files);
+                if let Some(changes) = this.during_scan.take() {
+                    for (path, found) in changes {
+                        put_file(&mut files, &path, found);
+                    }
+                }
                 this.files = files;
-                this.scanning = false;
-                this.scanned = true;
-                this.keep_selection();
+                this.rebuild(location);
                 cx.notify();
             });
         })
@@ -251,109 +260,98 @@ impl TodoTool {
 
     /// An open file was edited or saved: it alone is scanned again once
     /// its edits rest, with `text` (its document's).
-    pub fn file_changed(&mut self, path: PathBuf, text: String, cx: &mut Context<Self>) {
-        if !self.scanned || !path.starts_with(&self.root) {
+    pub fn file_changed(&mut self, path: PathBuf, text: Rope, cx: &mut Context<Self>) {
+        if !path.starts_with(&self.root) {
             return;
         }
         let Some(patterns) = self.patterns.clone() else {
             return;
         };
         let generation = self.generation;
+        let defaults = self.setting.is_none();
         let key = path.clone();
+        let root = self.root.clone();
+        let options = self.options.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(RESCAN_MS))
                 .await;
             let scanned = path.clone();
             let found = cx
-                .background_spawn(async move { scan_file(&patterns, &path, &text, &comments_of) })
+                .background_spawn(async move {
+                    let mut file = options.scan_open(
+                        &root,
+                        &patterns,
+                        &path,
+                        || text.to_string(),
+                        &comments_of,
+                    );
+                    mark_tasks(&mut file, defaults);
+                    file
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.rescans.remove(&scanned);
-                // A whole scan since reads the file itself.
                 if this.generation != generation {
                     return;
                 }
+                this.rescans.remove(&scanned);
+                if let Some(changes) = &mut this.during_scan {
+                    changes.insert(scanned, found);
+                    return;
+                }
+                let location = this.tree.location(&this.files);
                 put_file(&mut this.files, &scanned, found);
-                this.keep_selection();
+                this.rebuild(location);
                 cx.notify();
             });
         });
         self.rescans.insert(key, task);
     }
 
-    fn rows(&self) -> Vec<ResultRow> {
-        result_rows(&self.files, &self.root, false, &|p| {
-            self.collapsed.contains(p)
-        })
+    fn rebuild(&mut self, location: Option<crate::search_tool::Location>) {
+        self.total = self.files.iter().map(FileMatches::count).sum();
+        self.tree.rebuild(&self.files, &self.root, location);
     }
 
-    /// The selection stays on its row when the list still has it, else
-    /// goes to the first.
-    fn keep_selection(&mut self) {
-        let rows = self.rows();
-        if !self.selected.as_ref().is_some_and(|s| rows.contains(s)) {
-            self.selected = rows.first().cloned();
-        }
-    }
-
-    fn total(&self) -> usize {
-        self.files.iter().map(FileMatches::count).sum()
-    }
-
-    fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let rows = self.rows();
-        let Some(row) = rows.get(ix) else {
-            return;
-        };
-        self.selected = Some(row.clone());
-        self.scroll.scroll_to_item(ix);
-        self.tui_reveal = Some(ix);
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        self.reveal_row = self.tree.cursor();
         cx.notify();
     }
 
-    fn activate(&mut self, row: ResultRow, split: bool, cx: &mut Context<Self>) {
-        self.selected = Some(row);
-        self.open_selected(split, cx);
-    }
-
-    /// A match opens; a file row folds or unfolds.
-    fn open_selected(&mut self, split: bool, cx: &mut Context<Self>) {
-        let Some(row) = self.selected.clone() else {
-            return;
-        };
-        if let ResultRow::Match {
-            file, line, range, ..
-        } = row
-        {
-            let file = &self.files[file];
-            let line = &file.lines[line];
-            cx.emit(TodoEvent::OpenMatch {
-                path: file.path.clone(),
-                row: line.row,
-                range: line.ranges.get(range).cloned().unwrap_or(0..0),
-                split,
-            });
-        } else if let Some(key) = fold_key(&self.files, &row) {
-            if !self.collapsed.remove(&key) {
-                self.collapsed.insert(key);
-            }
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        self.reveal(cx);
+        if let Some(target) = self.tree.target(&self.files, OpenMode::Preview) {
+            cx.emit(target);
         }
-        cx.notify();
     }
 
-    fn result_list(&self, focused: bool, cx: &Context<Self>) -> ResultList<'_> {
-        let entity = cx.entity();
+    fn activate(&mut self, mode: OpenMode, cx: &mut Context<Self>) {
+        if let Some(target) = self.tree.activate(&self.files, &self.root, mode) {
+            cx.emit(target);
+        }
+        self.reveal(cx);
+    }
+
+    fn result_list(&self, focused: bool, entity: Entity<Self>) -> ResultList<'_> {
         ResultList {
             id: "todo-row",
             root: &self.root,
             files: &self.files,
-            collapsed: &self.collapsed,
-            selected: self.selected.as_ref(),
+            short_folders: &[],
+            collapsed: &self.tree.collapsed,
+            selected: self.tree.selected(),
+            occurrence: 0,
+            tab_size: weep_text::TAB_WIDTH,
             focused,
-            width: self.width.get(),
-            on_click: Rc::new(move |row, split, cx| {
-                entity.update(cx, |this, cx| this.activate(row, split, cx))
+            on_click: Rc::new(move |row, _, event, window, cx| {
+                entity.update(cx, |this, cx| {
+                    let Some(ix) = this.tree.rows.iter().position(|r| *r == row) else {
+                        return;
+                    };
+                    this.tree.select(ix);
+                    this.shell.focus_handle().focus(window, cx);
+                    this.activate(OpenMode::click(event), cx);
+                })
             }),
         }
     }
@@ -364,11 +362,11 @@ impl TodoTool {
         if let Some(err) = &self.error {
             return (err.clone().into(), theme.text_dangerous);
         }
-        if !self.scanned {
-            return ("".into(), theme.line_number);
+        if self.during_scan.is_some() {
+            return ("Scanning…".into(), theme.line_number);
         }
         (
-            counter(self.total(), self.files.len()).into(),
+            counter(self.total, self.files.len()).into(),
             theme.line_number,
         )
     }
@@ -376,21 +374,40 @@ impl TodoTool {
 
 impl crate::list::ListKeys for TodoTool {
     fn list_len(&mut self, _: &mut Context<Self>) -> usize {
-        self.rows().len()
+        self.tree.rows.len()
     }
     fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
-        let selected = self.selected.as_ref()?;
-        self.rows().iter().position(|r| r == selected)
+        self.tree.cursor()
+    }
+    fn list_page(&self, window: &Window, cx: &App) -> usize {
+        if Skin::current(cx) == Skin::Tui {
+            return self.shell.tui_grid().1.saturating_sub(1).max(1);
+        }
+        crate::list::page_rows(
+            self.scroll.0.borrow().base_handle.bounds().size.height,
+            Metrics::for_search(window, cx).search_result_row,
+        )
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_row(ix, cx);
+        self.tree.select(ix);
+        self.preview(cx);
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.tree.branch(&self.files, &self.root, false);
+        self.reveal(cx);
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.tree.branch(&self.files, &self.root, true);
+        self.preview(cx);
     }
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_selected(false, cx);
+        self.activate(OpenMode::Open, cx);
     }
-    /// Shift+Enter: the match in a split to the right, as a Shift+click.
     fn list_alternative_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_selected(true, cx);
+        self.activate(OpenMode::Split, cx);
+    }
+    fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.activate(OpenMode::Preview, cx);
     }
 }
 
@@ -401,10 +418,11 @@ impl Render for TodoTool {
             self.refresh(cx);
         }
         let root = crate::list::keys(self.shell.list_root("TodoTool", cx), cx);
-        let empty = self.scanned && !self.scanning && self.error.is_none() && self.files.is_empty();
+        let empty = self.during_scan.is_none() && self.error.is_none() && self.files.is_empty();
         if empty {
-            let state = self.shell.empty(nothing(cx), cx);
-            return root.child(state);
+            return self
+                .shell
+                .empty_actions(root, nothing(cx), Vec::new(), window, cx);
         }
         let body = if Skin::current(cx) == Skin::Tui {
             self.render_tui(window, cx)
@@ -420,7 +438,7 @@ impl TodoTool {
     /// where its sliders button is.
     fn render_fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_search(window, cx);
         let (counter, counter_color) = self.counter(&theme);
         let refresh = div()
             .id("todo-refresh")
@@ -439,6 +457,10 @@ impl TodoTool {
                 m.icon_size,
                 theme.icon_primary,
             ));
+        let compact = (self.error.is_none() && self.during_scan.is_none()).then(|| {
+            let noun = if self.total == 1 { "result" } else { "results" };
+            SharedString::from(format!("{} {noun}", self.total))
+        });
         let counter_row = div()
             .mt(px(m.search_counter_top))
             .h(px(m.search_counter_row))
@@ -449,26 +471,37 @@ impl TodoTool {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .id("todo-count")
+                    .mr(px(m.panel_pad_x))
                     .text_color(counter_color)
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(counter),
+                    .tooltip(Tooltip::text(counter.clone()))
+                    .child(crate::label::fitted(counter).compact(compact)),
             )
             .child(refresh);
-        let list = self.result_list(self.shell.focus_handle().is_focused(window), cx);
-        let rows: Vec<_> = self
-            .rows()
-            .into_iter()
-            .enumerate()
-            .map(|(ix, row)| list.row(ix, &row, &theme, &m))
-            .collect();
-        let width = self.width.clone();
+        let focused = self.shell.focus_handle().is_focused(window);
+        let entity = cx.entity();
+        let base = self.scroll.0.borrow().base_handle.clone();
+        if let Some(row) = self.reveal_row.take() {
+            self.scroll
+                .scroll_to_item(row, gpui::ScrollStrategy::Nearest);
+        }
+        let row_theme = theme.clone();
+        let list = uniform_list("todo-results", self.tree.rows.len(), move |range, _, cx| {
+            let this = entity.read(cx);
+            let list = this.result_list(focused, entity.clone());
+            range
+                .map(|ix| list.task_row(ix, &this.tree.rows[ix], &row_theme, &m))
+                .collect()
+        })
+        .track_scroll(&self.scroll)
+        .size_full();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(
                 div()
                     .flex_shrink_0()
@@ -478,31 +511,24 @@ impl TodoTool {
             )
             .child(
                 div()
-                    .id("todo-results")
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .mt(px(m.search_results_top))
                     .px(px(m.panel_pad_x))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .flex()
-                    .flex_col()
-                    // The rows first: `scroll_to_item` counts children, so row
-                    // `ix` must be child `ix` (the width probe after them).
-                    .children(rows)
-                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| width.set(f32::from(bounds.size.width)),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(0.)),
-                    ),
+                    .overflow_hidden()
+                    .line_height(theme.search_line_height(window))
+                    .when(!self.tree.rows.is_empty(), |d| {
+                        d.child(list)
+                            .child(crate::scrollbar::top_fade(&base, &theme, &m))
+                            .child(crate::scrollbar::scrollbar(
+                                "todo-scrollbar",
+                                &base,
+                                m.scrollbar_thumb,
+                                &theme,
+                                &m,
+                            ))
+                    }),
             )
             .into_any_element()
     }
@@ -544,14 +570,14 @@ impl TodoTool {
             m,
         )
         .child(refresh);
-        let all_rows = self.rows();
+        let all_rows = &self.tree.rows;
         let total = all_rows.len();
         let visible = if fit == 0 {
             total
         } else {
             fit.saturating_sub(1).max(1)
         };
-        let reveal = self.tui_reveal.take();
+        let reveal = self.reveal_row.take();
         crate::file_tree::reveal_rows(&mut self.tui_scroll, reveal, total, visible);
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
@@ -566,7 +592,7 @@ impl TodoTool {
                     })
                 })
         };
-        let list = self.result_list(self.shell.focus_handle().is_focused(window), cx);
+        let list = self.result_list(self.shell.focus_handle().is_focused(window), cx.entity());
         let rows: Vec<AnyElement> = all_rows
             .iter()
             .enumerate()
@@ -609,6 +635,25 @@ impl TodoTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_markers_open_at_the_label_and_custom_patterns_keep_their_range() {
+        let path = Path::new("x.rs");
+        let text = "/* Январь: FiXmE — include the store. */ let n = 1; // Todo: count\n";
+        let selected = |patterns, defaults| {
+            let mut file =
+                weep_search::todo::scan_file(&patterns, path, text, &comments_of).unwrap();
+            mark_tasks([&mut file], defaults);
+            let line = &file.lines[0];
+            line.ranges
+                .iter()
+                .map(|r| line.text[r.clone()].to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(TodoPatterns::default(), true), ["FiXmE", "Todo"]);
+        let numbered = TodoPatterns::new(&["Todo: count".into()]).unwrap();
+        assert_eq!(selected(numbered, false), ["Todo: count"]);
+    }
 
     fn kept(path: &str, text: &str) -> Vec<String> {
         let patterns = TodoPatterns::default();

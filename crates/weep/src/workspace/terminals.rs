@@ -12,24 +12,20 @@ use crate::menu::MenuEntry;
 use crate::terminal::{TerminalEvent, TerminalView};
 use weep_terminal::Profile;
 
-impl Workspace {
-    /// The profiles on offer: `terminal.profiles`, then the shells found on
-    /// this machine that the setting did not already name.
-    pub(super) fn terminal_profiles(cx: &App) -> Vec<Profile> {
-        let settings = Self::settings(cx);
-        let mut profiles = Profile::from_setting(settings.terminal_profiles());
-        for found in Profile::discover() {
-            if !profiles.iter().any(|p| p.name == found.name) {
-                profiles.push(found);
-            }
-        }
-        profiles
-    }
+fn terminal_for_jump<'a>(rows: impl IntoIterator<Item = (&'a [ToolTab], usize)>) -> Option<usize> {
+    rows.into_iter().find_map(|(tabs, active)| {
+        tabs.get(active)
+            .and_then(ToolTab::terminal_id)
+            .or_else(|| tabs.iter().rev().find_map(ToolTab::terminal_id))
+    })
+}
 
-    /// `terminal.profile.default` among the profiles, else the first.
+impl Workspace {
     pub(super) fn default_terminal_profile(cx: &App) -> Option<Profile> {
-        let profiles = Self::terminal_profiles(cx);
-        Profile::default_of(Self::settings(cx).terminal_profile_default(), &profiles).cloned()
+        crate::terminal::profiles::entries(Self::settings(cx), &Profile::discover())
+            .into_iter()
+            .find(|entry| entry.selected)
+            .map(|entry| entry.profile)
     }
 
     pub(super) fn terminal_view(&self, id: usize) -> Option<&Entity<TerminalView>> {
@@ -56,9 +52,10 @@ impl Workspace {
                 .unwrap_or_else(|| Tool::Run.label().into()),
             // M10: Fleet's Search tab takes the query for its title.
             Tool::Search => self
-                .search_tool
-                .read(cx)
-                .tab_title(cx)
+                .searches
+                .get(&tab.instance)
+                .and_then(|view| view.read(cx).tab_title(cx))
+                .map(|s| s.to_owned().into())
                 .unwrap_or_else(|| Tool::Search.label().into()),
             // An editor tab dropped on a panel: the file's name.
             Tool::Docked => self
@@ -76,7 +73,7 @@ impl Workspace {
         Some(match tab.tool {
             Tool::Files => self.file_tree.read(cx).focus_handle(cx),
             // M10: the Search tool's field, as Fleet's on opening.
-            Tool::Search => self.search_tool.read(cx).query.read(cx).focus_handle(cx),
+            Tool::Search => self.searches.get(&tab.instance)?.read(cx).focus_handle(cx),
             Tool::Terminal => self.terminal_view(tab.instance)?.read(cx).focus_handle(cx),
             Tool::Run => self.run_view(tab.instance)?.read(cx).focus_handle(cx),
             // M8: the debugger tools take the keys themselves.
@@ -113,20 +110,17 @@ impl Workspace {
         })
     }
 
-    /// Gives a panel tab the focus: the tree, the terminal, or the island.
-    pub(super) fn focus_tool_tab(
-        &mut self,
-        side: Side,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(tab) = self.panel(side).tools.get(ix).copied() else {
-            return;
-        };
-        match self.tool_focus(tab, cx) {
-            Some(handle) => handle.focus(window, cx),
-            None => self.panel(side).focus_handle.focus(window, cx),
+    pub(super) fn focus_panel(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_revision(cx);
+        self.panel_focus(self.panel(side), cx).focus(window, cx);
+    }
+
+    pub(super) fn panel_focus(&self, half: &Half, cx: &App) -> FocusHandle {
+        match half.tools.get(half.active) {
+            Some(tab) => self
+                .tool_focus(*tab, cx)
+                .unwrap_or_else(|| half.focus_handle.clone()),
+            None => half.button_focus.clone(),
         }
     }
 
@@ -140,6 +134,9 @@ impl Workspace {
         }
         if tab.tool == Tool::Run {
             self.drop_run(tab.instance, cx);
+        }
+        if tab.extra_search() {
+            self.searches.remove(&tab.instance);
         }
         // The Python pack: a console's process goes with its tab (F#
         // Interactive's too).
@@ -161,6 +158,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_terminal_in(Side::Bottom, profile, focus, window, cx);
+    }
+
+    pub(super) fn new_terminal_in(
+        &mut self,
+        side: Side,
+        profile: Option<Profile>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = profile.or_else(|| Self::default_terminal_profile(cx)) else {
             self.notify_error(
                 "No shell found",
@@ -170,14 +178,13 @@ impl Workspace {
             return;
         };
         let id = self.open_shell(profile, self.root.clone(), window, cx);
-        let panel = self.panel_mut(Side::Bottom);
+        let panel = self.panel_mut(side);
         panel.tools.push(ToolTab {
             tool: Tool::Terminal,
             instance: id,
         });
         panel.active = panel.tools.len() - 1;
         panel.open = true;
-        self.chooser = None;
         if focus {
             if let Some(view) = self.terminal_view(id) {
                 let handle = view.read(cx).focus_handle(cx);
@@ -352,18 +359,15 @@ impl Workspace {
         match target {
             Target::Url(url) => cx.open_url(&url),
             Target::File { path, position } => {
-                self.open_path(path.clone(), true, cx);
-                // A big file asks first: no editor of it yet, no caret to move.
-                let editor = self
-                    .active_editor()
-                    .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-                    .cloned();
-                if let (Some(editor), Some((line, column))) = (editor, position) {
+                let Some(editor) = self.show_path(&path, true, None, cx) else {
+                    return;
+                };
+                if let Some((line, column)) = position {
                     editor.update(cx, |e, cx| {
                         e.goto(line.saturating_sub(1), column.saturating_sub(1), cx)
                     });
                 }
-                self.focus_active_editor(cx);
+                self.focus_later(editor.read(cx).focus_handle(cx), cx);
             }
         }
     }
@@ -440,8 +444,13 @@ impl Workspace {
         let this = |t: &ToolTab| t.tool == Tool::Terminal && t.instance == id;
         // Among the editor's tabs: the tab closes there.
         if let Some((p, ix)) = self.hosted_tool(this) {
+            let focused = self.panes[p].tabs[ix]
+                .focus_handle(cx)
+                .contains_focused(window, cx);
             self.remove_tab(p, ix, cx);
-            self.focus_editor_now(window, cx);
+            if focused {
+                self.focus_editor_now(window, cx);
+            }
             self.after_activate(cx);
             return;
         }
@@ -478,8 +487,7 @@ impl Workspace {
         self.remove_tool_tab(side, ix, window, cx);
     }
 
-    /// Removes a panel tab, asking nothing of a terminal. The next tab
-    /// takes its place, and the editor the focus if the tab had it.
+    /// Removes a panel tab, asking nothing of a terminal.
     fn remove_tool_tab(
         &mut self,
         side: Side,
@@ -506,19 +514,19 @@ impl Workspace {
         }
         let tab = panel.tools.remove(ix);
         let place = TabPlace::Half(side, panel.id, ix);
-        if panel.active >= panel.tools.len() {
-            panel.active = panel.tools.len().saturating_sub(1);
-        } else if panel.active > ix {
-            panel.active -= 1;
-        }
+        let previous_search = tab.extra_search()
+            && panel.active == ix
+            && panel.tools[..ix]
+                .last()
+                .is_some_and(|t| t.tool == Tool::Search);
+        panel.active = if previous_search {
+            ix - 1
+        } else {
+            active_after_removal(panel.active, ix, panel.tools.len())
+        };
         self.tool_tab_gone(tab, place, cx);
         if had_focus {
-            if self.panel(side).tools.is_empty() {
-                self.focus_editor_now(window, cx);
-            } else {
-                let active = self.panel(side).active;
-                self.focus_tool_tab(side, active, window, cx);
-            }
+            self.focus_panel(side, window, cx);
         }
         self.save_layout();
         cx.notify();
@@ -532,34 +540,18 @@ impl Workspace {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let Some(&tab) = self.panel(side).tools.get(ix) else {
+            return;
+        };
         let entity = cx.entity();
         let entries = vec![MenuEntry::custom("Close", move |window, cx| {
-            entity.update(cx, |this, cx| this.close_tool_tab(side, ix, window, cx));
+            entity.update(cx, |this, cx| {
+                if let Some(ix) = this.panel_mut(side).seek(|t| *t == tab) {
+                    this.close_tool_tab(side, ix, window, cx);
+                }
+            });
         })];
         self.open_menu(entries, position, None, cx);
-    }
-
-    /// `close-tab` while a terminal has the focus closes that terminal.
-    pub(super) fn close_focused_terminal(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        for side in Side::ALL {
-            let panel = self.panel(side);
-            // The half holding the focus is the current one (`sync_islands`).
-            if !panel.open || !panel.focus_handle.contains_focused(window, cx) {
-                continue;
-            }
-            if let Some(tab) = panel.tools.get(panel.active).copied() {
-                if matches!(tab.tool, Tool::Terminal | Tool::Run) {
-                    let ix = panel.active;
-                    self.close_tool_tab(side, ix, window, cx);
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     /// `terminal/new-tool`: a new shell with the default profile.
@@ -580,61 +572,47 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A terminal in the bottom panel's other half counts too.
+        let bottom = self.panel(Side::Bottom);
         let terminal = |t: &ToolTab| t.tool == Tool::Terminal;
-        if !self.panel(Side::Bottom).tools.iter().any(terminal) {
-            self.panel_mut(Side::Bottom).seek(terminal);
-        }
-        // None in the bottom panel, one dragged among the editor's tabs:
-        // that one is shown (not a new shell).
-        if !self.panel(Side::Bottom).tools.iter().any(terminal) {
+        if !bottom.all_tools().any(terminal) {
             if let Some((p, ix)) = self.hosted_tool(terminal) {
-                self.chooser = None;
                 self.activate_tab(p, ix, window, cx);
                 return;
             }
         }
-        let panel = self.panel(Side::Bottom);
-        let ix = panel
-            .tools
-            .get(panel.active)
-            .filter(|t| t.tool == Tool::Terminal)
-            .map(|_| panel.active)
-            .or_else(|| panel.tools.iter().rposition(|t| t.tool == Tool::Terminal));
-        match ix {
-            Some(ix) => {
-                let panel = self.panel_mut(Side::Bottom);
-                panel.active = ix;
-                panel.open = true;
-                self.chooser = None;
-                self.focus_tool_tab(Side::Bottom, ix, window, cx);
-                self.save_layout();
-                cx.notify();
-            }
-            None => self.new_terminal(None, true, window, cx),
+        let rows = [Side::Bottom, Side::Left, Side::Right]
+            .into_iter()
+            .flat_map(|side| {
+                let panel = self.panel(side);
+                let (before, current) = panel.halves.split_at(panel.current);
+                current
+                    .iter()
+                    .chain(before)
+                    .map(|h| (h.tools.as_slice(), h.active))
+            });
+        if let Some(id) = terminal_for_jump(rows) {
+            self.show_terminal(id, window, cx);
+        } else {
+            self.new_terminal(None, true, window, cx);
         }
     }
 
-    /// `terminal/toggle`: hides the bottom panel when a terminal in it has
-    /// the focus, else shows one and focuses it.
+    /// `terminal/toggle`: hides the focused terminal's panel, else focuses a terminal.
     pub(super) fn terminal_toggle(
         &mut self,
         _: &TerminalToggle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panel = self.panel(Side::Bottom);
-        let showing = panel.open
-            && panel
+        let showing = self.focused_panel(window, cx).filter(|side| {
+            let panel = self.panel(*side);
+            panel
                 .tools
                 .get(panel.active)
                 .is_some_and(|t| t.tool == Tool::Terminal)
-            && panel.focus_handle.contains_focused(window, cx);
-        if showing {
-            self.panel_mut(Side::Bottom).open = false;
-            self.focus_editor_now(window, cx);
-            self.save_layout();
-            cx.notify();
+        });
+        if let Some(side) = showing {
+            self.toggle_panel(side, false, window, cx);
         } else {
             self.terminal_jump_to_tool(&TerminalJumpToTool, window, cx);
         }
@@ -648,7 +626,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let profiles = Self::terminal_profiles(cx);
+        let profiles = crate::terminal::profiles::entries(Self::settings(cx), &Profile::discover());
         if profiles.is_empty() {
             self.notify_error(
                 "No shell found",
@@ -657,20 +635,18 @@ impl Workspace {
             );
             return;
         }
-        // Fleet's `system` named by the shell it stands for.
-        let default = Self::default_terminal_profile(cx).map(|p| p.name);
         let entity = cx.entity();
         let entries: Vec<MenuEntry> = profiles
             .into_iter()
-            .map(|profile| {
-                let label = if default
-                    .as_deref()
-                    .is_some_and(|d| d.eq_ignore_ascii_case(&profile.name))
-                {
-                    format!("{} (default)", profile.name)
-                } else {
-                    profile.name.clone()
-                };
+            .map(|entry| {
+                let profile = entry.profile;
+                let mut label = profile.name.clone();
+                if entry.system {
+                    label.push_str(" (System)");
+                }
+                if entry.selected {
+                    label.push_str(" (default)");
+                }
                 let entity = entity.clone();
                 MenuEntry::custom(label, move |window, cx| {
                     let profile = profile.clone();
@@ -683,7 +659,7 @@ impl Workspace {
         let m = *cx.global::<Metrics>();
         let panel = self.panel(Side::Bottom);
         let position = if panel.open {
-            let anchor = panel.plus_anchor.get();
+            let anchor = panel.tool_button.bounds();
             point(anchor.origin.x, anchor.origin.y + anchor.size.height)
         } else {
             let viewport = window.viewport_size();
@@ -692,21 +668,16 @@ impl Workspace {
         self.open_menu(entries, position, None, cx);
     }
 
-    /// `terminal/select-default-profile`: the Settings tool at its Terminal group.
     pub(super) fn terminal_select_default_profile(
         &mut self,
         _: &TerminalSelectDefaultProfile,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_settings(&OpenSettings, window, cx);
-        for pane in &self.panes {
-            for tab in &pane.tabs {
-                if let TabView::Settings(view) = &tab.view {
-                    view.update(cx, |view, cx| view.show_group("Terminal", cx));
-                }
-            }
-        }
+        let handle = self
+            .settings_tab(window, cx)
+            .update(cx, |view, cx| view.select_terminal_profile(cx));
+        self.focus_later(handle, cx);
     }
 
     /// `terminal/edit-profiles`: `settings.json`, where `terminal.profiles` lives.
@@ -734,4 +705,30 @@ fn node_modules_path(
     weep_terminal::profile::path_with(&bin, path.as_deref())
         .map(|path| vec![("PATH".to_string(), path)])
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jump_reuses_a_moved_terminal_and_ignores_docked_files_with_the_same_id() {
+        let files: &[_] = &[ToolTab::single(Tool::Docked)];
+        let moved: &[_] = &[ToolTab::single(Tool::Terminal)];
+        assert_eq!(terminal_for_jump([(files, 0)]), None);
+        assert_eq!(terminal_for_jump([(files, 0), (moved, 0)]), Some(0));
+    }
+
+    #[test]
+    fn jump_prefers_the_active_terminal_then_the_last_in_its_row() {
+        let first = ToolTab::single(Tool::Terminal);
+        let last = ToolTab {
+            instance: 1,
+            ..first
+        };
+        let empty: &[ToolTab] = &[];
+        let row: &[_] = &[first, ToolTab::single(Tool::Git), last];
+        assert_eq!(terminal_for_jump([(empty, 0), (row, 0)]), Some(0));
+        assert_eq!(terminal_for_jump([(empty, 0), (row, 1)]), Some(1));
+    }
 }

@@ -10,10 +10,11 @@ use gpui::{
 /// Lays `menu` out after its trigger, so scrolling or resizing the window
 /// moves both the anchor and the room around it in the same frame. The
 /// returned element is placed inside the trigger (it fills it, absolutely);
-/// `placement` gets the trigger's bounds and the window's.
+/// `placement` can measure the menu's natural width if the trigger is narrow.
 pub(crate) fn overlay(
     menu: impl IntoElement,
-    placement: impl FnOnce(Bounds<Pixels>, Bounds<Pixels>) -> Bounds<Pixels> + 'static,
+    placement: impl FnOnce(Bounds<Pixels>, Bounds<Pixels>, &mut dyn FnMut() -> Pixels) -> Bounds<Pixels>
+        + 'static,
 ) -> impl IntoElement {
     let mut menu = menu.into_any_element();
     deferred(
@@ -22,6 +23,11 @@ pub(crate) fn overlay(
                 let bounds = placement(
                     anchor,
                     Bounds::new(Default::default(), window.viewport_size()),
+                    &mut || {
+                        let natural = AvailableSpace::MaxContent;
+                        menu.layout_as_root(size(natural, natural), window, cx)
+                            .width
+                    },
                 );
                 menu.prepaint_as_root(
                     bounds.origin,
@@ -75,6 +81,18 @@ pub(crate) fn dropdown(
     Bounds::new(point(left, top), size(width, height))
 }
 
+pub(crate) fn filtered_dropdown(
+    trigger: Bounds<Pixels>,
+    desired: Size<Pixels>,
+    full_height: Pixels,
+    viewport: Bounds<Pixels>,
+    gap: Pixels,
+) -> Bounds<Pixels> {
+    let mut placed = dropdown(trigger, size(desired.width, full_height), viewport, gap);
+    placed.size.height = placed.size.height.min(desired.height);
+    placed
+}
+
 /// The tui skin's dropdown on a grid of `grid` (columns, rows) cells, by
 /// `dropdown`'s rule: a box of `desired` (columns, rows) whose corner is on
 /// the trigger's first column, in the row under the trigger (`trigger`: its
@@ -99,6 +117,27 @@ pub(crate) fn dropdown_cells(
         let rows = rows.min(room_above);
         (col, top - rows, rows)
     }
+}
+
+pub(crate) fn row_menu(
+    row: Bounds<Pixels>,
+    desired: Size<Pixels>,
+    frame: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    let aligned = dropdown(row, desired, frame, Pixels::default());
+    if aligned.size.height == desired.height {
+        return aligned;
+    }
+    let x = if row.right() + desired.width <= frame.right() {
+        row.right()
+    } else if row.left() - desired.width >= frame.left() {
+        row.left() - desired.width
+    } else {
+        return aligned;
+    };
+    let height = desired.height.min(frame.size.height);
+    let y = row.top().min(frame.bottom() - height).max(frame.top());
+    Bounds::new(point(x, y), size(desired.width, height))
 }
 
 /// A context menu's box inside a window of `viewport`, `margin` clear of
@@ -182,6 +221,24 @@ mod tests {
     }
 
     #[test]
+    fn filtering_above_a_button_keeps_the_search_field_still() {
+        let viewport = Bounds::new(Point::default(), size(px(600.), px(510.)));
+        let button = Bounds::new(point(px(280.), px(330.)), size(px(90.), px(24.)));
+        let place = |height| {
+            filtered_dropdown(
+                button,
+                size(px(170.), px(height)),
+                px(310.),
+                viewport,
+                px(4.),
+            )
+        };
+        assert_eq!(place(310.).bottom(), px(326.));
+        assert_eq!(place(110.).origin, place(310.).origin);
+        assert_eq!(place(110.).size.height, px(110.));
+    }
+
+    #[test]
     fn dropdown_fits_on_the_available_side_and_inside_the_right_edge() {
         let viewport = Bounds::new(Point::default(), size(px(400.), px(300.)));
         let trigger = |y| Bounds::new(point(px(340.), px(y)), size(px(50.), px(20.)));
@@ -217,6 +274,22 @@ mod tests {
         assert_eq!(fits.origin, point(px(10.), px(122.)));
         let cut = dropdown(trigger, size(px(100.), px(250.)), viewport, px(2.));
         assert_eq!((cut.top(), cut.bottom()), (px(122.), px(296.)));
+    }
+
+    #[test]
+    fn a_keyboard_menu_leaves_the_selected_row_visible() {
+        let frame = Bounds::from_corners(point(px(10.), px(0.)), point(px(890.), px(600.)));
+        let row = Bounds::new(point(px(610.), px(525.)), size(px(260.), px(40.)));
+        let menu = row_menu(row, size(px(400.), px(120.)), frame);
+        assert_eq!((menu.right(), menu.bottom()), (frame.right(), row.top()));
+        let full = row_menu(row, size(px(400.), px(700.)), frame);
+        assert_eq!(full.right(), row.left());
+        assert_eq!(full.size.height, frame.size.height);
+        let row = Bounds::new(point(px(10.), px(170.)), size(px(880.), px(40.)));
+        let menu = row_menu(row, size(px(240.), px(110.)), frame);
+        assert_eq!(menu.origin, row.bottom_left());
+        let full = row_menu(row, size(px(880.), px(700.)), frame);
+        assert_eq!((full.top(), full.bottom()), (row.bottom(), frame.bottom()));
     }
 
     #[test]

@@ -284,6 +284,8 @@ pub struct Document {
     indent_source: Option<IndentSource>,
     /// The file's modification time when it was read or written.
     disk_modified: Option<std::time::SystemTime>,
+    /// External changes invalidate a pending format on save. Autosave does not.
+    pub(crate) disk_generation: u64,
     /// The file changed on disk while this text had unsaved edits: the editor
     /// shows Fleet's banner until Overwrite or Reload.
     pub conflict: bool,
@@ -291,7 +293,7 @@ pub struct Document {
     /// diff of the saved file, read with the git status, and while the text
     /// has unsaved edits the buffer's against HEAD's text
     /// (`document/line_status.rs`), so the bars follow what is typed.
-    pub hunks: Vec<weep_git::Hunk>,
+    pub hunks: std::sync::Arc<[weep_git::Hunk]>,
     line_status: line_status::LineStatus,
     /// M10: git holds the file unmerged (read with the git status): its
     /// editors draw the marker blocks with Fleet's chips (merge-20).
@@ -313,6 +315,7 @@ pub struct Document {
     /// whatever the disk says (`Document::hold_read_only`).
     held_read_only: bool,
     too_big: Option<u64>,
+    preview_title: Option<String>,
 }
 
 fn modified_time(path: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -403,8 +406,9 @@ impl Document {
             source_icons: None,
             indent_source: None,
             disk_modified: None,
+            disk_generation: 0,
             conflict: false,
-            hunks: Vec::new(),
+            hunks: Default::default(),
             line_status: Default::default(),
             merge_conflict: false,
             removed_breakpoints: Removed::default(),
@@ -416,6 +420,7 @@ impl Document {
             read_only: false,
             held_read_only: false,
             too_big: None,
+            preview_title: None,
         };
         doc.read_only = doc
             .path
@@ -426,20 +431,6 @@ impl Document {
         doc
     }
 
-    /// Git's diff of the saved file against HEAD. While the text has
-    /// unsaved edits and HEAD's text is known, the buffer's own diff stands.
-    pub fn set_hunks(&mut self, hunks: Vec<weep_git::Hunk>, cx: &mut Context<Self>) {
-        if self.is_dirty() && self.line_status.follows() {
-            self.schedule_line_status(cx);
-            return;
-        }
-        if self.hunks != hunks {
-            self.hunks = hunks;
-            cx.emit(DocumentEvent::StatusChanged);
-            cx.notify();
-        }
-    }
-
     /// Whether git holds the file unmerged (M10, merge-20).
     pub fn set_merge_conflict(&mut self, conflict: bool, cx: &mut Context<Self>) {
         if self.merge_conflict != conflict {
@@ -447,28 +438,6 @@ impl Document {
             cx.emit(DocumentEvent::StatusChanged);
             cx.notify();
         }
-    }
-
-    /// Revert on the line-status popup: HEAD's lines take the hunk's place
-    /// (the whole text is replaced in one edit, an approximation).
-    pub fn revert_hunk(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(hunk) = self.hunks.get(ix).cloned() else {
-            return;
-        };
-        let text = self.buffer.text();
-        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-        let end = (hunk.row + hunk.rows).min(lines.len());
-        let row = hunk.row.min(lines.len());
-        lines.splice(row..end, hunk.old.iter().cloned());
-        let new_text = lines.join("\n");
-        self.edit(cx, |buffer| buffer.set_text(&new_text));
-        let shift = hunk.old.len() as isize - hunk.rows as isize;
-        self.hunks.remove(ix);
-        for h in self.hunks.iter_mut().filter(|h| h.row > hunk.row) {
-            h.row = (h.row as isize + shift).max(0) as usize;
-        }
-        cx.emit(DocumentEvent::StatusChanged);
-        cx.notify();
     }
 
     /// The file on disk is newer (or older) than what was read or written.
@@ -492,12 +461,25 @@ impl Document {
         self.conflict
     }
 
+    pub(crate) fn needs_reload(&self) -> bool {
+        !self.is_dirty() && self.disk_changed()
+    }
+
+    pub(crate) fn same_save_target(&self, path: &std::path::Path, disk_generation: u64) -> bool {
+        self.path.as_deref() == Some(path) && self.disk_generation == disk_generation
+    }
+
+    fn record_disk_change(&mut self) {
+        self.disk_modified = self.path.as_deref().and_then(modified_time);
+        self.disk_generation += 1;
+    }
+
     /// The file changed under the document: a clean one follows the disk, an
     /// edited one raises the banner.
     pub fn note_disk_change(&mut self, cx: &mut Context<Self>) {
         if self.is_dirty() {
             self.conflict = true;
-            self.disk_modified = self.path.as_deref().and_then(modified_time);
+            self.record_disk_change();
             cx.notify();
         } else if let Err(e) = self.reload_from_disk(cx) {
             eprintln!("weep: cannot reload {}: {e:#}", self.title());
@@ -513,16 +495,27 @@ impl Document {
             return Ok(());
         }
         let text = std::fs::read_to_string(&path)?;
-        self.edit(cx, |buffer| buffer.set_text(&text));
-        self.buffer.mark_saved();
-        self.disk_modified = modified_time(&path);
+        self.edit(cx, |buffer| buffer.reload(&text));
+        self.record_disk_change();
         self.conflict = false;
         cx.emit(DocumentEvent::Saved);
         cx.notify();
         Ok(())
     }
 
+    /// A preview has no backing path, so neither Save All nor a disk
+    /// notification can mistake a prefix for the complete file.
+    pub fn preview(title: String, text: &str, settings: &Settings) -> Self {
+        let mut doc = Self::new(None, text, settings);
+        doc.preview_title = Some(title);
+        doc.read_only = true;
+        doc
+    }
+
     pub fn title(&self) -> String {
+        if let Some(title) = &self.preview_title {
+            return title.clone();
+        }
         self.path
             .as_ref()
             .and_then(|p| p.file_name())
@@ -532,6 +525,21 @@ impl Document {
 
     pub fn is_dirty(&self) -> bool {
         self.buffer.is_dirty()
+    }
+
+    /// Save All can trim a clean file, but must not recreate one removed
+    /// since it was opened. Check now because the disk poll can lag behind.
+    pub(crate) fn include_in_save_all(&self) -> bool {
+        self.is_dirty() || self.include_in_autosave()
+    }
+
+    /// Only an explicit save can recreate a file that disappeared.
+    pub(crate) fn include_in_autosave(&self) -> bool {
+        let Some(path) = &self.path else {
+            return !self.read_only;
+        };
+        // Let the save report I/O errors; skip only a confirmed absence.
+        self.disk_modified.is_none() || path.try_exists().unwrap_or(true)
     }
 
     /// The file's path is gone from disk (M10: the tab's title struck through).
@@ -625,6 +633,9 @@ impl Document {
     /// `set_path` without the app: the new path's language and
     /// `.editorconfig`, and nothing computed for the old one kept.
     fn retarget(&mut self, path: Option<PathBuf>) {
+        if self.path != path {
+            self.reset_line_status(None);
+        }
         self.language = path.as_deref().and_then(Language::from_file);
         self.editorconfig = path
             .as_deref()
@@ -800,20 +811,33 @@ impl Document {
         }
         self.buffer.set_crlf(crlf);
         self.buffer.mark_saved();
-        self.disk_modified = self.path.as_deref().and_then(modified_time);
+        self.record_disk_change();
         self.conflict = false;
         cx.emit(DocumentEvent::Saved);
         cx.notify();
+    }
+
+    pub(crate) fn syntax_pending(&self) -> bool {
+        self.parsing.is_some() && self.tree_version != Some(self.buffer.version())
+    }
+
+    fn painted_ranges(&self) -> Option<&[Range<usize>]> {
+        let (version, tree, semantic, ranges) = self.spans_key.as_ref()?;
+        (*version == self.buffer.version()
+            && *tree == self.tree_generation
+            && *semantic == self.semantic_generation)
+            .then_some(ranges)
     }
 
     /// The highlight key painted at `byte`: as the text was last painted
     /// when the bytes painted hold it, else the tree's (with the server's
     /// token over it when that is of this text).
     pub fn attribute_at(&self, byte: usize) -> Option<&'static str> {
-        if let Some((_, _, _, ranges)) = &self.spans_key {
-            if ranges.iter().any(|r| r.contains(&byte)) {
-                return attribute_at(&self.spans, byte);
-            }
+        if self
+            .painted_ranges()
+            .is_some_and(|ranges| ranges.iter().any(|r| r.contains(&byte)))
+        {
+            return attribute_at(&self.spans, byte);
         }
         let version = self.buffer.version();
         if let Some((at, spans)) = &self.semantic {
@@ -841,16 +865,7 @@ impl Document {
     /// them where there are any. Sorted, and cut to the ranges. Kept until
     /// the text, the tokens or the ranges change.
     pub fn spans_in(&mut self, ranges: &[Range<usize>]) -> &[Span] {
-        let fresh = match &self.spans_key {
-            Some((version, tree, semantic, kept)) => {
-                *version == self.buffer.version()
-                    && *tree == self.tree_generation
-                    && *semantic == self.semantic_generation
-                    && kept.as_slice() == ranges
-            }
-            None => false,
-        };
-        if !fresh {
+        if self.painted_ranges() != Some(ranges) {
             let mut spans = Vec::new();
             for range in ranges {
                 spans.extend(self.spans_of(range.clone()));
@@ -2398,6 +2413,10 @@ fn mark_todos(
     out
 }
 
+pub(crate) fn code_attribute(key: &str) -> bool {
+    !matches!(key.split('.').next(), Some("comment" | "string"))
+}
+
 /// The key of the innermost (shortest) span covering `byte`.
 fn attribute_at(spans: &[Span], byte: usize) -> Option<&'static str> {
     spans
@@ -2434,6 +2453,16 @@ fn move_problems(buffer: &Buffer, at: &mut u64, problems: &mut Vec<Problem>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_cannot_replace_the_file_it_came_from() {
+        let doc = Document::preview("Preview".into(), "head", &Settings::parse("{}").unwrap());
+        assert_eq!(doc.title(), "Preview");
+        assert!(doc.is_read_only());
+        assert!(doc.path.is_none());
+        assert!(!doc.include_in_save_all());
+        assert!(!doc.disk_changed());
+    }
 
     /// M12: a comment's TODO to its line's end paints as `comment.todo`.
     #[test]
@@ -2931,6 +2960,72 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_buffer_needs_a_reload_before_saving_over_a_disk_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open.txt");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(Some(path.clone()), "", &settings);
+        assert!(!doc.needs_reload());
+        std::fs::write(&path, "external").unwrap();
+        assert!(doc.needs_reload());
+        doc.buffer.set_text("edited");
+        assert!(!doc.needs_reload());
+    }
+
+    #[test]
+    fn a_pending_save_survives_undo_but_expires_on_disk_change_or_save_as() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open.txt");
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(Some(path.clone()), "", &settings);
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.insert(&mut doc.buffer, "edited");
+        let requested = doc.disk_generation;
+        cursor.undo(&mut doc.buffer);
+        assert!(!doc.is_dirty());
+        assert!(doc.same_save_target(&path, requested));
+
+        std::fs::write(&path, "external").unwrap();
+        doc.record_disk_change();
+        assert!(!doc.disk_changed());
+        assert!(!doc.same_save_target(&path, requested));
+        let requested = doc.disk_generation;
+        doc.retarget(Some(dir.path().join("copy.txt")));
+        assert!(!doc.same_save_target(&path, requested));
+    }
+
+    #[test]
+    fn save_all_skips_a_deleted_file_only_while_its_buffer_is_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open.txt");
+        let settings = Settings::parse(r#"{"trimTrailingSpacesOnSave":true}"#).unwrap();
+        let text = "trim me  \n";
+        std::fs::write(&path, text).unwrap();
+        let mut doc = Document::new(Some(path.clone()), text, &settings);
+        assert!(doc.include_in_save_all());
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(!doc.include_in_save_all());
+        assert_eq!(doc.buffer.text(), text);
+        doc.buffer.set_text("edited");
+        assert!(doc.include_in_save_all());
+        assert!(!doc.include_in_autosave());
+        doc.buffer.set_text(text);
+        assert!(!doc.include_in_save_all());
+
+        let new = Document::new(Some(path.clone()), "", &settings);
+        assert!(new.include_in_save_all());
+        assert!(new.include_in_autosave());
+        std::fs::write(&path, text).unwrap();
+        assert!(doc.include_in_save_all());
+        assert!(doc.include_in_autosave());
+    }
+
+    #[test]
     fn semantic_spans_cut_the_syntax_ones() {
         let syntax = vec![span(0..10, "keyword"), span(12..20, "identifier")];
         let semantic = vec![
@@ -2972,6 +3067,20 @@ mod tests {
     /// reload, a restore), edits at given ranges (a server's, a rename's, a
     /// snippet's), a trim on save. The tree caught up through the edits is
     /// the one a fresh parse of the text gives.
+    #[test]
+    fn a_parse_after_paint_updates_the_context_before_the_next_frame() {
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(Some("sample.rs".into()), "", &settings);
+        doc.syntax();
+        doc.background = true;
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.insert(&mut doc.buffer, "// test");
+        let line = 0..doc.buffer.rope().len_bytes();
+        doc.spans_in(std::slice::from_ref(&line));
+        doc.syntax();
+        assert_eq!(doc.attribute_at(6), Some("comment"));
+    }
+
     #[test]
     fn the_syntax_tree_follows_every_edit_incrementally() {
         let mut seed: u64 = 0x0dd5_eed5_1234_5678;

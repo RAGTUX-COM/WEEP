@@ -59,6 +59,17 @@ enum GitLoad {
     Read,
 }
 
+impl GitLoad {
+    fn reading_for(self, mode: GotoMode, query: &str) -> bool {
+        self == Self::Reading
+            && match mode {
+                GotoMode::Git => true,
+                GotoMode::Everything => ev::wanted(mode.query_parts(query).0),
+                _ => false,
+            }
+    }
+}
+
 /// The Git kinds, read once per opening.
 #[derive(Default)]
 pub(super) struct GitObjects {
@@ -211,8 +222,10 @@ impl GotoPanel {
     }
 
     /// Whether the Git kinds are being read (the list says so meanwhile).
-    pub(super) fn git_reading(&self) -> bool {
-        self.git.load == GitLoad::Reading
+    pub(super) fn git_reading(&self, cx: &App) -> bool {
+        self.git
+            .load
+            .reading_for(self.mode, self.input.read(cx).text())
     }
 
     /// Reads the branches and the newest commits off the main thread, once.
@@ -227,12 +240,15 @@ impl GotoPanel {
         cx.spawn(async move |this, cx| {
             let (refs, commits) = cx.background_spawn(async move { read_git(&repo) }).await;
             let _ = this.update(cx, |this, cx| {
+                let refresh = this.git_reading(cx);
                 this.git = GitObjects {
                     load: GitLoad::Read,
                     refs,
                     commits,
                 };
-                this.refilter_keeping(cx);
+                if refresh {
+                    this.refilter_keeping(cx);
+                }
             });
         })
         .detach();
@@ -304,7 +320,7 @@ impl GotoPanel {
                 if !q.is_empty() {
                     best = best.max(ev::tier(q, &r.name)?);
                 }
-                let mut item = Self::item(r.name.clone(), &m, GotoTarget::Branch(r.name.clone()));
+                let mut item = Self::item(r.name.clone(), &m, GotoTarget::Branch(r.history_ref()));
                 item.icon = Some("weep/git-branch");
                 if r.current {
                     item.right = Some("current".into());
@@ -485,6 +501,22 @@ fn read_git(repo: &Repo) -> (Vec<RefRow>, Vec<Commit>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_git_rows_only_refresh_a_list_that_still_needs_them() {
+        use GotoMode::*;
+        let load = GitLoad::Reading;
+        assert!(load.reading_for(Git, ""));
+        assert!(load.reading_for(Everything, "main"));
+        assert!(load.reading_for(Everything, "other:25"));
+        for query in ["", "  ", ":12", " :12:3 "] {
+            assert!(!load.reading_for(Everything, query));
+        }
+        for mode in [Actions, Tools, Files, Symbols, TextSearch] {
+            assert!(!load.reading_for(mode, "main"));
+        }
+        assert!(!GitLoad::Read.reading_for(Everything, "main"));
+    }
 
     #[test]
     fn rows_keep_their_key_across_lists() {

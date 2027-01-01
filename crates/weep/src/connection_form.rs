@@ -23,7 +23,7 @@
 //! - **Options**: transactions, read-only, the idle disconnect; and where
 //!   the connection is kept (the workspace's file or WEEP's config folder).
 //! - **Test Connection** opens the form's values on the side, saved or not,
-//!   and says what answered under the buttons. **Save** writes the shared
+//!   and shows the result in the form. **Save** writes the shared
 //!   file and its `.local` twin through `weep_db::form::save` (only what
 //!   differs from the default; every key the form does not show kept).
 //!   **Delete** asks first (the workspace's question).
@@ -43,12 +43,13 @@ use crate::database_store::{ConnectionId, DatabaseStore, Scope, StoreEvent};
 use crate::dialog::{self, ButtonKind};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
 use crate::input::{InputEvent, TextInput};
+use crate::label::wrapped;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, PathPromptOptions, ScrollHandle, SharedString, Subscription, Task,
-    Window,
+    Focusable, FontWeight, PathPromptOptions, Pixels, ScrollHandle, SharedString, Size,
+    Subscription, Task, Window,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -61,8 +62,7 @@ use weep_db::{
     Transactions,
 };
 
-/// The form's column (estimate: the Keymap tab's field is 556).
-pub const FORM_WIDTH: f32 = 560.;
+pub const FORM_WIDTH: f32 = LABEL_WIDTH + 480.;
 /// The label column (estimate: "Disconnect when idle" at 13 px).
 pub const LABEL_WIDTH: f32 = 150.;
 /// The tui skin's label column, in cells.
@@ -75,6 +75,7 @@ pub const FIELD_COLS: usize = 48;
 pub enum ConnectionFormEvent {
     /// Saved: the files changed (the tools' visibility follows them).
     Saved(ConnectionId),
+    Invalid(FocusHandle),
     /// Delete was pressed: the workspace asks first.
     Delete(ConnectionId),
     /// Test Connection's tunnel needs a passphrase or a password: the
@@ -89,7 +90,10 @@ pub enum ConnectionFormEvent {
     /// Test Connection's SSH host is not in the user's known hosts: the
     /// workspace asks the connect's question and answers with
     /// [`ConnectionForm::host_answered`].
-    HostKey { name: String, message: String },
+    HostKey {
+        name: String,
+        message: String,
+    },
 }
 
 /// A Test Connection that waits for the user's answer to a question.
@@ -162,6 +166,15 @@ impl Input {
         })
     }
 
+    fn correction(field: Field, draft: &Draft) -> Option<Self> {
+        if field == Field::SslCert && !draft.ssl_cert.trim().is_empty() {
+            return Some(Self::SslKey);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|input| input.field() == Some(field))
+    }
+
     /// The draft's text for this field.
     fn text(self, draft: &Draft) -> String {
         match self {
@@ -186,7 +199,7 @@ impl Input {
     }
 }
 
-/// The line under the buttons.
+/// The latest result for the current form values.
 #[derive(Clone, Debug, PartialEq)]
 enum Said {
     Testing,
@@ -195,21 +208,24 @@ enum Said {
     Error(String),
 }
 
-/// What Test Connection's answer says.
-pub fn tested_text(result: &Result<(ServerInfo, Duration), String>) -> String {
+pub(crate) fn server_reply(server: &ServerInfo, took: Duration) -> String {
+    let mut what = format!("{} {}", server.product, server.version)
+        .trim()
+        .to_string();
+    if let Some(link) = server.link() {
+        what = format!("{what} ({link})");
+    }
+    let elapsed = if took < Duration::from_micros(100) {
+        "<0.1".to_string()
+    } else {
+        format!("{:.1}", took.as_secs_f64() * 1000.)
+    };
+    format!("{what}, answered in {elapsed} ms")
+}
+
+fn tested_text(result: &Result<(ServerInfo, Duration), String>) -> String {
     match result {
-        Ok((server, took)) => {
-            let mut what = format!("{} {}", server.product, server.version)
-                .trim()
-                .to_string();
-            if let Some(link) = server.link() {
-                what = format!("{what} ({link})");
-            }
-            format!(
-                "Connected: {what}, answered in {:.1} ms",
-                took.as_secs_f64() * 1000.
-            )
-        }
+        Ok((server, took)) => format!("Connected: {}", server_reply(server, *took)),
         Err(error) => format!("Cannot connect: {error}"),
     }
 }
@@ -438,11 +454,12 @@ impl ConnectionForm {
 
     /// A field's text changed.
     fn typed(&mut self, which: Input, cx: &mut Context<Self>) {
-        let text = self.input_text(which, cx);
+        self.clear_result();
+        let text = || self.input_text(which, cx);
         match which {
-            Input::Password => return,
+            Input::Password => return cx.notify(),
             Input::Url => {
-                if let Some(password) = self.draft.set_url(&text) {
+                if let Some(password) = self.draft.set_url(&text()) {
                     self.inputs[&Input::Password]
                         .update(cx, |input, cx| input.set_text_at_end(&password, cx));
                     self.said = Some(Said::Error(
@@ -451,21 +468,21 @@ impl ConnectionForm {
                     ));
                 }
             }
-            Input::Name => self.draft.name = text,
-            Input::File => self.draft.file = text,
-            Input::Host => self.draft.host = text,
-            Input::Port => self.draft.port = text,
-            Input::Database => self.draft.database = text,
-            Input::User => self.draft.user = text,
-            Input::AutoDisconnect => self.draft.auto_disconnect = text,
-            Input::SslCa => self.draft.ssl_ca = text,
-            Input::SslCert => self.draft.ssl_cert = text,
-            Input::SslKey => self.draft.ssl_key = text,
-            Input::SshHost => self.draft.ssh_host = text,
-            Input::SshPort => self.draft.ssh_port = text,
-            Input::SshUser => self.draft.ssh_user = text,
-            Input::SshKey => self.draft.ssh_key = text,
-            Input::SshLocalPort => self.draft.ssh_local_port = text,
+            Input::Name => self.draft.name = text(),
+            Input::File => self.draft.file = text(),
+            Input::Host => self.draft.host = text(),
+            Input::Port => self.draft.port = text(),
+            Input::Database => self.draft.database = text(),
+            Input::User => self.draft.user = text(),
+            Input::AutoDisconnect => self.draft.auto_disconnect = text(),
+            Input::SslCa => self.draft.ssl_ca = text(),
+            Input::SslCert => self.draft.ssl_cert = text(),
+            Input::SslKey => self.draft.ssl_key = text(),
+            Input::SshHost => self.draft.ssh_host = text(),
+            Input::SshPort => self.draft.ssh_port = text(),
+            Input::SshUser => self.draft.ssh_user = text(),
+            Input::SshKey => self.draft.ssh_key = text(),
+            Input::SshLocalPort => self.draft.ssh_local_port = text(),
         }
         if matches!(
             which,
@@ -489,6 +506,7 @@ impl ConnectionForm {
             Some(new) => {
                 self.gone = false;
                 if new != self.base {
+                    self.clear_result();
                     self.draft.rebase(&self.base, &new);
                     self.base = new;
                     self.show_draft(cx);
@@ -496,6 +514,7 @@ impl ConnectionForm {
             }
             None => {
                 if !self.gone {
+                    self.clear_result();
                     self.gone = true;
                     cx.notify();
                 }
@@ -504,11 +523,35 @@ impl ConnectionForm {
     }
 
     fn edit(&mut self, change: impl FnOnce(&mut Draft), cx: &mut Context<Self>) {
+        self.clear_result();
         change(&mut self.draft);
         if !self.problems.is_empty() {
             self.problems = self.draft.check();
         }
         self.show_draft(cx);
+    }
+
+    fn clear_result(&mut self) {
+        self.testing = None;
+        self.waiting = None;
+        self.said = None;
+    }
+
+    fn validate(&mut self, cx: &mut Context<Self>) -> bool {
+        self.clear_result();
+        self.problems = self.draft.check();
+        let Some(problem) = self.problems.first() else {
+            return true;
+        };
+        if Skin::current(cx) != Skin::Tui {
+            if let Some(input) = Input::correction(problem.field, &self.draft) {
+                let handle = self.inputs[&input].read(cx).focus_handle(cx);
+                focus_cycle::request_reveal(&handle);
+                cx.emit(ConnectionFormEvent::Invalid(handle));
+            }
+        }
+        cx.notify();
+        false
     }
 
     // ---- the buttons ----------------------------------------------------
@@ -535,13 +578,13 @@ impl ConnectionForm {
 
     /// Test Connection: the form's values opened on the side, saved or not.
     fn test(&mut self, cx: &mut Context<Self>) {
-        self.problems = self.draft.check();
-        if !self.problems.is_empty() {
-            cx.notify();
+        if !self.validate(cx) {
             return;
         }
         let (base, local, read_root) = self.base_row(cx);
         let Some(files) = self.store.read(cx).files(scope_of(self.draft.place)) else {
+            self.said = Some(Said::Error("WEEP has no config folder here".to_string()));
+            cx.notify();
             return;
         };
         let (connection, local) = match self.draft.apply(&base, &local, &read_root, &files.root) {
@@ -621,7 +664,6 @@ impl ConnectionForm {
             ssh_secret,
             home: Some(files.root.clone()),
         };
-        self.waiting = None;
         self.said = Some(Said::Testing);
         cx.notify();
         self.testing = Some(cx.spawn(async move |this, cx| {
@@ -795,10 +837,7 @@ impl ConnectionForm {
     /// Save: the files written, the password kept where the connection
     /// says, the form now the connection's.
     fn save(&mut self, cx: &mut Context<Self>) {
-        self.problems = self.draft.check();
-        if !self.problems.is_empty() {
-            self.said = None;
-            cx.notify();
+        if !self.validate(cx) {
             return;
         }
         let place = self.draft.place;
@@ -972,14 +1011,15 @@ fn ssh_of(open: &Open) -> Option<weep_db::Ssh> {
 /// A chip's look in the Fleet skin: the Settings scope chip's.
 fn chip_look(on: bool, focused: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
     let d = div()
-        .h(px(m.settings_control_height))
+        .min_h(px(m.settings_control_height))
+        .max_w_full()
         .px(px(m.button_pad_x + m.text_button_pad_x))
         .flex()
         .items_center()
         .flex_shrink_0()
         .rounded(px(m.button_radius))
-        .border_1()
-        .whitespace_nowrap()
+        .border(px(m.control_border))
+        .whitespace_normal()
         .cursor_pointer();
     let d = if on {
         d.border_color(theme.tab_border_selected_focused)
@@ -995,10 +1035,6 @@ fn chip_look(on: bool, focused: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
 }
 
 impl ConnectionForm {
-    fn is_focused(&self, handle: &FocusHandle, window: &Window) -> bool {
-        handle.is_focused(window)
-    }
-
     /// A row of chips; `pick` runs with the index of the one clicked.
     #[allow(clippy::too_many_arguments)]
     fn chips(
@@ -1018,12 +1054,12 @@ impl ConnectionForm {
         row = if tui {
             row.gap_x(px(cell.w))
         } else {
-            row.gap(px(m.settings_scope_chip_gap))
+            row.w_full().min_w_0().gap(px(m.settings_scope_chip_gap))
         };
         for (ix, label) in labels.into_iter().enumerate() {
             let name = names[ix];
             let handle = self.stop_handle(name, cx);
-            let focused = self.is_focused(&handle, window);
+            let focused = handle.is_focused(window);
             let (click, press) = (cx.entity(), cx.entity());
             let chip = if tui {
                 let d = skin::toggle(ElementId::Name(name.into()), &label, ix == on, &theme, cell);
@@ -1031,13 +1067,14 @@ impl ConnectionForm {
             } else {
                 chip_look(ix == on, focused, &theme, &m)
                     .id(ElementId::Name(name.into()))
-                    .child(SharedString::from(label))
+                    .child(wrapped(SharedString::from(label), None))
             };
-            row = row.child(focus_cycle::stop(
+            row = row.child(focus_cycle::stop_with_margin(
                 chip.on_click(move |_, _, cx| {
                     click.update(cx, |this, cx| this.edit(|d| pick(d, ix), cx))
                 }),
                 &handle,
+                px(if tui { 0. } else { m.focus_outline }),
                 move |_, cx| press.update(cx, |this, cx| this.edit(|d| pick(d, ix), cx)),
             ));
         }
@@ -1056,9 +1093,9 @@ impl ConnectionForm {
     ) -> AnyElement {
         let tui = Skin::current(cx) == Skin::Tui;
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let handle = self.stop_handle(name, cx);
-        let focused = self.is_focused(&handle, window);
+        let focused = handle.is_focused(window);
         let (click, press) = (cx.entity(), cx.entity());
         let line = if tui {
             let d = div()
@@ -1074,7 +1111,8 @@ impl ConnectionForm {
         } else {
             div()
                 .id(ElementId::Name(name.into()))
-                .h(px(m.settings_control_height))
+                .min_h(px(m.settings_control_height))
+                .max_w_full()
                 .flex()
                 .items_center()
                 .gap(px(m.dialog_check_gap))
@@ -1083,22 +1121,28 @@ impl ConnectionForm {
                     dialog::check_box(on, &theme, &m),
                     focused,
                     on,
-                    3. * m.zoom,
                     &theme,
                     &m,
                 ))
-                .child(label)
+                .child(wrapped(label, None))
         };
-        focus_cycle::stop(
+        focus_cycle::stop_with_margin(
             line.on_click(move |_, _, cx| click.update(cx, |this, cx| this.edit(toggle, cx))),
             &handle,
+            px(if tui { 0. } else { m.focus_outline }),
             move |_, cx| press.update(cx, |this, cx| this.edit(toggle, cx)),
         )
         .into_any_element()
     }
 
     /// A text field in its frame.
-    fn field(&mut self, which: Input, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn field(
+        &mut self,
+        which: Input,
+        layout: &FormLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tui = Skin::current(cx) == Skin::Tui;
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
@@ -1140,16 +1184,20 @@ impl ConnectionForm {
             .items_center()
             .rounded(px(m.input_radius))
             .bg(theme.input_bg)
-            .border_1()
+            .border(px(m.control_border))
             .border_color(border)
             .when(focused, |d| {
                 d.child(dialog::focus_ring(
-                    px(1.),
+                    px(m.control_border),
                     m.focus_outline,
                     m.input_radius,
                     outline,
                 ))
             })
+            .child(focus_cycle::reveal_with_margin(
+                &handle,
+                px(layout.field_margin),
+            ))
             .child(div().flex_1().min_w_0().h_full().child(input))
             .into_any_element()
     }
@@ -1169,7 +1217,7 @@ impl ConnectionForm {
         let m = *cx.global::<Metrics>();
         let cell = Cell::current(cx);
         let handle = self.stop_handle(name, cx);
-        let focused = self.is_focused(&handle, window);
+        let focused = handle.is_focused(window);
         let (click, key) = (cx.entity(), cx.entity());
         let b = if tui {
             dialog::tui_button(
@@ -1181,76 +1229,35 @@ impl ConnectionForm {
                 cell,
             )
         } else {
-            dialog::button(
-                ElementId::Name(name.into()),
-                label.into(),
-                kind,
-                focused,
-                &theme,
-                &m,
-            )
+            dialog::button_frame(name, kind, focused, &theme, &m)
+                .h(gpui::auto())
+                .min_h(px(m.button_height))
+                .max_w_full()
+                .child(wrapped(label, None))
         };
-        focus_cycle::stop(
+        focus_cycle::stop_with_margin(
             b.on_click(move |_, _, cx| click.update(cx, press)),
             &handle,
+            px(if tui { 0. } else { m.focus_outline }),
             move |_, cx| key.update(cx, press),
         )
         .into_any_element()
     }
 
-    /// A labelled row.
-    fn row(&self, label: &str, control: AnyElement, cx: &App) -> AnyElement {
-        let theme = cx.global::<Theme>();
-        let m = cx.global::<Metrics>();
-        if Skin::current(cx) == Skin::Tui {
-            let cell = Cell::current(cx);
-            return div()
-                .min_h(px(cell.h))
-                .flex()
-                .child(
-                    div()
-                        .w(cell.cols(LABEL_COLS))
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_color(theme.text_secondary)
-                        .child(SharedString::from(skin::fit_text(label, LABEL_COLS - 1))),
-                )
-                .child(div().flex_1().min_w_0().child(control))
-                .into_any_element();
-        }
-        div()
-            .min_h(px(m.settings_row))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .w(px(LABEL_WIDTH * m.zoom))
-                    .flex_shrink_0()
-                    .pr(px(m.settings_label_gap))
-                    .text_color(theme.text_secondary)
-                    .child(SharedString::from(label.to_string())),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .child(control),
-            )
-            .into_any_element()
-    }
-
     /// A field with the browse button after it.
-    fn file_row(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn file_row(
+        &mut self,
+        layout: &FormLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tui = Skin::current(cx) == Skin::Tui;
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let cell = Cell::current(cx);
-        let field = self.field(Input::File, window, cx);
+        let field = self.field(Input::File, layout, window, cx);
         let handle = self.stop_handle("form-browse", cx);
-        let focused = self.is_focused(&handle, window);
+        let focused = handle.is_focused(window);
         let (click, key) = (cx.entity(), cx.entity());
         let browse = if tui {
             dialog::tui_button(
@@ -1276,9 +1283,10 @@ impl ConnectionForm {
                 .child(icon("weep/folder-outline", m.icon_size, theme.icon_primary));
             focus_cycle::ring(d.relative(), focused, m.button_radius, &theme, &m)
         };
-        let browse = focus_cycle::stop(
+        let browse = focus_cycle::stop_with_margin(
             browse.on_click(move |_, _, cx| click.update(cx, |this, cx| this.browse(cx))),
             &handle,
+            px(if tui { 0. } else { m.focus_outline }),
             move |_, cx| key.update(cx, |this, cx| this.browse(cx)),
         );
         let gap = if tui {
@@ -1339,267 +1347,150 @@ fn save_at(ix: usize) -> SavePassword {
     ][ix.min(2)]
 }
 
+struct FormLayout {
+    stacked: bool,
+    inset: f32,
+    top: f32,
+    field_margin: f32,
+}
+
+impl FormLayout {
+    fn fit(width: f32, height: f32, m: &Metrics) -> Self {
+        let stacked = width < LABEL_WIDTH * m.zoom + m.settings_control_width + 2. * m.dialog_pad;
+        let inset = if stacked {
+            m.settings_card_pad
+        } else {
+            m.dialog_pad
+        };
+        let short = height
+            < m.settings_field_top + m.dialog_title_line + m.dialog_title_gap + 2. * m.settings_row;
+        let top = if short {
+            m.settings_card_pad
+        } else {
+            m.settings_field_top
+        };
+        let ring = m.control_border + m.focus_outline;
+        let margin = if stacked {
+            m.settings_label_line + m.settings_scope_chip_gap + ring
+        } else {
+            ring
+        };
+        // reveal_shift aligns a tall target at the top. Keep the label above
+        // the field before spending any spare room below the focus ring.
+        let field_margin = margin.min((height - m.settings_control_height - ring).max(0.));
+        Self {
+            stacked,
+            inset,
+            top,
+            field_margin,
+        }
+    }
+
+    /// A labelled row.
+    fn row(&self, label: &'static str, control: AnyElement, cx: &App) -> AnyElement {
+        let theme = cx.global::<Theme>();
+        let m = cx.global::<Metrics>();
+        if Skin::current(cx) == Skin::Tui {
+            let cell = Cell::current(cx);
+            return div()
+                .min_h(px(cell.h))
+                .flex()
+                .child(
+                    div()
+                        .w(cell.cols(LABEL_COLS))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(skin::fit_text(label, LABEL_COLS - 1))),
+                )
+                .child(div().flex_1().min_w_0().child(control))
+                .into_any_element();
+        }
+        let row = div().flex().flex_shrink_0().min_w_0();
+        let caption = wrapped(label, None)
+            .text_color(theme.text_secondary)
+            .line_height(px(m.settings_label_line));
+        let content = div().flex().items_center().min_w_0().child(control);
+        if self.stacked {
+            row.flex_col()
+                .mb(px(m.settings_label_gap))
+                .gap(px(m.settings_scope_chip_gap))
+                .when(!label.is_empty(), |d| d.child(caption))
+                .child(content.w_full())
+        } else {
+            row.min_h(px(m.settings_row))
+                .items_center()
+                .child(
+                    caption
+                        .w(px(LABEL_WIDTH * m.zoom))
+                        .flex_shrink_0()
+                        .pr(px(m.settings_label_gap)),
+                )
+                .child(content.flex_1())
+        }
+        .into_any_element()
+    }
+}
+
 impl Render for ConnectionForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tui = Skin::current(cx) == Skin::Tui;
-        let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
-        let cell = Cell::current(cx);
-        self.order.clear();
-        let draft = self.draft.clone();
-        let mut rows: Vec<AnyElement> = Vec::new();
-
-        let title = match (&self.editing, self.gone) {
-            (None, _) => "New Connection".to_string(),
-            (Some(_), false) => format!("Connection {}", self.title()),
-            (Some(_), true) => format!("Connection {} (gone from its file)", self.title()),
-        };
-        rows.push(if tui {
-            div()
-                .h(px(cell.h))
-                .text_color(theme.text_primary)
-                .child(SharedString::from(title))
-                .into_any_element()
-        } else {
-            div()
-                .h(px(m.dialog_title_line))
-                .mb(px(m.dialog_title_gap))
-                .flex()
-                .items_center()
-                .text_size(px(m.dialog_title_font))
-                .text_color(theme.text_primary)
-                .child(SharedString::from(title))
-                .into_any_element()
+        if Skin::current(cx) == Skin::Tui {
+            return self.render_form(Size::default(), window, cx);
+        }
+        let theme = cx.global::<Theme>();
+        let m = cx.global::<Metrics>();
+        let messages = self.messages(theme);
+        let form = cx.entity();
+        let body = gpui::container_query(move |size, window, cx| {
+            form.update(cx, |this, cx| this.render_form(size, window, cx))
         });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body.size_full())
+                    .child(crate::scrollbar::scrollbar(
+                        "connection-form-scroll",
+                        &self.scroll,
+                        m.scrollbar_thumb,
+                        theme,
+                        m,
+                    )),
+            )
+            .when(!messages.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("connection-result")
+                        .flex_shrink_0()
+                        .max_h(gpui::relative(0.5))
+                        .overflow_y_scroll()
+                        .bg(theme.background_secondary)
+                        .rounded_b(px(m.island_radius))
+                        .map(|d| theme.panel_text(d, None))
+                        .line_height(px(m.settings_label_line))
+                        .px(px(m.settings_card_pad))
+                        .child(
+                            div()
+                                .w(px(FORM_WIDTH * m.zoom))
+                                .max_w_full()
+                                .mx_auto()
+                                .py(px(m.settings_scope_chip_gap))
+                                .children(messages),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+}
 
-        let name = self.field(Input::Name, window, cx);
-        rows.push(self.row("Name", name, cx));
-
-        let labels: Vec<String> = DRIVERS
-            .iter()
-            .map(|row| Driver::from(row.id.to_string()).name().to_string())
-            .collect();
-        let on = DRIVERS
-            .iter()
-            .position(|row| row.id == draft.driver.id())
-            .unwrap_or(usize::MAX);
-        let drivers = self.chips(
-            &DRIVER_CHIPS[..DRIVERS.len().min(DRIVER_CHIPS.len())],
-            labels,
-            on,
-            |d, ix| d.set_driver(Driver::from(DRIVERS[ix].id.to_string())),
-            window,
-            cx,
-        );
-        rows.push(self.row("Driver", drivers, cx));
-
-        let by = self.chips(
-            &BY_CHIPS,
-            vec!["Fields".into(), "URL".into()],
-            usize::from(draft.by_url),
-            |d, ix| d.set_by_url(ix == 1),
-            window,
-            cx,
-        );
-        rows.push(self.row("Connect by", by, cx));
-
-        let file = draft.is_file();
-        if draft.by_url {
-            let url = self.field(Input::Url, window, cx);
-            rows.push(self.row("URL", url, cx));
-        } else if file {
-            if !draft.memory {
-                let file_row = self.file_row(window, cx);
-                rows.push(self.row("File", file_row, cx));
-            }
-            let memory = self.check(
-                "form-memory",
-                "In memory",
-                draft.memory,
-                |d| {
-                    d.memory = !d.memory;
-                    d.fields_changed();
-                },
-                window,
-                cx,
-            );
-            rows.push(self.row(if draft.memory { "File" } else { "" }, memory, cx));
-        } else {
-            for (which, label) in [
-                (Input::Host, "Host"),
-                (Input::Port, "Port"),
-                (Input::Database, "Database"),
-            ] {
-                let field = self.field(which, window, cx);
-                rows.push(self.row(label, field, cx));
-            }
-        }
-        if !file {
-            let user = self.field(Input::User, window, cx);
-            rows.push(self.row("User", user, cx));
-            let pgpass = draft.row().is_some_and(|row| row.pgpass);
-            let mut labels = vec!["Password".to_string(), "None".to_string()];
-            if pgpass {
-                labels.push("~/.pgpass".to_string());
-            }
-            let count = labels.len();
-            let on = match draft.auth {
-                Auth::Password => 0,
-                Auth::None => 1,
-                Auth::Pgpass => 2,
-            };
-            let auth = self.chips(
-                &AUTH_CHIPS[..count],
-                labels,
-                on,
-                |d, ix| d.auth = auth_at(ix),
-                window,
-                cx,
-            );
-            rows.push(self.row("Authentication", auth, cx));
-            if draft.auth == Auth::Password {
-                let password = self.field(Input::Password, window, cx);
-                rows.push(self.row("Password", password, cx));
-                let on = match draft.save_password {
-                    SavePassword::Forever => 0,
-                    SavePassword::UntilRestart => 1,
-                    SavePassword::Never => 2,
-                };
-                let save = self.chips(
-                    &SAVE_CHIPS,
-                    vec![
-                        "In the keyring".into(),
-                        "Until WEEP quits".into(),
-                        "Ask each time".into(),
-                    ],
-                    on,
-                    |d, ix| d.save_password = save_at(ix),
-                    window,
-                    cx,
-                );
-                rows.push(self.row("Keep the password", save, cx));
-            }
-
-            // Encryption, in the words of the driver's own client.
-            let modes = SslMode::of(&draft.driver);
-            let labels: Vec<String> = modes
-                .iter()
-                .map(|mode| mode.word(&draft.driver).to_string())
-                .collect();
-            let on = modes
-                .iter()
-                .position(|mode| *mode == draft.ssl_mode)
-                .unwrap_or(usize::MAX);
-            let ssl = self.chips(
-                &SSL_CHIPS[..modes.len()],
-                labels,
-                on,
-                |d, ix| {
-                    if let Some(mode) = SslMode::of(&d.driver).get(ix) {
-                        d.ssl_mode = *mode;
-                    }
-                },
-                window,
-                cx,
-            );
-            rows.push(self.row("Encryption", ssl, cx));
-            if draft.ssl_mode != SslMode::Disable {
-                for (which, label) in [
-                    (Input::SslCa, "CA file"),
-                    (Input::SslCert, "Client certificate"),
-                    (Input::SslKey, "Client key"),
-                ] {
-                    let field = self.field(which, window, cx);
-                    rows.push(self.row(label, field, cx));
-                }
-            }
-
-            // The SSH tunnel.
-            let ssh = self.check(
-                "form-ssh",
-                "Through an SSH tunnel",
-                draft.ssh,
-                |d| d.ssh = !d.ssh,
-                window,
-                cx,
-            );
-            rows.push(self.row("SSH", ssh, cx));
-            if draft.ssh {
-                for (which, label) in [
-                    (Input::SshHost, "SSH host"),
-                    (Input::SshPort, "SSH port"),
-                    (Input::SshUser, "SSH user"),
-                ] {
-                    let field = self.field(which, window, cx);
-                    rows.push(self.row(label, field, cx));
-                }
-                let on = SshAuth::ALL
-                    .iter()
-                    .position(|auth| *auth == draft.ssh_auth)
-                    .unwrap_or(0);
-                let auth = self.chips(
-                    &SSH_AUTH_CHIPS,
-                    SSH_AUTH_LABELS
-                        .iter()
-                        .map(|label| label.to_string())
-                        .collect(),
-                    on,
-                    |d, ix| d.ssh_auth = SshAuth::ALL[ix.min(2)],
-                    window,
-                    cx,
-                );
-                rows.push(self.row("SSH authentication", auth, cx));
-                if draft.ssh_auth == SshAuth::Key {
-                    let key = self.field(Input::SshKey, window, cx);
-                    rows.push(self.row("SSH key file", key, cx));
-                }
-                let local = self.field(Input::SshLocalPort, window, cx);
-                rows.push(self.row("Local port", local, cx));
-            }
-        }
-
-        let tx = self.chips(
-            &TX_CHIPS,
-            vec!["Auto-commit".into(), "Manual".into()],
-            usize::from(draft.transactions == Transactions::Manual),
-            |d, ix| {
-                d.transactions = if ix == 1 {
-                    Transactions::Manual
-                } else {
-                    Transactions::Auto
-                }
-            },
-            window,
-            cx,
-        );
-        rows.push(self.row("Transactions", tx, cx));
-        let read_only = self.check(
-            "form-read-only",
-            "Read-only",
-            draft.read_only,
-            |d| d.read_only = !d.read_only,
-            window,
-            cx,
-        );
-        rows.push(self.row("", read_only, cx));
-        let idle = self.field(Input::AutoDisconnect, window, cx);
-        rows.push(self.row("Disconnect when idle (s)", idle, cx));
-        let place = self.chips(
-            &PLACE_CHIPS,
-            vec!["This workspace".into(), "Every workspace".into()],
-            usize::from(draft.place == Place::User),
-            |d, ix| {
-                d.place = if ix == 1 {
-                    Place::User
-                } else {
-                    Place::Workspace
-                }
-            },
-            window,
-            cx,
-        );
-        rows.push(self.row("Kept for", place, cx));
-
+impl ConnectionForm {
+    fn messages(&self, theme: &Theme) -> Vec<gpui::Div> {
         // What is wrong, then what was done.
         let mut lines: Vec<(String, gpui::Hsla)> = self
             .problems
@@ -1626,6 +1517,280 @@ impl Render for ConnectionForm {
             Some(Said::Error(text)) => lines.push((text.clone(), theme.text_dangerous)),
             None => {}
         }
+        lines
+            .into_iter()
+            .map(|(text, color)| wrapped(SharedString::from(text), None).text_color(color))
+            .collect()
+    }
+
+    fn render_form(
+        &mut self,
+        size: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tui = Skin::current(cx) == Skin::Tui;
+        let theme = cx.global::<Theme>().clone();
+        let m = *cx.global::<Metrics>();
+        let cell = Cell::current(cx);
+        let layout = FormLayout::fit(size.width.into(), size.height.into(), &m);
+        self.order.clear();
+        let draft = self.draft.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        let title = match (&self.editing, self.gone) {
+            (None, _) => "New Connection".to_string(),
+            (Some(_), false) => format!("Connection {}", self.title()),
+            (Some(_), true) => format!("Connection {} (gone from its file)", self.title()),
+        };
+        rows.push(if tui {
+            div()
+                .h(px(cell.h))
+                .text_color(theme.text_primary)
+                .child(SharedString::from(title))
+                .into_any_element()
+        } else {
+            wrapped(SharedString::from(title), None)
+                .line_height(px(m.dialog_title_line))
+                .mb(px(m.dialog_title_gap))
+                .text_size(px(m.dialog_title_font))
+                .text_color(theme.text_primary)
+                .into_any_element()
+        });
+
+        let name = self.field(Input::Name, &layout, window, cx);
+        rows.push(layout.row("Name", name, cx));
+
+        let labels: Vec<String> = DRIVERS
+            .iter()
+            .map(|row| Driver::from(row.id.to_string()).name().to_string())
+            .collect();
+        let on = DRIVERS
+            .iter()
+            .position(|row| row.id == draft.driver.id())
+            .unwrap_or(usize::MAX);
+        let drivers = self.chips(
+            &DRIVER_CHIPS[..DRIVERS.len().min(DRIVER_CHIPS.len())],
+            labels,
+            on,
+            |d, ix| d.set_driver(Driver::from(DRIVERS[ix].id.to_string())),
+            window,
+            cx,
+        );
+        rows.push(layout.row("Driver", drivers, cx));
+
+        let by = self.chips(
+            &BY_CHIPS,
+            vec!["Fields".into(), "URL".into()],
+            usize::from(draft.by_url),
+            |d, ix| d.set_by_url(ix == 1),
+            window,
+            cx,
+        );
+        rows.push(layout.row("Connect by", by, cx));
+
+        let file = draft.is_file();
+        if draft.by_url {
+            let url = self.field(Input::Url, &layout, window, cx);
+            rows.push(layout.row("URL", url, cx));
+        } else if file {
+            if !draft.memory {
+                let file_row = self.file_row(&layout, window, cx);
+                rows.push(layout.row("File", file_row, cx));
+            }
+            let memory = self.check(
+                "form-memory",
+                "In memory",
+                draft.memory,
+                |d| {
+                    d.memory = !d.memory;
+                    d.fields_changed();
+                },
+                window,
+                cx,
+            );
+            rows.push(layout.row(if draft.memory { "File" } else { "" }, memory, cx));
+        } else {
+            for (which, label) in [
+                (Input::Host, "Host"),
+                (Input::Port, "Port"),
+                (Input::Database, "Database"),
+            ] {
+                let field = self.field(which, &layout, window, cx);
+                rows.push(layout.row(label, field, cx));
+            }
+        }
+        if !file {
+            let user = self.field(Input::User, &layout, window, cx);
+            rows.push(layout.row("User", user, cx));
+            let pgpass = draft.row().is_some_and(|row| row.pgpass);
+            let mut labels = vec!["Password".to_string(), "None".to_string()];
+            if pgpass {
+                labels.push("~/.pgpass".to_string());
+            }
+            let count = labels.len();
+            let on = match draft.auth {
+                Auth::Password => 0,
+                Auth::None => 1,
+                Auth::Pgpass => 2,
+            };
+            let auth = self.chips(
+                &AUTH_CHIPS[..count],
+                labels,
+                on,
+                |d, ix| d.auth = auth_at(ix),
+                window,
+                cx,
+            );
+            rows.push(layout.row("Authentication", auth, cx));
+            if draft.auth == Auth::Password {
+                let password = self.field(Input::Password, &layout, window, cx);
+                rows.push(layout.row("Password", password, cx));
+                let on = match draft.save_password {
+                    SavePassword::Forever => 0,
+                    SavePassword::UntilRestart => 1,
+                    SavePassword::Never => 2,
+                };
+                let save = self.chips(
+                    &SAVE_CHIPS,
+                    vec![
+                        "In the keyring".into(),
+                        "Until WEEP quits".into(),
+                        "Ask each time".into(),
+                    ],
+                    on,
+                    |d, ix| d.save_password = save_at(ix),
+                    window,
+                    cx,
+                );
+                rows.push(layout.row("Keep the password", save, cx));
+            }
+
+            // Encryption, in the words of the driver's own client.
+            let modes = SslMode::of(&draft.driver);
+            let labels: Vec<String> = modes
+                .iter()
+                .map(|mode| mode.word(&draft.driver).to_string())
+                .collect();
+            let on = modes
+                .iter()
+                .position(|mode| *mode == draft.ssl_mode)
+                .unwrap_or(usize::MAX);
+            let ssl = self.chips(
+                &SSL_CHIPS[..modes.len()],
+                labels,
+                on,
+                |d, ix| {
+                    if let Some(mode) = SslMode::of(&d.driver).get(ix) {
+                        d.ssl_mode = *mode;
+                    }
+                },
+                window,
+                cx,
+            );
+            rows.push(layout.row("Encryption", ssl, cx));
+            if draft.ssl_mode != SslMode::Disable
+                || !draft.ssl_cert.is_empty()
+                || !draft.ssl_key.is_empty()
+                || [Input::SslCert, Input::SslKey]
+                    .iter()
+                    .any(|i| self.inputs[i].read(cx).focus_handle(cx).is_focused(window))
+            {
+                for (which, label) in [
+                    (Input::SslCa, "CA file"),
+                    (Input::SslCert, "Client certificate"),
+                    (Input::SslKey, "Client key"),
+                ] {
+                    let field = self.field(which, &layout, window, cx);
+                    rows.push(layout.row(label, field, cx));
+                }
+            }
+
+            // The SSH tunnel.
+            let ssh = self.check(
+                "form-ssh",
+                "Through an SSH tunnel",
+                draft.ssh,
+                |d| d.ssh = !d.ssh,
+                window,
+                cx,
+            );
+            rows.push(layout.row("SSH", ssh, cx));
+            if draft.ssh {
+                for (which, label) in [
+                    (Input::SshHost, "SSH host"),
+                    (Input::SshPort, "SSH port"),
+                    (Input::SshUser, "SSH user"),
+                ] {
+                    let field = self.field(which, &layout, window, cx);
+                    rows.push(layout.row(label, field, cx));
+                }
+                let on = SshAuth::ALL
+                    .iter()
+                    .position(|auth| *auth == draft.ssh_auth)
+                    .unwrap_or(0);
+                let auth = self.chips(
+                    &SSH_AUTH_CHIPS,
+                    SSH_AUTH_LABELS
+                        .iter()
+                        .map(|label| label.to_string())
+                        .collect(),
+                    on,
+                    |d, ix| d.ssh_auth = SshAuth::ALL[ix.min(2)],
+                    window,
+                    cx,
+                );
+                rows.push(layout.row("SSH authentication", auth, cx));
+                if draft.ssh_auth == SshAuth::Key {
+                    let key = self.field(Input::SshKey, &layout, window, cx);
+                    rows.push(layout.row("SSH key file", key, cx));
+                }
+                let local = self.field(Input::SshLocalPort, &layout, window, cx);
+                rows.push(layout.row("Local port", local, cx));
+            }
+        }
+
+        let tx = self.chips(
+            &TX_CHIPS,
+            vec!["Auto-commit".into(), "Manual".into()],
+            usize::from(draft.transactions == Transactions::Manual),
+            |d, ix| {
+                d.transactions = if ix == 1 {
+                    Transactions::Manual
+                } else {
+                    Transactions::Auto
+                }
+            },
+            window,
+            cx,
+        );
+        rows.push(layout.row("Transactions", tx, cx));
+        let read_only = self.check(
+            "form-read-only",
+            "Read-only",
+            draft.read_only,
+            |d| d.read_only = !d.read_only,
+            window,
+            cx,
+        );
+        rows.push(layout.row("", read_only, cx));
+        let idle = self.field(Input::AutoDisconnect, &layout, window, cx);
+        rows.push(layout.row("Disconnect when idle (s)", idle, cx));
+        let place = self.chips(
+            &PLACE_CHIPS,
+            vec!["This workspace".into(), "Every workspace".into()],
+            usize::from(draft.place == Place::User),
+            |d, ix| {
+                d.place = if ix == 1 {
+                    Place::User
+                } else {
+                    Place::Workspace
+                }
+            },
+            window,
+            cx,
+        );
+        rows.push(layout.row("Kept for", place, cx));
 
         let save = self.button(
             "form-save",
@@ -1662,24 +1827,18 @@ impl Render for ConnectionForm {
             })
             .flex()
             .items_center()
+            .when(!tui, |d| d.flex_wrap())
             .gap(px(gap))
             .child(save)
             .child(test)
             .child(div().flex_1())
             .children(delete);
-        let said = lines.into_iter().map(|(text, color)| {
-            div()
-                .when(!tui, |d| d.mt(px(m.dialog_check_gap)))
-                .text_color(color)
-                .child(SharedString::from(text))
-        });
-
         let column = div()
             .flex()
             .flex_col()
             .children(rows)
             .child(buttons)
-            .children(said);
+            .when(tui, |d| d.children(self.messages(&theme)));
         let column = if tui {
             column
                 .w(cell.cols(LABEL_COLS + FIELD_COLS + 4))
@@ -1691,31 +1850,31 @@ impl Render for ConnectionForm {
                 .w(px(FORM_WIDTH * m.zoom))
                 .max_w_full()
                 .mx_auto()
-                .pt(px(m.settings_field_top))
-                .pb(px(m.settings_field_top))
+                .py(px(layout.top))
         };
+        if !tui && self.scroll.bounds().size != size {
+            if let Some(active) = self.order.iter().find(|h| h.is_focused(window)) {
+                focus_cycle::request_reveal(active);
+            }
+        }
         div()
             .id("connection-form")
-            // A pane narrower than the column keeps a margin each side.
-            .when(!tui, |d| d.px(px(m.dialog_pad)))
+            .when(!tui, |d| d.px(px(layout.inset)))
             .key_context("ConnectionForm")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|form, _: &crate::actions::Save, _, cx| form.save(cx)))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .font_family(if tui {
-                theme.mono_font.clone()
-            } else {
-                theme.ui_font.clone()
-            })
-            .text_size(px(if tui { cell.font_size } else { m.ui_font_size }))
+            .map(|d| theme.panel_text(d, tui.then_some(cell)))
             .when(tui, |d| d.line_height(px(cell.h)))
             .text_color(theme.text_primary)
             .child(focus_cycle::scrolls(&self.scroll))
             .child(column)
             .child(focus_cycle::scrolls_end())
+            .into_any_element()
     }
 }
 
@@ -1725,12 +1884,84 @@ mod tests {
     use weep_db::form::Shape;
 
     #[test]
+    fn narrow_connection_panes_keep_the_whole_name_field() {
+        let m = Metrics::at(1.55);
+        let layout = FormLayout::fit(301., 150., &m);
+        assert!(layout.stacked);
+        assert!(301. - 2. * layout.inset > LABEL_WIDTH * m.zoom);
+        let bottom = layout.top
+            + m.dialog_title_line
+            + m.dialog_title_gap
+            + m.settings_label_line
+            + m.settings_scope_chip_gap
+            + m.settings_control_height
+            + m.focus_outline
+            + m.control_border;
+        assert!(bottom <= 150.);
+        assert!(layout.field_margin >= m.settings_label_line + m.settings_scope_chip_gap);
+    }
+
+    #[test]
+    fn form_switches_columns_at_the_control_width_and_bounds_the_focus_margin() {
+        for zoom in [0.8, 1., 1.2, 1.55, 1.7, 2.] {
+            let m = Metrics::at(zoom);
+            let wide = FORM_WIDTH * zoom + 2. * m.dialog_pad;
+            let fit = FormLayout::fit(wide, 700. * zoom, &m);
+            assert!(!fit.stacked);
+            assert_eq!(fit.inset, m.dialog_pad);
+            assert_eq!(fit.top, m.settings_field_top);
+            for h in [0., m.settings_control_height, 52. * zoom, 88. * zoom] {
+                let narrow = FormLayout::fit(260. * zoom, h, &m);
+                assert!(narrow.stacked);
+                assert!(narrow.field_margin >= 0.);
+                let ring = m.focus_outline + m.control_border;
+                let input = m.settings_control_height + ring;
+                assert!(narrow.field_margin + input <= h.max(input) + 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn the_label_and_input_stay_together_above_a_two_line_reply() {
+        let m = Metrics::at(1.55);
+        let height = 150. - 2. * (m.settings_label_line + m.settings_scope_chip_gap);
+        let margin = FormLayout::fit(301., height, &m).field_margin;
+        let shift = focus_cycle::reveal_shift(
+            200. - margin,
+            200. + m.settings_control_height + margin,
+            0.,
+            height,
+        );
+        let y = 200. + shift;
+        assert!(y >= m.settings_label_line + m.settings_scope_chip_gap);
+        assert!(y + m.settings_control_height + m.focus_outline <= height);
+    }
+
+    #[test]
+    fn a_failed_submit_targets_the_input_that_needs_correction() {
+        let mut draft = Draft::new(Driver::Sqlite, Place::Workspace);
+        let input = |d: &Draft| Input::correction(d.check()[0].field, d);
+        assert_eq!(input(&draft), Some(Input::File));
+
+        draft.set_driver(Driver::Postgresql);
+        draft.port = "65536".into();
+        assert_eq!(input(&draft), Some(Input::Port));
+        draft.port.clear();
+        draft.ssl_cert = "client.pem".into();
+        assert_eq!(input(&draft), Some(Input::SslKey));
+        draft.ssl_cert.clear();
+        draft.ssl_key = "private.pem".into();
+        assert_eq!(input(&draft), Some(Input::SslCert));
+    }
+
+    #[test]
     fn test_connection_says_what_answered() {
         let server = ServerInfo {
             product: "PostgreSQL".into(),
             version: "17.2".into(),
             ..ServerInfo::default()
         };
+        assert!(server_reply(&server, Duration::from_micros(20)).ends_with("<0.1 ms"));
         assert_eq!(
             tested_text(&Ok((server, Duration::from_micros(1500)))),
             "Connected: PostgreSQL 17.2, answered in 1.5 ms"

@@ -7,7 +7,7 @@
 
 use crate::actions::{Cancel, MoveDown, MoveLeft, MoveRight, MoveUp, Newline};
 use crate::assets::{file_icon, icon};
-use crate::editor::{EditorView, Search};
+use crate::editor::{EditorView, SearchMatches};
 use crate::goto::OpenDocument;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
@@ -195,18 +195,12 @@ impl UsagesPanel {
             }
         };
         let usage = file.usages[u].clone();
-        let matches: Vec<Range<usize>> = file.usages.iter().map(|x| x.range.clone()).collect();
+        let matches: SearchMatches = file.usages.iter().map(|x| x.range.clone()).collect();
         editor.update(cx, |e, cx| {
             let buffer = &e.document.read(cx).buffer;
             let at = caret(buffer, usage.open_row, &usage.range);
             e.goto(at.row, at.column, cx);
-            e.set_search(
-                Some(Search {
-                    matches,
-                    current: Some(u),
-                }),
-                cx,
-            );
+            e.set_search(Some(matches), cx);
         });
     }
 
@@ -786,8 +780,7 @@ impl Render for UsagesPanel {
             .size_full()
             .pt(px(m.usages_gap_top))
             .pb(px(m.usages_gap_bottom))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(
                 div()
                     .occlude()
