@@ -18,13 +18,10 @@ impl EditorView {
     pub(super) fn layout_overview(&mut self, conflicts: &[usize], window: &Window, cx: &App) {
         let tm = self.tm;
         let width = px(skin::snap(window, tm.scrollbar_mark_height));
-        let zone = crate::scrollbar::zone(tm.scrollbar_thumb, cx.global::<Metrics>());
-        let edge = (tm.scrollbar_mark_width + tm.scrollbar_mark_height).max(zone);
+        let edge = overview_edge(cx.global::<Metrics>());
         let bounds = self.last_bounds;
         let scale = window.scale_factor();
-        let height = ((bounds.size.height - self.bar_top - px(tm.scrollbar_mark_width)) * scale)
-            .floor()
-            / scale;
+        let height = ((bounds.size.height - px(tm.scrollbar_mark_width)) * scale).floor() / scale;
         let total = self.content_height(cx) + self.top_inset;
         let hunks = &self.document.read(cx).hunks;
         if !self.options.scrollbar_marks
@@ -43,7 +40,7 @@ impl EditorView {
             bounds: Bounds::new(
                 point(
                     px(skin::snap(window, f32::from(bounds.right()) - edge)) - width,
-                    bounds.top() + self.bar_top,
+                    bounds.top(),
                 ),
                 size(width, height),
             ),

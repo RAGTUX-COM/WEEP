@@ -594,15 +594,10 @@ pub mod metrics {
     /// 400-409 x 112.5-123, the ink 3 into its box as `run-gutter.svg`'s).
     pub const RUN_ICON_MENU_DX: f32 = 1.;
     pub const RUN_ICON_MENU_DY: f32 = 0.67;
-    /// The file status badge at the editor's top right: a 20 px box in the
-    /// middle of the first line (`editor::file_status_top`, WEEP's own:
-    /// Fleet's is 6 under the editor area's top) and 22 in from the island's
-    /// right edge
-    /// (ink 1232.67-1252 x 82-102 on a 1274 island), on a 6 px margin in
-    /// the island's colour that cuts the current line's wash around it
-    /// (1226.67-1258.67) and around the widget's header (1142-1258.67).
+    /// Outer corners of the in-editor Find and problems backgrounds.
+    /// Fleet 1.48.261 on Windows, measured at 110 % and 200 %.
+    pub const EDITOR_OVERLAY_RADIUS: f32 = 6.;
     pub const FILE_STATUS_SIZE: f32 = 20.;
-    pub const FILE_STATUS_RIGHT: f32 = 22.;
     pub const FILE_STATUS_MARGIN: f32 = 6.;
     pub const FILE_STATUS_RADIUS: f32 = 4.;
     /// The count tag's side padding past its text (the "2 errors" tag is
@@ -621,12 +616,10 @@ pub mod metrics {
     /// 1236-1246.67).
     pub const PROBLEMS_HEADER_GAP: f32 = 8.;
     pub const PROBLEMS_BUTTON_GAP: f32 = 2.;
-    /// The problems card: 358.67 wide, its right edge 11.33 in from the
-    /// island's (904-1262.67), 6 under the badge (its border at 108); 36 px
+    /// The problems card: 358.67 wide, 6 under the badge; 36 px
     /// rows with a 16 px icon 8 in and the text 36 in; `:line` 9.33 from the
     /// right.
     pub const PROBLEMS_CARD_WIDTH: f32 = 358.67;
-    pub const PROBLEMS_CARD_RIGHT: f32 = 11.33;
     pub const PROBLEMS_CARD_GAP: f32 = 6.;
     pub const PROBLEMS_CARD_PAD: f32 = 1.33;
     pub const PROBLEMS_ROW_HEIGHT: f32 = 36.;
@@ -1188,7 +1181,9 @@ pub mod metrics {
     /// 150 % are within a device pixel of them.
     pub const FIND_BAR_WIDTH: f32 = 416.;
     pub const FIND_BAR_HEIGHT: f32 = 28.;
-    pub const FIND_BAR_RIGHT: f32 = 16.;
+    /// In the editor, 4 around the fields, except at their shared edge
+    /// (half the row gap) and to the left of the chevron (8).
+    pub const EDITOR_FIND_PAD: f32 = 4.;
     /// The terminal's search bar (no chevron): its field 442 wide, the editor
     /// field and the chevron's 26 together, and 20 from the island's right edge
     /// (M10 pass, Linux, `terminal-linux`: the border box 810-1252 x 524-552).
@@ -1228,10 +1223,8 @@ pub mod metrics {
     /// A bar opened on a query (from the selection, or Ctrl+H) does not push,
     /// and neither does the replace row (seventeenth pass).
     pub const FIND_BAR_PUSH: f32 = 52.;
-    /// Where the bar lies over the text it hides it under `island.background`:
-    /// line 1 cut 3 above the field and 8 left of the chevron's box (the
-    /// `find-tab` scene's `reopen`, ±1). Below the last row: an estimate
-    /// (no text there in the shots).
+    /// The detached bar covers 3 above and below its field. All bars
+    /// leave 8 on the left (`find-tab`, `reopen`).
     pub const FIND_BAR_COVER_TOP: f32 = 3.;
     pub const FIND_BAR_COVER_LEFT: f32 = 8.;
     pub const FIND_BAR_COVER_BOTTOM: f32 = 3.;
@@ -2374,7 +2367,7 @@ scaled_metrics!(
     run_icon_menu_dx = RUN_ICON_MENU_DX,
     run_icon_menu_dy = RUN_ICON_MENU_DY,
     file_status_size = FILE_STATUS_SIZE,
-    file_status_right = FILE_STATUS_RIGHT,
+    editor_overlay_radius = EDITOR_OVERLAY_RADIUS,
     file_status_margin = FILE_STATUS_MARGIN,
     file_status_radius = FILE_STATUS_RADIUS,
     file_status_tag_pad_x = FILE_STATUS_TAG_PAD_X,
@@ -2384,7 +2377,6 @@ scaled_metrics!(
     problems_header_gap = PROBLEMS_HEADER_GAP,
     problems_button_gap = PROBLEMS_BUTTON_GAP,
     problems_card_width = PROBLEMS_CARD_WIDTH,
-    problems_card_right = PROBLEMS_CARD_RIGHT,
     problems_card_gap = PROBLEMS_CARD_GAP,
     problems_card_pad = PROBLEMS_CARD_PAD,
     problems_row_height = PROBLEMS_ROW_HEIGHT,
@@ -2665,6 +2657,7 @@ scaled_metrics!(
     usages_close_top = USAGES_CLOSE_TOP,
     find_bar_width = FIND_BAR_WIDTH,
     find_bar_height = FIND_BAR_HEIGHT,
+    editor_find_pad = EDITOR_FIND_PAD,
     find_bar_push = FIND_BAR_PUSH,
     banner_top = BANNER_TOP,
     banner_height = BANNER_HEIGHT,
@@ -2684,7 +2677,6 @@ scaled_metrics!(
     big_file_line = BIG_FILE_LINE,
     big_file_links_gap = BIG_FILE_LINKS_GAP,
     big_file_link_pad_x = BIG_FILE_LINK_PAD_X,
-    find_bar_right = FIND_BAR_RIGHT,
     find_bar_detached_width = FIND_BAR_DETACHED_WIDTH,
     find_bar_detached_right = FIND_BAR_DETACHED_RIGHT,
     find_bar_top = FIND_BAR_TOP,

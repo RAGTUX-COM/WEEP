@@ -13,6 +13,7 @@
 
 use crate::actions::{GoToNextHistoryItem, GoToPrevHistoryItem};
 use crate::assets::icon;
+use crate::editor::selection_shape::Piece;
 use crate::editor::{EditorEvent, EditorView, SearchMatches};
 use crate::input::{InputEvent, TextInput};
 use crate::list_popup::{tui_gap, tui_input_row, tui_toggle};
@@ -245,6 +246,7 @@ impl FindBar {
         if self.is_open() {
             self.origin = self.selection(cx);
             self.search(SearchFrom::Caret, cx);
+            self.reserve_editor_space(cx);
         }
         cx.notify();
     }
@@ -289,6 +291,7 @@ impl FindBar {
         let handle = field.read(cx).focus_handle(cx);
         handle.focus(window, cx);
         self.search(SearchFrom::Caret, cx);
+        self.reserve_editor_space(cx);
         cx.notify();
     }
 
@@ -496,6 +499,7 @@ impl FindBar {
             let handle = self.find.read(cx).focus_handle(cx);
             handle.focus(window, cx);
         }
+        self.reserve_editor_space(cx);
         cx.notify();
     }
 
@@ -838,26 +842,16 @@ fn bar_icon(
         })
 }
 
-fn separator(theme: &Theme, m: &Metrics) -> Div {
+fn separator(theme: &Theme, m: &Metrics, stroke: gpui::Pixels) -> Div {
     div()
-        .w(px(1.))
+        .w(stroke)
         .h(px(m.find_bar_separator_height))
         .flex_shrink_0()
         .bg(theme.separator)
 }
 
-fn frame_border(focused: bool, window: &Window, m: &Metrics) -> gpui::Pixels {
-    if focused {
-        crate::theme::device_line(window, m.input_focus_border)
-    } else {
-        px(1.)
-    }
-}
-
-/// A field's frame: `inputField.border.default`, or when `focused` the 1.33
-/// focus border inside the 2 px focus outline (batch 5).
-fn frame(focused: bool, width: f32, window: &Window, theme: &Theme, m: &Metrics) -> Div {
-    let border = frame_border(focused, window, m);
+/// The focus ring sits outside the field so it never shifts its contents.
+fn frame(focused: bool, width: f32, border: gpui::Pixels, theme: &Theme, m: &Metrics) -> Div {
     div()
         .w(px(width))
         .flex_shrink_0()
@@ -906,11 +900,11 @@ impl FindLayout {
         self.floating || self.inset(height, first, false, m) == 0.
     }
 
-    fn fit(w: f32, h: f32, host: Host, replace: bool, m: &Metrics) -> Self {
+    fn fit(w: f32, h: f32, host: Host, replace: bool, editor_gutter: f32, m: &Metrics) -> Self {
         let (natural, right, left) = if host == Host::Editor {
             (
                 m.find_bar_width,
-                m.find_bar_right,
+                editor_gutter + m.editor_find_pad,
                 m.icon_size + m.find_bar_chevron_gap,
             )
         } else {
@@ -927,7 +921,7 @@ impl FindLayout {
             + m.find_bar_pad_right
             + 2. * m.input_focus_border
             + 2. * m.find_bar_toggle_gap
-            + 2.;
+            + 2. * if host == Host::Editor { m.zoom } else { 1. };
         let gaps = m.find_bar_counter_gap
             + m.find_bar_arrow_gap
             + m.find_bar_separator_gap_right
@@ -949,6 +943,31 @@ impl FindLayout {
     }
 }
 
+fn replace_cover(radius: f32, background: Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            // The left edge turns in under the chevron. The right edge
+            // continues straight from the search row.
+            let cover = Piece {
+                left: skin::snap(window, bounds.left().into()),
+                right: skin::snap(window, bounds.right().into()),
+                convex: [0., 0., radius, radius],
+                concave: [radius, 0., 0., 0.],
+            };
+            crate::editor::paint_selection_piece(
+                &cover,
+                bounds.top(),
+                bounds.size.height,
+                background,
+                window,
+            );
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 fn find_band(stacked: bool, replace: bool, m: &Metrics) -> f32 {
     let extra = if stacked { m.find_bar_height } else { 0. };
     let replace_row = if replace {
@@ -961,7 +980,7 @@ fn find_band(stacked: bool, replace: bool, m: &Metrics) -> f32 {
 
 pub(crate) fn diff_bar_space(bounds: gpui::Size<gpui::Pixels>, m: &Metrics) -> (f32, f32) {
     let h = bounds.height.into();
-    let layout = FindLayout::fit(bounds.width.into(), h, Host::Diff, false, m);
+    let layout = FindLayout::fit(bounds.width.into(), h, Host::Diff, false, 0., m);
     if layout.outside_diff(h, m) {
         (0., 0.)
     } else {
@@ -978,6 +997,7 @@ pub(crate) fn terminal_bar_height(bounds: gpui::Size<gpui::Pixels>, m: &Metrics)
         bounds.height.into(),
         Host::Terminal,
         false,
+        0.,
         m,
     );
     m.find_bar_height * if layout.stacked { 2. } else { 1. }
@@ -1007,6 +1027,53 @@ impl Render for FindBar {
 }
 
 impl FindBar {
+    // The editor renders before the bar's container query. Reserve the new
+    // height now so its badge moves in the same frame as the fields.
+    fn reserve_editor_space(&self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        if Skin::current(cx) != Skin::Tui {
+            let size = editor.read(cx).eval_view_bounds().size;
+            let m = *cx.global::<Metrics>();
+            self.layout_bar(size, &m, cx);
+        }
+    }
+
+    fn layout_bar(
+        &self,
+        size: gpui::Size<gpui::Pixels>,
+        m: &Metrics,
+        cx: &mut Context<Self>,
+    ) -> (FindLayout, bool) {
+        let height = size.height.into();
+        let gutter = self
+            .editor
+            .as_ref()
+            .map_or(0., |e| e.read(cx).overlay_gutter(cx));
+        let layout = FindLayout::fit(
+            size.width.into(),
+            height,
+            self.host,
+            self.replace_shown,
+            gutter,
+            m,
+        );
+        let outside = if let Some(editor) = &self.editor {
+            let line = editor.read(cx).line_height();
+            let inset = layout.inset(height, line.into(), self.replace_shown, m);
+            editor.update(cx, |e, cx| {
+                e.set_find_inset(px(inset), self.current.is_some(), cx)
+            });
+            inset == 0.
+        } else if self.host == Host::Grid {
+            height + 1. < grid_bar_height(m)
+        } else {
+            self.host == Host::Diff && layout.outside_diff(height, m)
+        };
+        (layout, outside)
+    }
+
     fn fields(
         &self,
         size: gpui::Size<gpui::Pixels>,
@@ -1023,6 +1090,30 @@ impl FindBar {
             m.find_bar_top = m.find_bar_cover_top;
             m.find_bar_detached_right = m.find_bar_cover_left;
         }
+        let (layout, outside) = self.layout_bar(size, &m, cx);
+        let field_width = layout.width;
+        let editor_field = self.host == Host::Editor;
+        let field_frame = |focused| {
+            let border = if editor_field {
+                px(m.control_border_at(window.scale_factor()))
+            } else if focused {
+                crate::theme::device_line(window, m.input_focus_border)
+            } else {
+                px(1.)
+            };
+            // Fleet measures the text inset from the outside of the border.
+            let pad = if editor_field {
+                (window.pixel_snap(px(m.find_bar_pad_left)) - border).max(px(0.))
+            } else {
+                px(m.find_bar_pad_left)
+            };
+            frame(focused, field_width, border, &theme, &m).pl(pad)
+        };
+        let stroke = if editor_field {
+            crate::theme::device_line(window, m.zoom)
+        } else {
+            px(1.)
+        };
         let entity = cx.entity();
         let find_focused = self.find.read(cx).is_focused(window);
         let replace_focused = self.replace.read(cx).is_focused(window);
@@ -1054,14 +1145,6 @@ impl FindBar {
                     })
                     .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)))
             };
-        let layout = FindLayout::fit(
-            size.width.into(),
-            size.height.into(),
-            self.host,
-            self.replace_shown,
-            &m,
-        );
-        let field_width = layout.width;
         let counter = if self.host == Host::Grid
             && self.error.is_none()
             && field_width >= m.find_bar_detached_width
@@ -1133,7 +1216,7 @@ impl FindBar {
                 .child(gap(m.find_bar_arrow_gap))
                 .child(down)
                 .child(gap(m.find_bar_close_gap))
-                .child(separator(&theme, &m))
+                .child(separator(&theme, &m, stroke))
                 .child(gap(m.find_bar_separator_gap_right))
                 .child(toggle(
                     "find-case",
@@ -1159,26 +1242,12 @@ impl FindBar {
                     Stop::Regex,
                 ))
                 .child(gap(m.find_bar_separator_gap_left))
-                .child(separator(&theme, &m))
+                .child(separator(&theme, &m, stroke))
                 .child(gap(m.find_bar_close_gap))
                 .child(close)
         };
-        let field = frame(find_frame_focused, field_width, window, &theme, &m)
-            .pl(px(m.find_bar_pad_left))
-            .pr(px(m.find_bar_pad_right));
+        let field = field_frame(find_frame_focused).pr(px(m.find_bar_pad_right));
         let row = || div().flex().min_w_0().items_center();
-        let outside = if let Some(editor) = &self.editor {
-            let line = editor.read(cx).line_height();
-            let inset = layout.inset(size.height.into(), line.into(), self.replace_shown, &m);
-            editor.update(cx, |e, cx| {
-                e.set_find_inset(px(inset), self.current.is_some(), cx)
-            });
-            inset == 0.
-        } else if self.host == Host::Grid {
-            f32::from(size.height) + 1. < grid_bar_height(&m)
-        } else {
-            self.host == Host::Diff && layout.outside_diff(size.height.into(), &m)
-        };
         let pair = |frame: Div, input: Div, buttons: Div| {
             let line = px(m.find_bar_height);
             if layout.stacked {
@@ -1231,9 +1300,7 @@ impl FindBar {
                     })
                     .child(label)
             };
-            let frame = frame(replace_focused, field_width, window, &theme, &m)
-                .mt(px(m.find_bar_row_gap))
-                .pl(px(m.find_bar_pad_left))
+            let frame = field_frame(replace_focused)
                 .pr(px(m.find_bar_pad_right - m.find_bar_replace_button_pad_x));
             let buttons = row()
                 .child(button(
@@ -1259,23 +1326,60 @@ impl FindBar {
             .when_some(self.error.clone(), |d, error| {
                 d.tooltip(Tooltip::text(error))
             })
-            .pt(px(m.find_bar_cover_top))
-            .pl(px(m.find_bar_cover_left))
-            .pb(px(m.find_bar_cover_bottom))
-            .bg(theme.island_background)
             .flex()
             .flex_col()
             .items_end()
             .map(|d| theme.ui_text(d))
             .text_color(theme.text_primary)
-            // The bar sits over the text; clicks on it must not reach the editor.
-            .occlude()
-            .child(self.focus_node(cx))
-            .child(find_row)
-            .children(replace_row);
-        let top = px(m.find_bar_top - m.find_bar_cover_top);
-        let right = px(layout.right);
-        if layout.floating || outside {
+            .child(self.focus_node(cx));
+        let popup = layout.floating || outside;
+        let embedded = editor_field && !popup;
+        let bar = if embedded {
+            let pad = px(m.editor_find_pad);
+            let gap = window.pixel_snap(px(m.find_bar_row_gap));
+            let half_gap = window.pixel_snap(gap / 2.);
+            let width = field_width + m.find_bar_cover_left + m.icon_size + m.find_bar_chevron_gap;
+            let search = find_row
+                .w(px(width) + pad)
+                .justify_end()
+                .pr(pad)
+                .pt(pad)
+                .pb(if self.replace_shown { half_gap } else { pad })
+                .bg(theme.island_background)
+                .rounded(px(m.editor_overlay_radius))
+                .when(replace_row.is_some(), |d| d.rounded_br(px(0.)))
+                .occlude();
+            bar.child(search).children(replace_row.map(|field| {
+                div()
+                    .relative()
+                    .px(pad)
+                    .pt(gap - half_gap)
+                    .pb(pad)
+                    .occlude()
+                    .child(replace_cover(
+                        m.editor_overlay_radius,
+                        theme.island_background,
+                    ))
+                    .child(field)
+            }))
+        } else {
+            bar.pt(px(m.find_bar_cover_top))
+                .pl(px(m.find_bar_cover_left))
+                .pb(px(m.find_bar_cover_bottom))
+                .bg(theme.island_background)
+                .occlude()
+                .child(find_row)
+                .children(replace_row.map(|row| row.mt(px(m.find_bar_row_gap))))
+        };
+        let (top, right) = if embedded {
+            (
+                px(m.find_bar_top - m.editor_find_pad),
+                px(layout.right - m.editor_find_pad),
+            )
+        } else {
+            (px(m.find_bar_top - m.find_bar_cover_top), px(layout.right))
+        };
+        if popup {
             use gpui::{anchored, deferred, Anchor, AnchoredPositionMode};
             let popup = anchored().position_mode(AnchoredPositionMode::Local);
             let popup = if outside {
@@ -1494,7 +1598,7 @@ mod tests {
     fn a_diff_find_bar_must_leave_room_for_the_entire_first_line() {
         let mut m = Metrics::at(1.5);
         m.diff_row = 48.;
-        let layout = FindLayout::fit(1140., 450., Host::Diff, false, &m);
+        let layout = FindLayout::fit(1140., 450., Host::Diff, false, 0., &m);
         let band = super::find_band(layout.stacked, false, &m);
         let min = band + m.diff_card_header + m.diff_strip + m.diff_row + 2. * m.diff_card_padding;
         assert!(layout.outside_diff(min - 1., &m));
@@ -1505,11 +1609,11 @@ mod tests {
     fn search_in_a_split_comparison_never_covers_the_first_diff_row() {
         for z in [0.8, 1., 1.15, 1.55, 2.] {
             let m = Metrics::at(z);
-            let short = FindLayout::fit(505. * z, 86. * z, Host::Diff, false, &m);
+            let short = FindLayout::fit(505. * z, 86. * z, Host::Diff, false, 0., &m);
             assert!(short.outside_diff(86. * z, &m));
-            let small = FindLayout::fit(125. * z, 174. * z, Host::Diff, false, &m);
+            let small = FindLayout::fit(125. * z, 174. * z, Host::Diff, false, 0., &m);
             assert!(small.outside_diff(174. * z, &m));
-            let stacked = FindLayout::fit(236. * z, 220. * z, Host::Diff, false, &m);
+            let stacked = FindLayout::fit(236. * z, 220. * z, Host::Diff, false, 0., &m);
             assert!(stacked.stacked && !stacked.outside_diff(220. * z, &m));
             assert!(stacked.width + stacked.right + m.find_bar_cover_left + m.checkbox < 236. * z);
         }
@@ -1517,7 +1621,8 @@ mod tests {
     #[test]
     fn find_keeps_the_query_and_controls_in_a_narrow_editor() {
         let m = super::Metrics::at(1.55);
-        let bar = super::FindLayout::fit(301., 321., super::Host::Editor, true, &m);
+        let gutter = crate::editor::overlay_gutter(&m, false);
+        let bar = FindLayout::fit(301., 321., Host::Editor, true, gutter, &m);
         assert!(bar.stacked);
         assert!(
             bar.width + bar.right + m.find_bar_cover_left + m.icon_size + m.find_bar_chevron_gap
@@ -1534,10 +1639,11 @@ mod tests {
     #[test]
     fn find_leaves_a_line_to_read_below_the_bar() {
         let m = super::Metrics::at(2.);
-        let short = super::FindLayout::fit(388., 222., super::Host::Editor, true, &m);
+        let gutter = crate::editor::overlay_gutter(&m, false);
+        let short = FindLayout::fit(388., 222., Host::Editor, true, gutter, &m);
         assert!(!short.stacked);
         assert!(short.floating);
-        let tall = super::FindLayout::fit(388., 680., super::Host::Editor, true, &m);
+        let tall = FindLayout::fit(388., 680., Host::Editor, true, gutter, &m);
         assert!(tall.stacked);
         assert!(!tall.floating);
     }
@@ -1546,11 +1652,55 @@ mod tests {
     fn a_short_pane_leaves_a_full_text_line_even_when_find_fits_across() {
         let m = super::Metrics::at(1.55);
         for replace in [true, false] {
-            let bar = super::FindLayout::fit(820., 89., super::Host::Editor, replace, &m);
+            let gutter = crate::editor::overlay_gutter(&m, false);
+            let bar = FindLayout::fit(820., 89., Host::Editor, replace, gutter, &m);
             assert!(!bar.stacked);
             assert_eq!(bar.inset(89., 40., replace, &m), 0.);
             let full = super::find_band(false, replace, &m);
             assert_eq!(bar.inset(full + 40., 40., replace, &m), full);
+        }
+    }
+
+    #[test]
+    fn both_find_rows_clear_the_scrollbar_and_its_marks() {
+        for style in ["fleet", "wide", "vscode"] {
+            let settings =
+                weep_settings::Settings::parse(&format!(r#"{{"weep.scrollbar.thumb":"{style}"}}"#))
+                    .unwrap();
+            for z in [0.8, 1., 1.1, 1.15, 1.25, 1.5, 1.75, 2.] {
+                let m = Metrics::for_settings(z, &settings);
+                let zone = crate::scrollbar::zone(m.scrollbar_thumb, &m);
+                for git in [false, true] {
+                    let gutter = crate::editor::overlay_gutter(&m, git);
+                    let expected = if git {
+                        16.
+                    } else if style == "fleet" {
+                        12.
+                    } else {
+                        14.
+                    };
+                    assert!((gutter - expected * z).abs() < 0.001);
+                    assert!(gutter >= zone && gutter >= m.scrollbar_mark_width);
+                    for width in [245., 380., 740.] {
+                        let fit = |replace| {
+                            FindLayout::fit(width * z, 350. * z, Host::Editor, replace, gutter, &m)
+                        };
+                        let (find, both) = (fit(false), fit(true));
+                        assert!(!find.floating && !both.floating);
+                        assert_eq!(find.right, gutter + m.editor_find_pad);
+                        assert_eq!(
+                            (both.right, both.width, both.stacked),
+                            (find.right, find.width, find.stacked)
+                        );
+                        let left = m.find_bar_cover_left + m.icon_size + m.find_bar_chevron_gap;
+                        assert!(left + both.width + both.right <= width * z + 0.001);
+                        let row = m.find_bar_height * if both.stacked { 2. } else { 1. };
+                        let delta = both.inset(350. * z, 22. * z, true, &m)
+                            - find.inset(350. * z, 22. * z, false, &m);
+                        assert!((delta - row - m.find_bar_row_gap).abs() < 0.001);
+                    }
+                }
+            }
         }
     }
 
@@ -1560,14 +1710,15 @@ mod tests {
         for z in [0.8, 1., 1.1, 1.2, 1.55, 2.] {
             let m = Metrics::at(z);
             for (host, width, right) in [
-                (Host::Editor, m.find_bar_width, m.find_bar_right),
+                (Host::Editor, m.find_bar_width, 16. * z),
                 (
                     Host::Terminal,
                     m.find_bar_detached_width,
                     m.find_bar_detached_right,
                 ),
             ] {
-                let bar = FindLayout::fit(550. * z, 350. * z, host, false, &m);
+                let gutter = crate::editor::overlay_gutter(&m, false);
+                let bar = FindLayout::fit(550. * z, 350. * z, host, false, gutter, &m);
                 assert_eq!((bar.width, bar.right), (width, right));
                 assert!(!bar.stacked && !bar.floating);
             }

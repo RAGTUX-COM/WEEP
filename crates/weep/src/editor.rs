@@ -1494,10 +1494,6 @@ pub struct EditorView {
     /// (`weep.scrollbar.thumb` `vscode`) is drawn again when this changes.
     pointer_over: bool,
     gutter_action_hovered: bool,
-    /// Where the bar's track starts below the view's top: under the "ide"
-    /// corner's row, which ends over the bar's column (`corner::track_top`),
-    /// else 0. Set as the corner renders, read by the bar's paint and pointer.
-    bar_top: Pixels,
     hbar: crate::scrollbar::BarState,
     hbar_hovered: bool,
     text_width: Pixels,
@@ -1703,7 +1699,6 @@ impl EditorView {
             bar_hovered: false,
             pointer_over: false,
             gutter_action_hovered: false,
-            bar_top: px(0.),
             hbar: crate::scrollbar::BarState::default(),
             hbar_hovered: false,
             text_width: px(0.),
@@ -2008,6 +2003,11 @@ impl EditorView {
         }));
     }
 
+    pub(crate) fn overlay_gutter(&self, cx: &App) -> f32 {
+        let git = self.options.scrollbar_marks && !self.document.read(cx).hunks.is_empty();
+        overlay_gutter(cx.global::<Metrics>(), git)
+    }
+
     /// The file status badge, the problems widget over the editor's top
     /// right, and the hovered problem's tooltip (batch 11, twelfth pass).
     fn render_problems(
@@ -2016,9 +2016,6 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
-        // The bar's track starts under the "ide" corner's row, set below
-        // while that row shows.
-        self.bar_top = px(0.);
         if !self.options.file_status {
             return out;
         }
@@ -2042,20 +2039,22 @@ impl EditorView {
             .status_beside
             .get()
             .map_or(px(0.), |gap| self.last_bounds.size.width + gap);
-        // The box in the middle of the first line (`file_status_top`).
-        let box_top = file_status_top(m.file_status_size, self.tm.line_height);
-        // On a tall line (zoomed text) the margin stops its own width above
-        // the box, with round corners there too, the wash showing over it.
-        let (margin_top, margin_pad) = file_status_margin(box_top, m.file_status_margin);
+        let right = self.overlay_gutter(cx) + m.file_status_margin / 2.;
+        let badge_right = right + m.file_status_margin;
+        let (margin_top, margin_pad) =
+            file_status_margin(self.tm.line_height, status_top > px(0.), &m);
+        let box_top = margin_top + margin_pad;
         let cutout = |d: gpui::Div| {
             d.absolute()
                 .top(status_top + px(margin_top))
-                .right(px(m.file_status_right - m.file_status_margin) - shift)
+                .right(px(right) - shift)
                 .pt(px(margin_pad))
-                .when(margin_top > 0., |d| d.rounded_t(px(m.file_status_radius)))
+                .rounded(px(m.editor_overlay_radius))
                 .px(px(m.file_status_margin))
                 .pb(px(m.file_status_margin))
                 .bg(theme.island_background)
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .flex()
                 .items_center()
         };
@@ -2115,30 +2114,7 @@ impl EditorView {
             let popup = (self.corner_open || self.corner_menu.is_some()) && !counters.is_empty();
             let glyph = |kind: corner::Kind| corner::kind_icon(kind, &theme, &m);
             let hover = theme.problems_weak_tag_bg;
-            // The row runs to the view's edge, its last button over the
-            // scroll bar's column (RustRover's form); the bar's track starts
-            // under it.
-            let row_right = corner::row_right(
-                crate::scrollbar::zone(self.tm.scrollbar_thumb, &m),
-                m.file_status_size,
-            );
-            let row_bottom = status_top
-                + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
-            if self.status_beside.get().is_none() {
-                self.bar_top = px(corner::track_top(
-                    Some(f32::from(row_bottom)),
-                    f32::from(self.last_bounds.size.height),
-                ));
-            }
-            // A press on the row is the row's: it neither sets the caret in
-            // the text under it (Next went from line 1 again, no further than
-            // the first problem) nor reaches the bar.
             let row = cutout(ui(div()))
-                .right(px(row_right) - shift)
-                .pr(px(0.))
-                .occlude()
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .rounded_b(px(m.file_status_radius))
                 .gap(px(m.corner_gap))
                 .map(|d| {
                     if counters.is_empty() {
@@ -2225,9 +2201,9 @@ impl EditorView {
                 })
                 .into_any_element();
             out.push(row);
-            let top = row_bottom;
+            let top = status_top + px(box_top + m.file_status_size + m.file_status_margin);
             let right = px(corner::under_right(
-                row_right,
+                badge_right,
                 !compact && !counters.is_empty(),
                 m.file_status_size,
                 m.corner_gap,
@@ -2249,10 +2225,7 @@ impl EditorView {
             } else {
                 "Open Problems"
             };
-            // Its margin's lower corners are rounded as the badge's (M10 pass, `wrap`:
-            // the wash of a wrapped line shows round them).
             let badge = cutout(ui(div()))
-                .rounded_b(px(m.file_status_radius))
                 .child(
                     box_20(div().id("file-status"))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_problems(cx)))
@@ -2283,9 +2256,8 @@ impl EditorView {
                 .into_any_element();
             out.push(badge);
             out.extend(self.render_reload_projects(
-                status_top
-                    + px(margin_top + margin_pad + m.file_status_size + 2. * m.file_status_margin),
-                px(m.file_status_right) - shift,
+                status_top + px(box_top + m.file_status_size + 2. * m.file_status_margin),
+                px(badge_right) - shift,
                 &theme,
                 &m,
                 cx,
@@ -2516,8 +2488,8 @@ impl EditorView {
             out.push(
                 div()
                     .absolute()
-                    .top(px(card_top))
-                    .right(px(m.problems_card_right) - shift)
+                    .top(status_top + px(card_top))
+                    .right(px(right) - shift)
                     .flex()
                     .flex_col()
                     .items_end()
@@ -4415,7 +4387,7 @@ impl EditorView {
             f32::from(self.scroll_y + self.top_inset),
             f32::from(self.content_height(cx) + self.top_inset),
             view,
-            view - f32::from(self.bar_top),
+            view,
             self.tm.scrollbar_thumb_min,
         )
     }
@@ -4485,7 +4457,6 @@ impl EditorView {
         let zone = crate::scrollbar::zone(self.tm.scrollbar_thumb, cx.global::<Metrics>());
         let across = f32::from(bounds.origin.x + bounds.size.width - position.x);
         bounds.contains(&position)
-            && position.y >= bounds.origin.y + self.bar_top
             && crate::scrollbar::in_zone(across, zone)
             && self.bar_thumb(cx).is_some()
     }
@@ -4509,7 +4480,7 @@ impl EditorView {
         let Some(thumb) = self.bar_thumb(cx) else {
             return false;
         };
-        let at = f32::from(event.position.y - self.last_bounds.origin.y - self.bar_top);
+        let at = f32::from(event.position.y - self.last_bounds.origin.y);
         let (grab, jump) = thumb.press(at);
         self.bar.drag = Some(grab);
         if let Some(scroll) = jump {
@@ -4690,7 +4661,7 @@ impl EditorView {
             // Where the release finds the pointer is where the bar's look goes back to.
             self.bar_hovered = self.on_bar(event.position, cx);
             if let Some(thumb) = self.bar_thumb(cx) {
-                let at = f32::from(event.position.y - self.last_bounds.origin.y - self.bar_top);
+                let at = f32::from(event.position.y - self.last_bounds.origin.y);
                 self.bar_scroll_to(thumb.drag(at, grab), cx);
             }
             return;
@@ -5987,25 +5958,34 @@ fn page_rows(height: f32, line_height: f32) -> usize {
     ((height / line_height - 0.01).ceil() as usize).max(1)
 }
 
-/// The file status badge's box under the editor's top: in the middle of the
-/// first line, so the current line's wash shows as much of the box's margin
-/// above it as below (WEEP's own; Fleet's box is 6 under the top, off the
-/// line's middle). A line lower than the box has it at the top.
-fn file_status_top(size: f32, line_height: f32) -> f32 {
-    ((line_height - size) / 2.).max(0.)
+/// Distance from the editor's right edge to the Git stripe's right edge.
+fn overview_edge(m: &Metrics) -> f32 {
+    let zone = crate::scrollbar::zone(m.scrollbar_thumb, m);
+    (m.scrollbar_mark_width + m.scrollbar_mark_height).max(zone)
 }
 
-/// The island-coloured margin round the status badge's box, whose top is
-/// `box_top` under the editor's: how far under the editor's top the margin
-/// starts and how much of it lies above the box. It reaches the top while the
-/// box is within `margin` of it, and is `margin` deep above the box past that
-/// (a line much taller than the box: the margin was a pillar up to the top).
-fn file_status_margin(box_top: f32, margin: f32) -> (f32, f32) {
-    if box_top > margin {
-        (box_top - margin, margin)
+/// Keep both Find and diagnostics clear of the full hover target and
+/// any Git marks, even while the scrollbar is thin.
+pub(crate) fn overlay_gutter(m: &Metrics, git: bool) -> f32 {
+    if git {
+        overview_edge(m) + m.scrollbar_mark_height
     } else {
-        (0., box_top)
+        m.scrollbar_mark_width
+            .max(crate::scrollbar::zone(m.scrollbar_thumb, m))
     }
+}
+
+/// Offset and top padding for the badge. Centre it on the first line at
+/// the top of the editor, but keep the full padding below a floating bar.
+fn file_status_margin(line_height: f32, below_bar: bool, m: &Metrics) -> (f32, f32) {
+    let centered = ((line_height - m.file_status_size) / 2.).max(0.);
+    let margin = m.file_status_margin;
+    let padding = if below_bar {
+        margin
+    } else {
+        centered.min(margin)
+    };
+    ((centered - margin).max(0.), padding)
 }
 
 fn header_limit(height: Pixels, line: Pixels, limit: usize) -> usize {
@@ -9136,23 +9116,15 @@ impl Element for EditorElement {
             // the content it measures includes the overscroll past the last line.
             // While the find bar is open its band is part of the range (Fleet's thumb
             // for `main.rs` shrinks from 522.5 to 495 and starts at 113, M10).
-            let (inset, bar_top) = {
-                let e = self.editor.read(cx);
-                (e.top_inset, e.bar_top.min(bounds.size.height))
-            };
+            let inset = self.editor.read(cx).top_inset;
             let total = prepaint.map.top(prepaint.total_rows) + prepaint.overscroll + inset;
-            // The track starts under the "ide" corner's row (`bar_top`).
-            let bar_bounds = Bounds::new(
-                point(bounds.origin.x, bounds.origin.y + bar_top),
-                size(bounds.size.width, bounds.size.height - bar_top),
-            );
-            let track_h = bar_bounds.size.height;
+            let track_h = bounds.size.height;
             // Under the pointer, or held, the thumb is wider on a track, the colours
             // fading in (`scrollbar.rs`); the track goes under the marks.
             let bar = crate::scrollbar::thumb(
                 f32::from(prepaint.scroll_y + inset),
                 f32::from(total),
-                f32::from(bounds.size.height),
+                f32::from(track_h),
                 f32::from(track_h),
                 tm.scrollbar_thumb_min,
             )
@@ -9177,7 +9149,7 @@ impl Element for EditorElement {
                 let shape = crate::scrollbar::Shape::of(tm.scrollbar_thumb, m);
                 crate::scrollbar::paint_track(
                     window,
-                    bar_bounds,
+                    bounds,
                     gpui::Axis::Vertical,
                     &look,
                     &shape,
@@ -9193,7 +9165,7 @@ impl Element for EditorElement {
                 }
                 let mark = |window: &mut Window, row: usize, color: Hsla| {
                     let scale = if total > track_h { track_h / total } else { 1. };
-                    let y = bar_bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
+                    let y = bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
                     window.paint_quad(fill(
                         Bounds::new(
                             point(right - px(tm.scrollbar_mark_width), y),
@@ -9223,7 +9195,7 @@ impl Element for EditorElement {
             if let Some((thumb, look, shape)) = bar {
                 crate::scrollbar::paint_thumb(
                     window,
-                    bar_bounds,
+                    bounds,
                     gpui::Axis::Vertical,
                     &thumb,
                     &look,
@@ -10239,19 +10211,22 @@ mod tests {
 
     #[test]
     fn the_status_badge_sits_in_the_middle_of_the_first_line() {
-        assert_eq!(file_status_top(20., 22.), 1.);
-        assert_eq!(file_status_top(20., 30.), 5.);
-        // A line lower than the box: at the top.
-        assert_eq!(file_status_top(20., 16.), 0.);
+        let m = Metrics::at(1.);
+        assert_eq!(file_status_margin(16., false, &m), (0., 0.));
+        assert_eq!(file_status_margin(22., false, &m), (0., 1.));
+        assert_eq!(file_status_margin(30., false, &m), (0., 5.));
+        assert_eq!(file_status_margin(32., false, &m), (0., 6.));
+        assert_eq!(file_status_margin(64., false, &m), (16., 6.));
     }
 
     #[test]
-    fn the_status_badge_margin_leaves_the_top_on_a_tall_line() {
-        // Within the margin of the top: from the top, as ever.
-        assert_eq!(file_status_margin(1., 6.), (0., 1.));
-        assert_eq!(file_status_margin(6., 6.), (0., 6.));
-        // A zoomed line of 64: the box 22 down, the margin 6 above it.
-        assert_eq!(file_status_margin(22., 6.), (16., 6.));
+    fn the_status_badge_has_a_full_margin_below_find() {
+        for zoom in [0.8, 1., 1.25, 1.5, 2.] {
+            let m = Metrics::at(zoom);
+            assert_eq!(file_status_margin(22. * zoom, true, &m), (0., 6. * zoom));
+            let (top, pad) = file_status_margin(64. * zoom, true, &m);
+            assert!((top + pad - 22. * zoom).abs() < 0.001);
+        }
     }
 
     #[test]

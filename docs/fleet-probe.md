@@ -347,7 +347,7 @@ From batch 5, now constants (`theme.rs::metrics`):
 
 | Element | Fleet (batch 5) | Constant |
 | --- | --- | --- |
-| Find field | 416.7 × 28, right edge 16 from the island's, top 12 below the tab row | `FIND_BAR_WIDTH` 416 (the Mac's crisp 840-1256, seventeenth pass), `FIND_BAR_HEIGHT` 28, `FIND_BAR_RIGHT` 16, `FIND_BAR_TOP` 12 |
+| Find field | 416.7 × 28, right edge 16 from the island's, top 12 below the tab row | `FIND_BAR_WIDTH` 416 (the Mac's crisp 840-1256, seventeenth pass), `FIND_BAR_HEIGHT` 28, `editor::overlay_gutter` + `EDITOR_FIND_PAD` 16 with the Fleet scrollbar, `FIND_BAR_TOP` 12 |
 | Focus ring | 1.33 `inputField.focusBorder.default` inside 2 px `inputField.focusOutline.default` | `INPUT_FOCUS_BORDER` 1 on whole device pixels (2 device px: 1.33 here, 1 on a 200 % Mac, seventeenth pass), `FOCUS_OUTLINE` 2 |
 | Field interior | text at +6; from the right: pad 8, close box 16, 8, separator, 7, toggles Aa W .* (20 wide, 2 apart, pitch 22), 6, separator, 8, ↓ and ↑ boxes 6 apart, 8, the counter | `FIND_BAR_PAD_LEFT` 6, `FIND_BAR_PAD_RIGHT` 8, `FIND_BAR_CLOSE_GAP` 8, `FIND_BAR_SEPARATOR_GAP_RIGHT` 7, `FIND_BAR_TOGGLE` 20, `FIND_BAR_TOGGLE_GAP` 2, `FIND_BAR_SEPARATOR_GAP_LEFT` 6, `FIND_BAR_ARROW_GAP` 6, `FIND_BAR_COUNTER_GAP` 8 (the gaps are back-solved from the glyph positions 1093, 1101, 1123, 1147.3, 1156.7–1203.3, 1224.7, 1236.7, 1258) |
 | Replace chevron | 16 box, glyph 10 left of the field | `FIND_BAR_CHEVRON_GAP` 5.33 (box to field) |
@@ -826,7 +826,7 @@ editor and bottom islands' left edge is 376 in this layout.
 | run tool body | the command line (`cmd /c exit 3`) in `text.secondary` mono at 384 with its ink at 528-540.67, the output in `text.primary` with its ink 561.33 down, a 28 px rerun button (popup colours, 1.33 `popup.border`) at 1230-1258 x 520-548; no exit line is printed | the same within 0.7 (`RUN_TOOL_*`) |
 | run/rerun (Ctrl+Alt+R) | the shown tab's command again in the same tab | the same |
 | the popup's Enter on another row | a second tab beside the first | the same |
-| status badge, clean | a 20 x 20 box 6 under the editor area's top and 22 in from the island's right (1232.67-1252.67 x 82-102), `problemsWidget.tag.success.background` with a check in `.foreground` (its strokes from 4.5,8.7 through 8.7,13.7 to 15.5,5 in the box, about 2 wide); a 6 px margin in the island's colour around the badge (1226.67-1258.67, and 1142-1258.67 around the widget's header) cuts the current line's wash; hover: "No problems found" | the same within 0.7 (WEEP's own `check.svg` drawn from the pixel map); since 2026-12-08 the box is not 6 under the top but in the middle of the first line (`editor::file_status_top`, 1 under the top at a 22 px line), WEEP's own on the user's word: the line's wash then shows the margin evenly above and below the box. The problems widget's header and card move up with it; the Markdown layout button stays |
+| status badge, clean | a 20 x 20 box 6 under the editor area's top and 22 in from the island's right (1232.67-1252.67 x 82-102), `problemsWidget.tag.success.background` with a check in `.foreground` (its strokes from 4.5,8.7 through 8.7,13.7 to 15.5,5 in the box, about 2 wide); a 6 px margin in the island's colour around the badge (1226.67-1258.67, and 1142-1258.67 around the widget's header) cuts the current line's wash; hover: "No problems found" | WEEP's `check.svg` follows the pixel map. Since 2026-12-08 the badge sits in the middle of the first line (1 px from the top at a 22 px line height). Below Find it keeps the full 6 px margin (`editor::file_status_margin`). The problems widget's header and card follow the badge. |
 | status badge, errors | the same box in `problemsWidget.tag.error.background.default` with the count in `.text.default`; hover: "Open Problems Ctrl+E" | the same within 0.7 |
 | problems widget (click, Ctrl+E) | the badge becomes a "2 errors" tag (53.33 wide for 48 of text) 8 before two 20 px buttons (sliders, close with "Close Problems Escape"); a popup-coloured card 358.67 wide with its right edge 11.33 in from the island's and its border at 108, 1.33 of padding inside: 36 px rows with a red error icon 8 in, the message 36 in and `:line` 9.33 from the right; the row at the caret expanded to 71.33 in `card.expanded.error` colours, its border on the card's edge, with "No fixes available" under the message; "Next Problem Ctrl+E   Previous Problem Ctrl+Shift+E" in small text right-aligned 18.67 in from the card, 8.67 under it | the same within 1.33 (the card's edges exact); the hint text's size is an estimate (10.33 from the width ratio) and WEEP's "2 errors" tag is 4.67 wider than Fleet's; WEEP's messages are tree-sitter's ("Syntax error", "Missing ']'") where Fleet says "Bad token", and tree-sitter flags the first stray comma where Fleet flags the second |
 | Ctrl+E | the caret moves to the next problem (2:10) and the widget opens on it | the same (2:9, the parser's choice) |
@@ -8338,9 +8338,9 @@ WEEP's `INDENT_GUIDE_WIDTH` paints 1 (907); Fleet's solid non-current `#2C2D2F`.
 ## The editor's corner, ide form (`weep.editor.corner`, 2026-12-20)
 
 The owner chose the JetBrains IDEs' corner over Fleet's (`docs/weep-ids.md`,
-`weep.editor.corner`); the behaviour is from a live probe of RustRover 2026.3
-(`rust-rover-probe/reports/live-corner.md`). Nothing of it is measured against Fleet, which
-has no such form: every value is WEEP's estimate on the badge's grid.
+`weep.editor.corner`). The counter behaviour follows a live probe of RustRover 2026.3
+(`rust-rover-probe/reports/live-corner.md`). Counter sizes are estimates on the badge's
+grid. Both forms use Fleet's placement beside the scrollbar.
 
 | constant | value | what |
 |---|---|---|
@@ -8350,9 +8350,26 @@ has no such form: every value is WEEP's estimate on the badge's grid.
 | `corner::CLOSE_AFTER_MS` | 300 | how long the popup over the counters stays once the pointer has left it and them |
 | the popup | `FILE_STATUS_MARGIN` under the counters' cut-out, at least three quarters of `PROBLEMS_CARD_WIDTH`, rows `FILE_STATUS_SIZE` + 8 (+ 4 in its lists), the problems card's shadow, `popup.*` colours, the level in `link` | |
 | Reload Projects | a `FILE_STATUS_MARGIN` under the popup's place: two 20 px buttons (refresh in `icon.blue`, ✕ in `text.tertiary`) on a `popup.*` box with the card's shadow; under the badge with `weep.editor.corner` `fleet` too (2026-12-25) | |
-| the row's right end (`corner::row_right`) | 0: the row runs to the view's right edge with no margin on that side, its last box (Next; the check with no problems; the worst kind's icon in Compact View) over the scroll bar's column, centred on it when the column (`scrollbar::zone`, 12) is at least the box's 20, else on the edge, its centre 4 left of the column's (2026-12-20, the owner's request, behaviour from RustRover: its ˅ sits over the error stripe, about 4 px in from the editor's edge in `07-widget-hovers.png`) | was `FILE_STATUS_RIGHT` (21 on Linux) from the edge, left of the bar |
-| the bar's track under the row (`corner::track_top`) | while the row shows, the scroll bar's track (thumb, hovered track, marks, the pointer's zone) starts at the row's cut-out's bottom (`FILE_STATUS_SIZE` + the margins under the first line's middle, about 32 at zoom 1; under the find bar when it is open), as RustRover's error stripe starts under its widget; the thumb's length and the marks' places are scaled to that shorter track. The row takes the pointer (`occlude`): a press on it neither sets the caret in the text under it nor reaches the bar | WEEP's estimate (no RustRover size taken) |
-| what hangs under the counters (`corner::under_right`) | the popup and Reload Projects end under the counters' own end, the previous and next buttons and their gaps (2 × (20 + `CORNER_GAP`)) left over the bar, as RustRover's popup keeps off its stripe; in Compact View at the row's end | |
+| `editor::overlay_gutter` | 12 with Fleet's thumb, 14 with wide and vscode, 16 with Git marks | Find and the status widget reserve the same space for the scrollbar. The track, marks and pointer targets run the full height of the editor. |
+| `EDITOR_FIND_PAD` | 4 | Outside the field borders. The two rows meet halfway across their 6 px gap. |
+| `EDITOR_OVERLAY_RADIUS` | 6 | Outer corners of Find and the status background, including the inward bend under the replace chevron. |
+| `corner::under_right` | The popup and Reload Projects align with the counters. | Allow for two buttons and their gaps in expanded view. |
+
+On 2027-01-01, six long lines were selected under Find to reveal its outline
+in Fleet 1.48.261 on Windows at 110 % and 200 %. At 200 % in a 1440 px window
+the editor ends at x 1424. In a crop starting at x 448 and the editor's top,
+the field spans x 112–944, the background x 52–952 and the badge background
+x 882–946 (right edges exclusive). The badge leaves 3 logical px after the
+scrollbar gutter and another 6 around its 20 px icon.
+
+Find alone covers y 16–88 in that crop. With Replace open the left edge
+turns in at y 86, continues at x 104 and ends at y 156. The badge starts
+at y 104 or 172 respectively. Only the top row covers the chevron's column.
+At 110 % in a 1264 px window, measured from x 710 and the editor's top,
+the background spans x 37–532 and y 9–86. The second row starts at x 66.
+The gap between fields is 7 device pixels. The two halves must add up to
+that gap. The badge background spans x 493–529 and y 95–131.
+The terminal, grid and diff bars keep their own padding.
 
 Reused: the badge's 20 px boxes, margin, cut-out and `FILE_STATUS_TAG_PAD_X`; the counters'
 and toggles' hover and the lit toggle's wash `problemsWidget.tag.weak` (`problems_weak_tag_bg`);
